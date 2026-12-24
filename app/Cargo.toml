@@ -1,0 +1,21 @@
+[package]
+name = "skillscanner-app"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Interface preview for Skillscanner. Shows sample data; it does not scan anything yet."
+
+# Stand-alone, so gpui never enters the engine or CLI dependency graph.
+[workspace]
+
+[features]
+# Debug-only window driver, used to take the documentation screenshots.
+# Never enable it in a release build.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+gpui-kit = "1.1"
+
+[profile.dev]
+debug = 0

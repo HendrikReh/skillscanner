@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Skillscanner">
+  <defs>
+    <path id="piece" d="M21 38H47.500A10.500 10.500 0 1 1 60.500 38H83V61.500A10.500 10.500 0 1 1 83 74.500V98H21V74.500A10.500 10.500 0 1 0 21 61.500Z"/>
+    <clipPath id="left"><path d="M0 0H42V120H0Z"/></clipPath>
+    <clipPath id="right"><path d="M42 0H120V120H42Z"/></clipPath>
+  </defs>
+  <rect width="120" height="120" rx="26" fill="#0b2233"/>
+  <g stroke-width="4.500" stroke-linejoin="round">
+    <use href="#piece" clip-path="url(#left)" fill="#8bd3ff" stroke="#8bd3ff"/>
+    <use href="#piece" clip-path="url(#right)" fill="#15405f" stroke="#4aa8e0"/>
+  </g>
+  <g fill="none" stroke="#ffb454" stroke-width="5.500" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="70" cy="51" r="4"/>
+    <path d="M70 55.500V77a8.750 8.750 0 0 1-17.500 0V69l6.500 6.500"/>
+  </g>
+  <path d="M42 14V106" stroke="#f3f9fd" stroke-width="5" stroke-linecap="round"/>
+</svg>

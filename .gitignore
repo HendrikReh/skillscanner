@@ -1,0 +1,6 @@
+target/
+.DS_Store
+__pycache__/
+
+# Private notes about the development machine. Never publish.
+/local/

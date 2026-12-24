@@ -1,0 +1,23 @@
+[package]
+name = "gpui-window-test"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Milestone 0 experiment: does gpui-kit 1.1 do what the Skillscanner app needs? Not product code."
+
+# Stand-alone on purpose, so gpui never enters the engine or CLI dependency graph.
+[workspace]
+
+[features]
+# Debug-only window driver for screenshots. Never enable it in a release build.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+futures = "0.3"
+gpui-kit = "1.1"
+
+[dev-dependencies]
+gpui-kit = { version = "1.1", features = ["test-support"] }
+
+[profile.dev]
+debug = 0

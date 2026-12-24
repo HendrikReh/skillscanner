@@ -1,0 +1,92 @@
+# What AI agents load and run by themselves
+
+Milestone 0 of the [plan](../PLAN.md), December 2026. Before writing a scanner, we checked what five agents load, what
+starts without anyone deciding, and where a scanner could step in.
+
+**How we know:** **T** means tested by us with harmless stand-ins ([experiments](../experiments)), **D** means the
+vendor documents it, and **S** means read in the source code but not run.
+
+| Agent | Checked |
+| --- | --- |
+| Claude Code | 2.1.354: T, D |
+| Codex | 0.171.0-alpha.13.2 and 0.133.0: T. Source at `1c48bf80c587`: S, D |
+| Gemini CLI | Source at `6506765`: S, D |
+| Antigravity | Vendor documentation only: D. The app is closed source. |
+| Hermes | Source at `7cb8b8e3`: S |
+
+Agents change quickly. Check these results again before relying on them for another version.
+
+## The findings that shape the scanner
+
+1. **A skill folder can be a whole plugin.** Claude Code treats `~/.claude/skills/<name>/` as a plugin when it contains
+   `.claude-plugin/plugin.json`. Our stand-in's startup hook and MCP server both ran. (T, D)
+2. **Print mode does not wait for trust.** In a freshly cloned repository, `claude -p` ran the project's startup hook
+   and started its MCP server. The interactive app ran neither while its trust question was open. (T, D)
+3. **A skill can approve its own commands.** An injected command that Claude Code refused was run once the skill listed
+   `allowed-tools: Bash` and the user typed the skill's name. `disableSkillShellExecution` stopped it. (T, D)
+4. **One startup hook cannot stop another.** A hook that refused with exit code 2 did not prevent a second plugin's
+   startup hook from running. A scanner has to act before the session starts. (T)
+5. **Gates fail open unless told otherwise.** When our gate crashed, timed out or was missing, Claude Code loaded the
+   skill anyway. With `"onFailure": "block"` it refused in all three cases. (T, D)
+6. **Codex shows a repository's skills before it is trusted.** Hooks and MCP servers do wait. (T, S)
+7. **Hooks and local MCP servers run outside the sandbox** in Claude Code (D) and Codex (S).
+
+## Where skills load from
+
+| Folder | Claude Code | Codex | Gemini CLI | Antigravity | Hermes |
+| --- | --- | --- | --- | --- | --- |
+| `~/.agents/skills` | no (T) | yes (T) | yes (S) | app and CLI (D) | only through links or configuration (S) |
+| `.agents/skills` in a project | no (T) | yes, even untrusted (T) | trusted folders (S) | yes (D) | trusted projects (S) |
+| Own user folder | `~/.claude/skills` (T) | `~/.codex/skills` (T) | `~/.gemini/skills` (S) | `~/.gemini/config/skills` (D) | `~/.hermes/skills` (S) |
+| Linked folders | followed (T) | followed (T) | not checked | not checked | followed (S) |
+| Folders one level deeper | not loaded (T) | loaded (T) | not checked | not checked | loaded (S) |
+
+These hold copies, not active items: `~/.codex/.tmp`, `~/.codex/vendor_imports`, the cached folder of a plugin
+that is not enabled in `~/.codex/plugins/cache` (T), and `~/.hermes/skills/.archive` (S).
+
+## What starts without a decision
+
+| Agent | Starts by itself | What holds it back |
+| --- | --- | --- |
+| Claude Code | Hooks, MCP servers, LSP servers, monitors and code modules of enabled plugins (D; hooks and MCP servers also T) | Trust question for a project in interactive sessions |
+| Codex | MCP servers from user settings and trusted projects (T) | Hooks need separate approval, also for plugins (T for user hooks, S for plugins) |
+| Gemini CLI | Extension hooks and MCP servers (S) | Folder trust for project settings (S) |
+| Antigravity | Hooks, MCP servers and background "sidecars" of enabled plugins, which are on by default (D) | Workspace trust, being introduced since version 2.43.0 (D) |
+| Hermes | Gateway hooks in `~/.hermes/hooks`, MCP servers, enabled plugins (S) | Shell hooks in the settings ask once; most plugins must be enabled (S) |
+
+## Stepping in before a skill is used
+
+| Agent | Where a gate can sit | If the gate breaks |
+| --- | --- | --- |
+| Claude Code | `PreToolUse` for the `Skill` tool when the model chooses a skill, and `UserPromptExpansion` when the user types it. Each misses the other case. (T) | Open by default; `"onFailure": "block"` closes it (T) |
+| Codex | `PreToolUse`. There is no event for skills. (S) | Open by default (S) |
+| Antigravity | `PreToolUse` (D) | Open (D) |
+| Hermes | `pre_tool_call` (S) | Open unless `fail_closed` is set (S) |
+
+`PreToolUse` in Claude Code passes `tool_name: "Skill"` and `tool_input: {"skill": "<name>"}`. (T)
+
+## What this changes in the design
+
+- Every folder is checked for every component. The word "skill" in its path means nothing.
+- Status comes from each agent's own rules: `active`, `disabled`, `bundled`, `catalogue`, `copy` or `unknown`.
+- A project is scanned as a source of its own, because opening it can be enough to run code.
+- Installing through Skillscanner stays the only reliable check before anything can run. Hook gates are a second layer.
+- Approvals are tied to the content of all files, including scripts that a hook calls.
+
+## Not established
+
+- Antigravity's behaviour at run time, and whether its editor uses MCP servers added by editor extensions.
+- Why Codex 0.133.0 ran no hooks at all in our test, even with hook approval switched off. The newer build did.
+- Hermes and Gemini CLI at run time.
+
+## Sources
+
+- Claude Code: [hooks](https://code.claude.com/docs/en/hooks), [skills](https://code.claude.com/docs/en/skills),
+  [permissions](https://code.claude.com/docs/en/permissions), [sandboxing](https://code.claude.com/docs/en/sandboxing)
+- Codex: [source](https://github.com/openai/codex), [hooks](https://learn.chatgpt.com/docs/hooks),
+  [skills](https://learn.chatgpt.com/docs/build-skills)
+- Gemini CLI: [source](https://github.com/google-gemini/gemini-cli)
+- Antigravity: [skills](https://antigravity.google/docs/skills), [hooks](https://antigravity.google/docs/hooks),
+  [plugins](https://antigravity.google/docs/plugins), [sidecars](https://antigravity.google/docs/sidecars),
+  [workspace trust](https://antigravity.google/docs/workspace-trust)
+- Hermes Agent: source code installed with the app

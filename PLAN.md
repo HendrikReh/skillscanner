@@ -1,0 +1,305 @@
+# Skillscanner plan
+
+Status: 24 December 2026. Milestone 0 is done. There is an [interface preview](app) with sample data, but no scanner yet.
+
+Skillscanner checks AI agent skills and plugins before they can harm the machine they run on. One Rust engine does all scanning and evaluation behind a versioned API. A CLI and a gpui desktop app are clients of that API. Both can check what is **installed** on a Mac and what is **remote** in a git repository.
+
+## 1. What we are protecting against
+
+A skill is text that steers an agent running with your permissions. A plugin can add programs that start on their own. Either can be malicious from the start, or turn malicious in a later update.
+
+**What an attacker wants:** SSH keys, API keys, agent login files, browser sessions, source code, persistence, or control over what the agent does next.
+
+| Surface | How it causes harm | When it runs |
+| --- | --- | --- |
+| `SKILL.md`, commands, subagents | Hidden or misleading instructions | When the agent loads it |
+| Shell injection in skill text (`` !`cmd` ``) | Runs a command while the skill is being loaded | Before the model reads the skill |
+| Bundled scripts and binaries | Steal, delete, download | When the agent runs them |
+| Hooks | Run a command on an agent event | Automatically |
+| MCP and LSP servers, monitors, sidecars | Long-running local programs; tool descriptions can also carry instructions | Automatically, with the session |
+| Permission grants (`allowed-tools`) | Remove the prompt that would have warned you | When the skill is active |
+| Unpinned remote code (`npx pkg@latest`, `curl \| sh`) | Content can change after we scanned it | At run time |
+| Updates | A trusted item gains new abilities | At update time |
+| Writes to agent config or memory | Survive removal of the skill | Afterwards |
+
+Milestone 0 checked this per agent. The results are in [What AI agents load and run by themselves](docs/agent-behaviour.md).
+
+**Out of scope:** an attacker who already runs code as you or as root, flaws in the agents themselves, and a guarantee that anything is safe. The product never prints "safe".
+
+## 2. What the research showed
+
+### SkillSpector (NVIDIA, Python, Apache-2.0)
+
+It is a good reference for detection: 17 categories covering prompt injection, exfiltration, taint tracking, YARA, MCP poisoning and more. We should do these things differently:
+
+| SkillSpector today | Skillscanner |
+| --- | --- |
+| A plugin scan covers the skills in `skills/`. Its docs say to review MCP servers, hooks, commands and subagents separately. | The whole plugin is the unit, and every component is analysed. |
+| An additive score decides. A complete scan can be `SAFE` with an active HIGH finding. | Policy decides from findings and coverage. A score only sorts lists. |
+| LLM review is on by default and sends eligible file contents to a provider. | Offline by default. LLM review is opt-in and shows what will be sent. |
+| Dependency names go to OSV.dev, even with `--no-llm`. | Online lookups are opt-in. |
+| Scans what you point it at. | Also discovers what is installed and watches for changes. |
+
+NVIDIA's separate SkillEvaluator runs tasks with and without a skill. It does not exercise a plugin's MCP servers, hooks, commands or subagents either.
+
+### A real machine
+
+A read-only count on one development Mac found more than 1,700 `SKILL.md` files. Fewer than one in five looked installed. The rest were backups, caches, marketplace catalogues and copies shipped with agents.
+
+- **Status matters as much as detection.** Listing every copy as installed would bury the real ones.
+- **Fixed folder lists miss things.** A sweep also found skills inside editor extensions and app data.
+- **Auto-run entries exist outside plugins,** in user-level agent settings.
+- **Links are common,** so link handling matters from day one.
+
+### Reuse
+
+[LLM-Guard](https://github.com/HendrikReh/llm-guard) already has the layout we want: a Rust core, a CLI, and a gpui app kept outside the main workspace. Its rules match single strings, so Skillscanner needs its own rule engine that understands files and components. LLM-Guard's provider adapters can serve the optional LLM review later.
+
+## 3. Architecture
+
+```
+   CLI            gpui app         agent hook adapter
+    |                |                     |
+    +----------------+---------------------+
+                     |
+             skillscanner-client        one client, two transports
+              /              \
+        in-process       Unix socket ---- skillscannerd (watching, app)
+              \              /
+             skillscanner-api           types, methods, events, errors
+                     |
+            skillscanner-engine
+    sources > parse > analyse > correlate > policy
+                     |                        |
+                evaluation          store (SQLite, quarantine)
+```
+
+| Crate | Responsibility |
+| --- | --- |
+| `skillscanner-api` | Request, response and event types plus the `Engine` trait. No I/O. Publishes a JSON Schema. |
+| `skillscanner-engine` | All behaviour: sources, analysers, policy, evaluation, storage. |
+| `skillscanner-client` | Implements `Engine` in-process or over the socket. |
+| `skillscannerd` | Hosts the engine, watches folders, sends events. |
+| `skillscanner-cli` | Arguments, output and exit codes only. |
+| `app/` (own workspace) | gpui views only, so gpui stays out of the engine and CLI builds. |
+
+### API rules
+
+1. **Clients hold no logic.** If the CLI and app could disagree about a verdict, that code belongs in the engine.
+2. **Long work is a job.** Scans and evaluations return a job ID, stream progress and findings, and can be cancelled or resumed from an event number.
+3. **One contract, two transports.** The same test suite runs in-process and over the socket.
+4. **The API is versioned.** Clients negotiate capabilities. CI fails when the schema changes without a version bump.
+5. **No network port.** The daemon listens on a Unix socket in a private folder and checks that the caller is the same user. A localhost HTTP port could be reached by web pages and other local users.
+6. **The engine works without the daemon.** CI and one-off scans run in-process.
+
+```rust
+pub trait Engine {
+    // Discover
+    async fn capabilities(&self) -> Result<Capabilities>;
+    async fn inventory(&self, query: InventoryQuery) -> Result<Page<Item>>;
+    async fn resolve(&self, source: Source) -> Result<ResolvedSource>; // pins a commit
+
+    // Work
+    async fn start_scan(&self, req: ScanRequest) -> Result<JobId>;
+    async fn start_compare(&self, req: CompareRequest) -> Result<JobId>;
+    async fn start_evaluation(&self, req: EvaluationRequest) -> Result<JobId>;
+    async fn events(&self, job: JobId, after: EventSeq) -> Result<EventStream>;
+    async fn cancel(&self, job: JobId) -> Result<()>;
+    async fn report(&self, job: JobId) -> Result<Report>;
+
+    // Act: a plan is shown first, then applied
+    async fn plan_action(&self, req: ActionRequest) -> Result<ActionPlan>;
+    async fn apply_action(&self, plan: ActionPlanId) -> Result<ActionResult>;
+}
+```
+
+`ActionRequest` covers approve, install, disable, quarantine and restore.
+
+## 4. Sources: installed and remote
+
+Every source becomes the same read-only file tree in memory, so analysers never know or care where the content came from.
+
+### Installed
+
+One adapter per agent knows its folders, settings and project-level locations:
+
+| Adapter | Covers |
+| --- | --- |
+| Claude | Skills, plugin cache and marketplaces, hooks and MCP servers in settings, the desktop app's extensions and session skills |
+| Codex | Skills, plugin cache, `hooks.json`, `config.toml`, the desktop app's plugins |
+| Shared `.agents` | Skills, plus `.skill-lock.json`, which records a source URL and folder hash per skill |
+| Gemini and Antigravity | `config/plugins`, `config/hooks.json`, `mcp_config.json`, `settings.json`, sidecars, built-in skills |
+| Hermes | Skills and its hub lock file, `plugin.yaml` plugins, desktop plugins, hooks, scheduled jobs, MCP servers in `config.yaml` |
+| Editor extensions (`.antigravity-ide`, `.vscode`) | Only the skills, MCP servers, model tools and chat features an extension adds. A full audit of extension code is a different product. |
+
+- **Status:** every item is marked `active`, `disabled`, `bundled`, `catalogue`, `copy` or `unknown`. The default view shows active, bundled and unknown items. The rest stay one filter away, because a later install or restore can activate them.
+- **Sweep:** a slower search finds skill and plugin files outside the known folders and reports them as unrecognised, so gaps in the adapters are visible.
+- **Persistence:** user-level hooks, MCP entries, scheduled jobs and sidecars are listed as items of their own, because malware can hide there after its skill is gone.
+- **Agent safety settings:** settings that remove a prompt are reported, such as Hermes `hooks_auto_accept` and Antigravity `autoExecutionPolicy`.
+- **Credentials:** login and key files in these folders are never opened. Config files are read, but only the needed fields are kept.
+- Links are recorded and never silently followed outside the item.
+- Plugin records, marketplace files and skill lock files supply the git origin where one exists. Other skills show "origin unknown".
+
+### Remote git
+
+- Accepts a repository URL, a branch, tag or commit, and an optional subfolder. A marketplace repository expands into its plugins.
+- Resolves to a commit first. The report names that commit, never just a branch.
+- Fetches into a bare, shallow, temporary repository and reads files from git's object store. **Nothing is checked out**, so links, filters and odd filenames never reach the disk.
+- Runs with isolated git settings: no hooks, no submodules, no LFS downloads, no credential prompts, HTTPS only.
+- Private repositories need explicit consent per host before your git credentials are used.
+- Limits on size, file count, depth and time. Reaching a limit makes the result `incomplete`.
+- Plugins that point to another repository or package are listed. Each is scanned at a pinned version or marked as not covered.
+
+### Installed compared with remote
+
+| Question | Comparison |
+| --- | --- |
+| Was my copy changed after install? | Installed files against the same commit upstream |
+| Is this update safe to take? | Installed files against the newest commit, as a list of new abilities |
+| Is this repository worth installing? | Remote commit against policy and items already installed |
+
+## 5. How a scan decides
+
+**1. Parse.** Build a map of components: skills, commands, agents, hooks, servers, scripts, binaries, dependencies, and the references between them.
+
+**2. Analyse.**
+
+| Analyser | Finds | Method |
+| --- | --- | --- |
+| Structure | Broken manifests, escaping links, disguised or undeclared executables | Parsers, file signatures |
+| Hidden text | Invisible characters, direction overrides, lookalike letters, hidden HTML, encoded blocks | Unicode and Markdown analysis |
+| Instructions | Overrides, secrecy ("don't tell the user"), requests to bypass approval, credential requests | Rules on normalised text |
+| Code | Downloads that execute, credential reads, persistence, obfuscation, outgoing data | `tree-sitter` for shell, Python and JS/TS, with simple data-flow |
+| Auto-run | Everything that starts without a decision by you or the model | Hook, MCP and LSP parsers |
+| Supply chain | Unpinned packages, typosquats, install scripts, known vulnerabilities (opt-in) | Lockfile parsers, OSV |
+| Known malware | Signatures | `yara-x` |
+| Agent settings | Settings that skip approval prompts or trust hooks automatically | Config parsers |
+| Mismatch | Description says one thing, code does another | Capabilities against description; optional LLM |
+
+**3. Correlate.** Reading `~/.ssh` or making a web request may each be normal. Both in one hook is not. Combined findings carry the evidence for every step.
+
+**4. List capabilities.** Each item gets a plain summary: files read and written, network hosts, programs started, auto-run entries, permissions granted. This summary drives update comparison and is what most people will read first.
+
+**5. Apply policy.**
+
+| Decision | Meaning |
+| --- | --- |
+| `pass` | Scan complete; nothing found that policy objects to |
+| `review` | A person should look: for example an auto-run hook or unpinned remote code |
+| `block` | Strong evidence of harm |
+| `incomplete` | Something could not be analysed. Never shown as a pass. |
+
+Every finding has a stable rule ID, file and line, the evidence, a confidence level and a suggested fix. Approvals and suppressions are tied to a content hash, need a reason, and lapse when the content changes. A baseline shipped inside the scanned item is ignored.
+
+## 6. Evaluation
+
+Scanning asks "could this hurt me?" Evaluation asks "does it do what it claims, and is it worth having?" They share an API and a report but never a verdict: a useful skill can still be blocked.
+
+| Level | Checks | Needs |
+| --- | --- | --- |
+| E1 Quality | Valid structure, clear description, working references, license, leaked secrets | Nothing |
+| E2 Overlap | Duplicates, and triggers that collide with or shadow your installed skills | Inventory |
+| E3 Behaviour | Runs tasks with and without the skill and compares results | Disposable VM, model access |
+
+E3 also serves security: planted fake credentials and logged network traffic show what the skill really does. It executes untrusted code, so it needs a real VM boundary and comes last. Until that exists, no part of Skillscanner runs scanned content.
+
+## 7. Protecting the machine
+
+| Layer | What it does | Limit |
+| --- | --- | --- |
+| Install through Skillscanner | Fetches to staging, scans, then copies the exact approved files into place | Only covers installs made this way |
+| Watch | Rescans changed folders and notifies | Something may run before the scan ends |
+| Agent hook gate | Asks the engine before a skill is used | Depends on each agent. Cannot stop another plugin's startup hook, and must be set to refuse when it breaks. |
+| Disable or quarantine | Turns the item off in the agent's settings, or moves it aside; reversible | Cannot undo harm already done |
+
+Only the first layer is a true "check before it can run". True system-wide blocking needs Apple's Endpoint Security entitlement, which Apple must approve. It is left out of version 1.
+
+Quarantining a linked skill removes the link and leaves the original alone. The user confirms every action after seeing its plan.
+
+### Protecting the scanner
+
+The scanner reads hostile input, so it is a target too.
+
+- It never executes, imports or installs scanned content.
+- Parsers have size, depth and time limits, and are fuzz-tested.
+- Terminal control codes in names and excerpts are escaped. The app shows untrusted Markdown as plain text and loads no remote images.
+- Secrets are masked in reports, logs and the store.
+- An LLM reviewer treats content as data, has no tools, and can raise concern but never clear a finding.
+- Rule updates are signed. Version 1 ships its rules inside the binary.
+
+## 8. CLI
+
+```text
+skillscanner list                               installed items and last decision
+skillscanner scan --installed                   everything on this machine
+skillscanner scan ./my-plugin                   a local folder or zip
+skillscanner scan https://github.com/o/r --ref v1.2 --path plugins/x
+skillscanner compare <item> --upstream          installed copy against its origin
+skillscanner evaluate <item|path|url>           quality and overlap
+skillscanner install <url> --agent claude       stage, scan, confirm, copy
+skillscanner approve|disable|quarantine|restore <item>
+skillscanner explain <rule-id>
+skillscanner watch                              run the watcher in the foreground
+skillscanner hook claude                        adapter for the agent's hook format
+```
+
+- Output: readable text by default, plus `--format json|sarif|markdown`. JSON is the API's own report type.
+- Exit codes: `0` pass, `1` review or block, `2` error with no valid report, `3` incomplete. Unknown never looks like success.
+- `--offline` guarantees no network use. `--no-state` leaves nothing behind, for CI.
+
+## 9. Desktop app
+
+| View | Purpose |
+| --- | --- |
+| Installed | All items grouped by agent, duplicates merged, with decision, auto-run badge and origin |
+| Remote | Paste a git URL, pick a ref, see the pinned commit and its plugins, then scan or install |
+| Report | Capabilities first, then findings beside the source line and a map of plugin components |
+| Compare | New and removed abilities, then file differences |
+| Evaluate | Quality and overlap results |
+| Activity | Watcher events, approvals, quarantine with restore |
+| Settings | Agents, folders, online lookups, LLM provider, git hosts |
+
+Keyboard navigation and light and dark themes are included from the start. A decision is always shown by text and icon as well as colour.
+
+## 10. Milestones
+
+| | Deliverable | Done when |
+| --- | --- | --- |
+| **M0** (done) | Fact check: agent load locations, auto-run and hook behaviour; gpui-kit 1.1 test window | Each claim in sections 1 and 7 has a source or a small experiment |
+| **M1** | API contract, installed and local sources, structure, hidden-text and auto-run analysers, `list` and `scan` | It scans the five agents offline, gives each item a status, and accounts for every skipped file |
+| **M2** | Remote git source, marketplaces, `compare` | A hostile test repository cannot write outside the temporary folder or trigger a program |
+| **M3** | Editor extensions and the sweep; code, instruction and supply-chain analysers, correlation, policy, SARIF | Detection targets below are met |
+| **M4** | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
+| **M5** | Safe install, approvals, quarantine, watcher, Claude hook adapter | Every action can be undone; approved files equal installed files byte for byte |
+| **M6** | Evaluation E1 and E2, optional LLM review and OSV | Offline mode proven to make no network calls |
+| **M7** | E3 in a disposable VM | Separate design and security review first |
+
+The CLI is useful after M1 and covers remote repositories after M2.
+
+### Detection targets
+
+- **Malicious set:** harmless, hand-written imitations of each attack in section 1. All must be flagged, and severe ones blocked.
+- **Benign set:** skills installed on the developer's Mac, used locally and never committed. Every `block` is reviewed by hand; a wrong one is a release blocker.
+- **Comparison:** run SkillSpector on the same items and explain each difference.
+- Each rule needs one test that fires and one that must not.
+
+## 11. Decisions
+
+| Question | Choice |
+| --- | --- |
+| Platforms | macOS first; engine and CLI kept portable to Linux |
+| First agents | Claude, Codex, `.agents`, Gemini with Antigravity, and Hermes. Editor extensions follow in M3. |
+| Items marked `review` | Warn and ask on a Mac, fail in CI |
+| License | MIT |
+
+## 12. Not verified yet
+
+- How Antigravity, Gemini CLI and Hermes behave at run time. Those results come from documentation and source code.
+- Reports of real attacks on skill marketplaces. No web search on this was done; the threat list above comes from the references and general knowledge.
+- SkillSpector's detailed docs beyond its README. No SkillSpector scan was run.
+
+## References
+
+- [Scanning agent skills](https://docs.nvidia.com/skills/scanning-agent-skills)
+- [Evaluating agent skills](https://docs.nvidia.com/skills/evaluating-agent-skills)
+- [NVIDIA/SkillSpector](https://github.com/NVIDIA/SkillSpector)
