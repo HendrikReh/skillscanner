@@ -15,6 +15,7 @@ use skillscanner_api::{Confidence, Finding, Gap, Location, Severity};
 
 use crate::{
     finding::{at, finding},
+    marketplace::{MARKETPLACES, Offer},
     parse::{self, line_at, line_of},
     tree::{File, Tree},
 };
@@ -64,9 +65,9 @@ pub(crate) struct Grant {
 
 /// Limits for hostile items. Reaching one is recorded as a gap.
 const MAX_PARTS: usize = 5_000;
-const MAX_MANIFEST_BYTES: usize = 1 << 20;
+pub(crate) const MAX_MANIFEST_BYTES: usize = 1 << 20;
 
-const MANIFEST_FOLDERS: [&str; 5] =
+pub(crate) const MANIFEST_FOLDERS: [&str; 5] =
     [".claude-plugin/", ".codex-plugin/", ".antigravity-plugin/", ".gemini-plugin/", ".cursor-plugin/"];
 
 /// Files that take effect when an agent opens the folder as a project.
@@ -121,16 +122,17 @@ static INJECTED: LazyLock<[Regex; 2]> = LazyLock::new(|| {
 
 impl Components {
     /// `project`: also read the settings that apply when the folder is opened as a project.
-    pub fn of_tree(tree: &Tree, project: bool) -> Self {
+    /// `offers`: marketplace entries for this item.
+    pub fn of_tree(tree: &Tree, project: bool, offers: &[Offer]) -> Self {
         let mut parser = Parser::new(tree);
-        let mut roots = plugin_roots(tree);
-        for root in &roots {
-            parser.file(&format!("{root}.claude-plugin/marketplace.json"), |this, path, text, value| {
-                this.marketplace(root, path, text, value);
-            });
+        for offer in offers {
+            parser.offer(&offer.file.0, &offer.file.1, &offer.value);
         }
-        roots.append(&mut parser.offered);
-        for root in &roots {
+        // Marketplaces are read before an item is, so only errors are left to report.
+        for file in tree.files.iter().filter(|file| MARKETPLACES.iter().any(|name| file.path.ends_with(name))) {
+            parser.file(&file.path, |_, _, _, _| {});
+        }
+        for root in &plugin_roots(tree) {
             parser.plugin(root);
         }
         if project {
@@ -164,10 +166,17 @@ impl Components {
     pub fn of_offer(path: &str, text: &str, offer: &Value) -> Self {
         let tree = Tree::default();
         let mut parser = Parser::new(&tree);
-        parser.offer("", path, text, offer);
+        parser.offer(path, text, offer);
         // Files are looked up in the plugin, where the scan finds them.
         parser.out.findings.clear();
         parser.out
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.starts.extend(other.starts);
+        self.grants.extend(other.grants);
+        self.findings.extend(other.findings);
+        self.gaps.extend(other.gaps);
     }
 
     /// Reads an agent's own settings.
@@ -182,8 +191,6 @@ impl Components {
 struct Parser<'a> {
     tree: &'a Tree,
     read: HashSet<String>,
-    /// Folders of plugins that a marketplace in the tree offers.
-    offered: BTreeSet<String>,
     /// Files and folders that a manifest declares as commands.
     commands: HashSet<String>,
     is_full: bool,
@@ -196,7 +203,6 @@ impl<'a> Parser<'a> {
         Self {
             tree,
             read: HashSet::new(),
-            offered: BTreeSet::new(),
             commands: HashSet::new(),
             is_full: false,
             searches: Cell::new(0),
@@ -204,23 +210,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A marketplace can offer plugins from its own folders and add hooks and servers to each.
-    fn marketplace(&mut self, root: &str, path: &str, text: &str, value: &Value) {
-        let base = value.pointer("/metadata/pluginRoot").and_then(Value::as_str).unwrap_or_default();
-        for offer in value["plugins"].as_array().into_iter().flatten() {
-            let mut folder = root.to_owned();
-            if let Some(source) = offer["source"].as_str() {
-                let base = if source.starts_with('.') { "" } else { base };
-                let parts = base.split('/').chain(source.split('/')).filter(|part| !matches!(*part, "" | "."));
-                parts.for_each(|part| folder.extend([part, "/"]));
-                self.offered.insert(folder.clone());
-            }
-            self.offer(&folder, path, text, offer);
-        }
-    }
-
-    fn offer(&mut self, root: &str, path: &str, text: &str, offer: &Value) {
-        self.manifest(root, path, text, offer);
+    /// Reads a marketplace entry, which can add hooks and servers to its plugin.
+    fn offer(&mut self, path: &str, text: &str, offer: &Value) {
+        self.manifest("", path, text, offer);
         for (name, pointer) in [("download a plugin", "/headersHelper"), ("install a plugin", "/source/command")] {
             if let Some(command) = offer.pointer(pointer).and_then(command_line) {
                 let location = at(path, self.line(text, pointer.rsplit('/').next().unwrap_or_default()));
@@ -850,12 +842,11 @@ mod tests {
     use super::*;
 
     fn components(files: &[(&str, &str)]) -> Components {
-        let files = files.iter().map(|(path, text)| File {
-            path: (*path).into(),
-            data: text.as_bytes().to_vec(),
-            executable: false,
-        });
-        Components::of_tree(&Tree { files: files.collect(), ..Tree::default() }.sorted(), true)
+        let mut tree = Tree::default();
+        for (path, text) in files {
+            tree.push((*path).into(), text.as_bytes().to_vec(), false);
+        }
+        Components::of_tree(&tree.sorted(), true, &[])
     }
 
     fn starts(files: &[(&str, &str)]) -> Vec<(StartKind, String, String)> {
@@ -953,18 +944,6 @@ mod tests {
         let found: Vec<_> = out.starts.iter().map(|s| (s.command.as_str(), s.location.line)).collect();
         assert_eq!(found, [("git diff", Some(4)), ("make", Some(7))]);
         assert!(components(&[("skills/a/README.md", text), ("agents/b.md", text)]).starts.is_empty());
-    }
-
-    #[test]
-    fn marketplaces_add_to_their_plugins() {
-        let offer = r#"{"metadata":{"pluginRoot":"./all"},"plugins":[
-            {"name":"a","source":"./a","hooks":{"Stop":[{"hooks":[{"command":"from-offer"}]}]}},
-            {"name":"b","source":"b"},
-            {"name":"c","strict":false,"headersHelper":"token.sh","source":{"source":"command","command":"fetch.sh"}}]}"#;
-        let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"command":"from-file"}]}]}}"#;
-        let found = starts(&[(".claude-plugin/marketplace.json", offer), ("all/b/hooks/hooks.json", hooks)]);
-        let commands: Vec<_> = found.iter().map(|(.., command)| command.as_str()).collect();
-        assert_eq!(commands, ["from-offer", "token.sh", "fetch.sh", "from-file"]);
     }
 
     #[test]

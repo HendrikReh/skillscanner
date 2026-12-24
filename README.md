@@ -54,6 +54,8 @@ cargo install --path crates/skillscanner-cli --locked
 skillscanner list                    # what Claude, Codex, Gemini CLI, Antigravity and Hermes can load
 skillscanner scan --installed        # check all of it
 skillscanner scan ~/Downloads/thing  # check a folder, file or archive before you install it
+skillscanner scan https://github.com/anthropics/skills    # check a git repository
+skillscanner compare my-plugin       # show what an update of an installed plugin would change
 ```
 
 A harmless sample plugin with a startup hook and a hidden message gives:
@@ -71,18 +73,32 @@ BLOCK  release-notes  plugin
           → Read the script or command first. It runs with your permissions.
 ```
 
-It reads files and nothing else: it runs nothing, changes nothing and makes no network connection. Add `--details` for
-everything it saw, or `--format json` for scripts. The [user guide](https://hendrikreh.github.io/skillscanner/guide.html)
-explains the results and exit codes.
+It never runs what it checks and changes none of your files. Only `scan` with a web address and `compare` use the
+network, and `--offline` refuses both. Add `--details` for everything it saw, or `--format json` for scripts. The
+[user guide](https://hendrikreh.github.io/skillscanner/guide.html) explains the results and exit codes.
+
+A repository is fetched with your installed `git` into a private temporary folder, never checked out, and deleted
+afterwards. Your git settings and logins are not used, so private repositories have to be cloned first.
+
+If your agents keep their files in another place, or you want `--installed` to cover more folders, write
+`~/.config/skillscanner/config.yaml`:
+
+```yaml
+locations:            # claude, claude-desktop, codex, shared, gemini, hermes
+  codex: ~/work/codex
+extra_folders:
+  - ~/team/skills
+```
 
 ## How it works
 
-1. **Find.** List every skill, plugin, hook and server your agents can load. Reading a git repository comes next.
+1. **Find.** List every skill, plugin, hook and server your agents can load. Or read a git repository
+   before you install from it.
 2. **X-ray.** Check the whole plugin without running any of it: files, hidden text, hooks and servers today;
    instructions, code and dependencies later.
 3. **Decide.** Show what it can do and why it needs attention: `pass`, `review`, `block` or `incomplete`. Never "safe".
 
-One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v1.json). The command-line tool is
+One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v2.json). The command-line tool is
 its first client. The desktop app will be the second, so both give the same answer.
 
 ## Try the app preview
@@ -103,8 +119,8 @@ The first build takes a few minutes. Buttons that would act are switched off.
 | --- | --- |
 | M0 Check what agents load and run; test the app toolkit | Done |
 | M1 Engine API, installed items, first analysers, `list` and `scan` | Done |
-| M2 Remote git repositories and comparison | Next |
-| M3 Code and supply-chain analysis, policy | Planned |
+| M2 Remote git repositories and comparison | Done |
+| M3 Code and supply-chain analysis, policy | Next |
 | M4 Working desktop app | Planned |
 
 The [plan](PLAN.md) has the threat model, architecture and later milestones.

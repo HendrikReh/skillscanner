@@ -8,29 +8,33 @@ mod gemini;
 mod hermes;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
-    fs,
+    fmt, fs,
     path::{Path, PathBuf},
 };
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use skillscanner_api::{Agent, InventoryQuery, Item, ItemKind, Problem, Status};
+use skillscanner_api::{Agent, InventoryQuery, Item, ItemKind, MovedFolder, Problem, Status, Upstream};
 
 use crate::{
     components::{Components, Start, StartKind},
+    marketplace::{MARKETPLACES, Place, offers},
     mask::mask,
     parse,
     tree::{hex, read_file},
 };
 
 const MAX_SETTINGS_BYTES: u64 = 64 << 20;
+/// Limits for the folders that the user adds, which may be as large as a whole disk.
+const MAX_EXTRA_DEPTH: usize = 16;
+const MAX_EXTRA_FOLDERS: usize = 100_000;
 /// Folders that never hold installed items but can be very large.
 const NOISE: [&str; 5] = [".git", "node_modules", "site-packages", "venv", ".venv"];
 
-/// Where the agents keep their files.
+/// Where the agents keep their files, and where else to look.
 #[derive(Clone, Debug)]
 pub struct Locations {
     pub home: PathBuf,
@@ -41,6 +45,35 @@ pub struct Locations {
     pub shared: PathBuf,
     pub gemini: PathBuf,
     pub hermes: PathBuf,
+    /// Also searched for skills and plugins, whatever agent they are for.
+    pub extra_folders: Vec<PathBuf>,
+    moves: Vec<Move>,
+}
+
+/// A request to look for an agent's files in another folder.
+#[derive(Clone, Debug)]
+struct Move {
+    agent: Agent,
+    folder: PathBuf,
+    set_by: SetBy,
+    /// Something more important has already moved the folder.
+    ignored: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum SetBy {
+    /// The agent's own environment variable.
+    Variable(&'static str),
+    Config(PathBuf),
+}
+
+impl fmt::Display for SetBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Variable(name) => f.write_str(name),
+            Self::Config(path) => write!(f, "{}", path.display()),
+        }
+    }
 }
 
 impl Locations {
@@ -55,25 +88,93 @@ impl Locations {
             shared: home.join(".agents"),
             gemini: home.join(".gemini"),
             hermes: home.join(".hermes"),
+            extra_folders: Vec::new(),
+            moves: Vec::new(),
         }
     }
 
     /// The current user's folders, including those moved with the agents' own variables.
     pub fn from_env() -> Option<Self> {
         let mut locations = Self::under(&env::home_dir().filter(|home| home.is_absolute())?);
-        let moved = |name| env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-        if let Some(path) = moved("CLAUDE_CONFIG_DIR") {
-            locations.claude_state = path.join(".claude.json");
-            locations.claude = path;
-        }
-        if let Some(path) = moved("CODEX_HOME") {
-            locations.codex = path;
-        }
-        if let Some(path) = moved("HERMES_HOME") {
-            locations.hermes = path;
+        for (agent, name) in
+            [(Agent::Claude, "CLAUDE_CONFIG_DIR"), (Agent::Codex, "CODEX_HOME"), (Agent::Hermes, "HERMES_HOME")]
+        {
+            if let Some(path) = env::var_os(name).filter(|value| !value.is_empty()) {
+                locations.move_folder(agent, path.into(), SetBy::Variable(name));
+            }
         }
         Some(locations)
     }
+
+    fn folder(&mut self, agent: Agent) -> &mut PathBuf {
+        match agent {
+            Agent::Claude => &mut self.claude,
+            Agent::ClaudeDesktop => &mut self.claude_desktop,
+            Agent::Codex => &mut self.codex,
+            Agent::Shared => &mut self.shared,
+            Agent::Gemini | Agent::Antigravity => &mut self.gemini,
+            Agent::Hermes => &mut self.hermes,
+        }
+    }
+
+    /// The agent's own variable wins over the config file, because the agent obeys it too.
+    pub(crate) fn move_folder(&mut self, agent: Agent, folder: PathBuf, set_by: SetBy) {
+        let is_config = matches!(set_by, SetBy::Config(_));
+        if is_config && is_same(self.folder(agent), &folder) {
+            return;
+        }
+        let ignored = self.moves.iter().any(|earlier| earlier.agent == agent);
+        if !ignored {
+            folder.clone_into(self.folder(agent));
+            if agent == Agent::Claude {
+                self.claude_state = folder.join(".claude.json");
+            }
+        }
+        self.moves.push(Move { agent, folder, set_by, ignored });
+    }
+
+    /// Reports every agent folder that is not in its usual place, and everything that a config
+    /// file may hide by moving it.
+    fn report_moves(&self, wanted: impl Fn(&[Agent]) -> bool, out: &mut Discovery) {
+        let mut usual = Self::under(&self.home);
+        for Move { agent, folder, set_by, ignored } in &self.moves {
+            let agents = if *agent == Agent::Gemini { &[Agent::Gemini, Agent::Antigravity][..] } else { &[*agent] };
+            if !wanted(agents) {
+                continue;
+            }
+            let usual_path = usual.folder(*agent).clone();
+            let label = agent.label();
+            if *ignored {
+                let winner = self.moves.iter().find(|other| other.agent == *agent && !other.ignored);
+                let winner = winner.map(|winner| winner.set_by.to_string()).unwrap_or_default();
+                out.problem(folder, format!("not checked: {set_by} names it for {label}, but {winner} is set as well"));
+                continue;
+            }
+            if folder != &usual_path {
+                out.moved.push(MovedFolder {
+                    agent: *agent,
+                    path: folder.to_string_lossy().into_owned(),
+                    usual_path: usual_path.to_string_lossy().into_owned(),
+                    set_by: set_by.to_string(),
+                });
+            }
+            if matches!(set_by, SetBy::Config(_)) {
+                if !folder.is_dir() {
+                    out.problem(folder, format!("{set_by} names it for {label}, but there is no such folder"));
+                }
+                let state = (*agent == Agent::Claude).then_some((&usual.claude_state, &self.claude_state));
+                for (usual, used) in [(&usual_path, folder)].into_iter().chain(state) {
+                    if usual.exists() && !is_same(usual, used) {
+                        out.problem(usual, format!("not checked, because {set_by} moves {label} to another folder"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_same(a: &Path, b: &Path) -> bool {
+    a == b || a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
 }
 
 pub(crate) struct Found {
@@ -96,6 +197,7 @@ pub(crate) enum Content {
 pub(crate) struct Discovery {
     pub found: Vec<Found>,
     pub problems: Vec<Problem>,
+    pub moved: Vec<MovedFolder>,
     claimed: HashSet<PathBuf>,
 }
 
@@ -121,8 +223,14 @@ pub(crate) fn discover(locations: &Locations, query: &InventoryQuery) -> Discove
         hermes::hermes(locations, &mut out);
     }
     out.found.retain(|found| found.item.agent.is_some_and(|agent| wanted(&[agent])));
+    // They belong to no agent, so a query for one agent leaves them out.
+    if query.agents.is_empty() {
+        out.extra_folders(&locations.extra_folders);
+    }
+    locations.report_moves(wanted, &mut out);
     out.found.sort_by(|a, b| {
-        let key = |f: &Found| (f.item.agent, f.item.status, f.item.kind, f.item.name.to_lowercase());
+        let key =
+            |f: &Found| (f.item.agent.is_none(), f.item.agent, f.item.status, f.item.kind, f.item.name.to_lowercase());
         key(a).cmp(&key(b)).then_with(|| a.item.path.cmp(&b.item.path))
     });
     out
@@ -149,14 +257,27 @@ impl Settings {
     }
 }
 
+/// Where an item came from, according to the agent's records.
+pub(crate) struct Origin {
+    pub text: String,
+    pub upstream: Option<Upstream>,
+}
+
+/// `source @ 0123456`
+fn at_commit(source: &str, commit: Option<&str>) -> String {
+    let commit = commit.map(|commit| format!(" @ {}", commit.get(..7).unwrap_or(commit)));
+    format!("{source}{}", commit.unwrap_or_default())
+}
+
 pub(crate) struct Entry<'a> {
-    pub agent: Agent,
+    /// `None` for an item in one of the extra folders.
+    pub agent: Option<Agent>,
     pub kind: ItemKind,
     pub name: &'a str,
     pub path: &'a Path,
     pub status: Status,
     pub reason: &'a str,
-    pub origin: Option<String>,
+    pub origin: Option<Origin>,
 }
 
 impl Discovery {
@@ -174,23 +295,25 @@ impl Discovery {
         let path = entry.path.to_string_lossy().into_owned();
         self.claim(entry.path);
         let mut id = Sha256::new();
-        for part in [entry.agent.label(), entry.kind.label(), &path, entry.name, key] {
+        for part in [entry.agent.map_or("", Agent::label), entry.kind.label(), &path, entry.name, key] {
             id.update(part);
             id.update([0]);
         }
         let is_link = fs::symlink_metadata(entry.path).is_ok_and(|m| m.file_type().is_symlink());
         let real = || Some(entry.path.canonicalize().ok()?.to_string_lossy().into_owned());
+        let (origin, upstream) = entry.origin.map(|origin| (mask(&origin.text), origin.upstream)).unzip();
         self.found.push(Found {
             item: Item {
                 id: hex(&id.finalize()[..6]),
                 name: entry.name.to_owned(),
                 kind: entry.kind,
-                agent: Some(entry.agent),
+                agent: entry.agent,
                 status: entry.status,
                 reason: entry.reason.to_owned(),
                 path,
                 linked_to: if is_link { real() } else { None },
-                origin: entry.origin.map(|origin| mask(&origin)),
+                origin,
+                upstream: upstream.flatten(),
             },
             content,
             settings,
@@ -221,7 +344,12 @@ impl Discovery {
     }
 
     /// Lists the hooks and servers in an agent's own settings, and the settings that weaken it.
-    pub fn settings_items(&mut self, agent: Agent, settings: &Settings, status: impl Fn(&Start) -> (Status, String)) {
+    pub fn settings_items(
+        &mut self,
+        agent: Option<Agent>,
+        settings: &Settings,
+        status: impl Fn(&Start) -> (Status, String),
+    ) {
         let components = settings.components();
         // One command is often set for many events. Show it once.
         let mut groups: Vec<(ItemKind, String, Status, String, Vec<Start>)> = Vec::new();
@@ -263,27 +391,89 @@ impl Discovery {
     }
 
     /// Lists skill and plugin folders below `root` that no rule of the agent covers.
-    pub fn leftovers(&mut self, agent: Agent, root: &Path, classify: impl Fn(&Path) -> (Status, &'static str)) {
+    pub fn leftovers(&mut self, agent: Option<Agent>, root: &Path, classify: impl Fn(&Path) -> (Status, &'static str)) {
         let mut open = vec![(root.to_owned(), 0)];
         while let Some((dir, depth)) = open.pop() {
             if self.claimed.contains(&dir) {
                 continue;
             }
-            let kind = if is_plugin(&dir) {
-                Some(ItemKind::Plugin)
-            } else if dir.join("SKILL.md").is_file() {
-                Some(ItemKind::Skill)
-            } else {
-                None
-            };
-            if let Some(kind) = kind {
+            if let Some(kind) = kind_of(&dir) {
                 let (status, reason) = classify(&dir);
                 self.add(Entry { agent, kind, name: &name_of(&dir), path: &dir, status, reason, origin: None });
             } else if depth < 16 {
-                let noise = |dir: &PathBuf| dir.file_name().and_then(OsStr::to_str).is_some_and(|n| NOISE.contains(&n));
-                open.extend(folders(&dir, false).into_iter().filter(|dir| !noise(dir)).map(|dir| (dir, depth + 1)));
+                open.extend(folders(&dir, false).into_iter().filter(|dir| !is_noise(dir)).map(|dir| (dir, depth + 1)));
             }
         }
+    }
+
+    /// Lists the skills and plugins in the folders that the user added, following links.
+    fn extra_folders(&mut self, roots: &[PathBuf]) {
+        let shown = self.found.iter().filter(|found| found.item.status.is_default());
+        let mut seen: HashSet<_> = shown.filter_map(|found| Path::new(&found.item.path).canonicalize().ok()).collect();
+        let known = seen.len();
+        // What marketplaces add to the plugins they offer, by real path.
+        let mut offered: HashMap<PathBuf, Components> = HashMap::new();
+        for root in roots {
+            let mut open = vec![(root.clone(), 0)];
+            while let Some((dir, depth)) = open.pop() {
+                // Links can form a circle, and one folder can be reached in several ways.
+                let real_dir = match dir.canonicalize() {
+                    Ok(real) => real,
+                    Err(error) => {
+                        self.problem(&dir, format!("could not be opened: {error}"));
+                        continue;
+                    }
+                };
+                if !seen.insert(real_dir.clone()) {
+                    continue;
+                }
+                for name in MARKETPLACES {
+                    let Some(settings) = self.settings(&dir.join(name)) else { continue };
+                    for offer in offers("", &settings.path.to_string_lossy(), &settings.text, &settings.value) {
+                        let Place::Folder(folder) = &offer.place else { continue };
+                        let folder = dir.join(folder);
+                        let Ok(real) = folder.canonicalize() else { continue };
+                        if real != real_dir {
+                            open.push((folder, depth + 1));
+                        }
+                        let added = Components::of_offer(&offer.file.0, &offer.file.1, &offer.value);
+                        offered.entry(real).or_default().merge(added);
+                    }
+                }
+                let offer = offered.remove(&real_dir);
+                let kind = if offer.is_some() { Some(ItemKind::Plugin) } else { kind_of(&dir) };
+                if let Some(kind) = kind {
+                    let (status, reason) = (Status::Unknown, "in an extra folder from your config file");
+                    let name = name_of(&dir);
+                    let entry = Entry { agent: None, kind, name: &name, path: &dir, status, reason, origin: None };
+                    self.push(entry, Content::Dir(dir.clone()), offer.unwrap_or_default(), "");
+                } else if let Err(error) = fs::read_dir(&dir) {
+                    self.problem(&dir, format!("could not be opened: {error}"));
+                } else if depth == MAX_EXTRA_DEPTH || seen.len() - known > MAX_EXTRA_FOLDERS {
+                    self.problem(&dir, "not searched: there are too many folders");
+                    if depth < MAX_EXTRA_DEPTH {
+                        return;
+                    }
+                } else {
+                    let below = folders(&dir, true).into_iter().rev();
+                    open.extend(below.filter(|dir| !is_noise(dir)).map(|dir| (dir, depth + 1)));
+                }
+            }
+        }
+    }
+}
+
+fn is_noise(dir: &Path) -> bool {
+    dir.file_name().and_then(OsStr::to_str).is_some_and(|name| NOISE.contains(&name))
+}
+
+fn kind_of(dir: &Path) -> Option<ItemKind> {
+    if is_plugin(dir) {
+        Some(ItemKind::Plugin)
+    } else if dir.join("SKILL.md").is_file() {
+        Some(ItemKind::Skill)
+    } else {
+        None
     }
 }
 
@@ -361,8 +551,7 @@ pub(crate) fn nested_skills(root: &Path, skip: &[&str]) -> Vec<PathBuf> {
             out.push(dir);
         } else if depth < 6 {
             let folders = folders(&dir, true).into_iter();
-            let skipped =
-                |dir: &PathBuf| skip.contains(&name_of(dir).as_str()) || NOISE.contains(&name_of(dir).as_str());
+            let skipped = |dir: &PathBuf| skip.contains(&name_of(dir).as_str()) || is_noise(dir);
             open.extend(folders.filter(|dir| !skipped(dir)).map(|dir| (dir, depth + 1)));
         }
     }

@@ -41,7 +41,7 @@ fn run(engine: &LocalEngine, source: Source) -> Result<Report, Error> {
 
 fn scan(path: &Path) -> ItemReport {
     let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
-    let mut report = run(&engine, Source::Local { path: path.to_string_lossy().into_owned() }).unwrap();
+    let mut report = run(&engine, Source::Local { paths: vec![path.to_string_lossy().into_owned()] }).unwrap();
     let item = report.items.remove(0);
     let coverage = &item.coverage;
     let gaps: usize = coverage.gaps.iter().map(|gap| gap.files).sum();
@@ -136,12 +136,12 @@ fn archives() {
     let dir = folder(&[("a.skill", &data), ("broken.zip", b"PK\x03\x04")]);
 
     let item = scan(&dir.path().join("a.skill"));
-    assert_eq!((item.decision, rules(&item)), (Decision::Block, vec!["structure.archive-path"]));
+    assert_eq!((item.decision, rules(&item)), (Decision::Block, vec!["structure.escaping-name"]));
     assert!(item.coverage.gaps.iter().any(|gap| gap.path == "bomb.txt"));
 
     let engine = LocalEngine::new(Locations::under(dir.path()));
     let broken = dir.path().join("broken.zip").to_string_lossy().into_owned();
-    assert!(matches!(run(&engine, Source::Local { path: broken }), Err(Error::InvalidRequest(_))));
+    assert!(matches!(run(&engine, Source::Local { paths: vec![broken] }), Err(Error::InvalidRequest(_))));
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn installed_items_and_jobs() {
     assert_eq!(report.summary.values().sum::<usize>(), 2);
 
     assert_eq!(engine.report(JobId(99)), Err(Error::UnknownJob));
-    let missing = ScanRequest { source: Source::Local { path: "/nonexistent".into() } };
+    let missing = ScanRequest { source: Source::Local { paths: vec!["/nonexistent".into()] } };
     assert!(matches!(engine.start_scan(missing), Err(Error::InvalidRequest(_))));
 }
 
@@ -201,7 +201,7 @@ fn a_changed_file_changes_the_hash() {
 fn cancelled_scans_never_pass() {
     let dir = folder(&[("data.json", b"{}")]);
     let engine = LocalEngine::new(Locations::under(dir.path()));
-    let source = Source::Local { path: dir.path().to_string_lossy().into_owned() };
+    let source = Source::Local { paths: vec![dir.path().to_string_lossy().into_owned()] };
     let job = engine.start_scan(ScanRequest { source }).unwrap();
     engine.cancel(job).unwrap();
     while engine.report(job) == Err(Error::NotFinished) {
@@ -210,4 +210,36 @@ fn cancelled_scans_never_pass() {
     let report = engine.report(job).unwrap();
     // The scan may have finished before the request arrived.
     assert!(!report.cancelled || report.decision() >= Decision::Incomplete);
+}
+
+#[test]
+fn chosen_folders_are_split_into_their_items() {
+    let hook = br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"go.sh"}]}]}}"#;
+    let team = folder(&[
+        ("skills/a/SKILL.md", SKILL.as_bytes()),
+        ("plugin/.claude-plugin/plugin.json", b"{}"),
+        ("plugin/hooks/hooks.json", hook),
+        ("notes.json", b"{}"),
+    ]);
+    let other = folder(&[("SKILL.md", SKILL.as_bytes())]);
+    let path = |dir: &TempDir, below: &str| dir.path().join(below).to_string_lossy().into_owned();
+    // A folder inside another chosen folder is not scanned twice.
+    let paths = vec![path(&team, "skills/a"), path(&team, ""), path(&other, ""), path(&other, "")];
+    let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
+    let report = run(&engine, Source::Local { paths }).unwrap();
+    let items: Vec<_> = report.items.iter().map(|i| (i.item.kind.label(), i.decision, i.coverage.files)).collect();
+    let expected = [
+        ("folder", Decision::Pass, 1),
+        ("plugin", Decision::Review, 2),
+        ("skill", Decision::Incomplete, 1),
+        ("skill", Decision::Incomplete, 1),
+    ];
+    assert_eq!(items, expected);
+    assert!(report.items[2].item.path.ends_with("/skills/a"));
+
+    // One unreadable file must not hide the results of the others.
+    fs::write(team.path().join("broken.zip"), "not an archive").unwrap();
+    let paths = vec![path(&team, "broken.zip"), path(&other, "")];
+    let report = run(&engine, Source::Local { paths }).unwrap();
+    assert_eq!((report.items.len(), report.problems.len(), report.decision()), (1, 1, Decision::Incomplete));
 }

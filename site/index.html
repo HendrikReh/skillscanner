@@ -40,7 +40,7 @@
       <div>
         <a class="release" href="https://github.com/HendrikReh/skillscanner#status">Early version <span>Command line</span></a>
         <h1 id="headline">Know what a skill can do <span>before it runs<svg viewBox="0 0 330 20" preserveAspectRatio="none" aria-hidden="true"><path fill="#ffb454" d="M1 14C44 5 179-4 281 3c19 1 41 4 47 7l-6 2 5 2C237 5 101 9 10 19L2 17l6-2Z"/></svg></span></h1>
-        <p>Skillscanner is a local security scanner for AI agent skills and plugins. It checks what your agents have installed on your Mac, without running any of it.</p>
+        <p>Skillscanner is a local security scanner for AI agent skills and plugins. It checks what your agents have installed on your Mac, and git repositories before you install from them, without running any of it.</p>
         <div class="actions">
           <a class="button primary" href="#start">Scan your Mac</a>
           <a class="button" href="guide.html">Read the user guide</a>
@@ -56,7 +56,7 @@
       <div class="wrap">
         <h2 id="flow-heading">How it works</h2>
         <ol>
-          <li><img src="assets/step-find.svg" alt="" width="100" height="84"><h3>Find</h3><p>List every skill, plugin, hook and server your agents can load. Checking a git repository comes next.</p></li>
+          <li><img src="assets/step-find.svg" alt="" width="100" height="84"><h3>Find</h3><p>List every skill, plugin, hook and server your agents can load. Or check a git repository before you install from it.</p></li>
           <li><img src="assets/step-xray.svg" alt="" width="100" height="84"><h3>X-ray</h3><p>Check the whole plugin without running any of it: files, hidden text, hooks and servers. Instructions, code and dependencies follow.</p></li>
           <li><img src="assets/step-decide.svg" alt="" width="100" height="84"><h3>Decide</h3><p>See what it can do and why it needs attention. The result is pass, review, block or incomplete. It never says “safe”.</p></li>
         </ol>
@@ -78,12 +78,12 @@
     <section class="wrap explore flip" aria-labelledby="remote-heading">
       <div>
         <h2 id="remote-heading">Look before you install</h2>
-        <p>Next, you will be able to paste a repository address and check every plugin in it. The result names the exact commit, because a branch can change after you look.</p>
-        <p>Anything that could not be checked is marked incomplete.</p>
+        <p>Give the scanner a repository address and it checks every plugin and skill in it. The result names the exact commit, because a branch can change after you look.</p>
+        <p>Later, <code>compare</code> shows what an update would change. <a href="guide.html#remote">How to check a repository</a></p>
       </div>
       <figure>
         <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, the commit that was read, and four plugins marked pass, block, review and incomplete." width="1040" height="700" loading="lazy"></a>
-        <figcaption>Planned remote view with sample data.</figcaption>
+        <figcaption>This works on the command line today. Planned app view with sample data.</figcaption>
       </figure>
     </section>
 
@@ -104,7 +104,7 @@
       <div>
         <h2 id="quick-heading">Scan your Mac</h2>
         <p>You need a Mac and a current stable <a href="https://rustup.rs">Rust</a> toolchain.</p>
-        <p>The scanner only reads. It runs nothing, changes nothing and makes no network connection.</p>
+        <p>The scanner never runs what it checks and changes none of your files. It uses the network only when you name a repository or compare an update.</p>
         <p><a href="guide.html#scan">How to read the results</a></p>
       </div>
       <div class="terminal">

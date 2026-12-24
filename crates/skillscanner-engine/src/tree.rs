@@ -9,15 +9,18 @@ use std::{
     io::{self, Cursor, Read},
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use sha2::{Digest as _, Sha256};
 use skillscanner_api::Gap;
 
-const MAX_FILE_BYTES: u64 = 8 << 20;
-const MAX_TOTAL_BYTES: u64 = 256 << 20;
-const MAX_ENTRIES: usize = 20_000;
+pub(crate) const MAX_FILE_BYTES: u64 = 8 << 20;
+pub(crate) const MAX_TOTAL_BYTES: u64 = 256 << 20;
+pub(crate) const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 32;
 
 #[derive(Default)]
@@ -25,19 +28,26 @@ pub(crate) struct Tree {
     pub files: Vec<File>,
     pub links: Vec<Link>,
     pub gaps: Vec<Gap>,
-    /// Archive entries whose names point outside the archive.
+    /// Set if a limit ended the reading. Then anything may be missing from any part of the tree.
+    pub stopped: Option<Gap>,
+    /// Names in an archive or repository that point outside of it.
     pub escaping_names: Vec<String>,
     pub bytes: u64,
-    pub entries: usize,
+    entries: usize,
+    /// Names in lower case, to find those that would overwrite each other.
+    names: HashSet<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct File {
     /// Relative to the item, separated by `/`.
     pub path: String,
-    pub data: Vec<u8>,
+    /// Shared, because an item can hold other items.
+    pub data: Arc<[u8]>,
     pub executable: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Link {
     pub path: String,
     pub target: String,
@@ -68,7 +78,6 @@ impl Tree {
         let (data, _) = read_file(path, MAX_TOTAL_BYTES).map_err(|error| error.to_string())?;
         let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
         let mut tree = Self::default();
-        let mut seen = HashSet::new();
         for index in 0..archive.len() {
             if tree.is_full(".", cancel) {
                 break;
@@ -81,14 +90,14 @@ impl Tree {
                 }
             };
             let name = String::from_utf8_lossy(entry.name_raw()).replace('\\', "/");
-            if entry.enclosed_name().is_none() {
-                tree.escaping_names.push(name.clone());
-            }
             if entry.is_dir() {
+                if entry.enclosed_name().is_none() {
+                    tree.escaping_names.push(name);
+                }
                 continue;
             }
             // Programs disagree about which of two equal names wins.
-            if !seen.insert(name.to_lowercase()) {
+            if !tree.name(&name) {
                 tree.gap(&name, "the archive holds this name more than once".into(), 0);
             }
             let limit = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - tree.bytes);
@@ -96,14 +105,7 @@ impl Tree {
             let is_link = entry.is_symlink();
             let executable = entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0);
             match entry.by_ref().take(limit + 1).read_to_end(&mut data) {
-                Ok(_) if is_link => {
-                    let target = String::from_utf8_lossy(&data).into_owned();
-                    let parent = Path::new("/").join(&name).parent().map(Path::to_path_buf);
-                    let outside =
-                        target.starts_with('/') || depth_below_root(&parent.unwrap_or_default().join(&target)) < 0;
-                    let outside = outside.then(|| PathBuf::from(&target));
-                    tree.links.push(Link { path: name, target, outside });
-                }
+                Ok(_) if is_link => tree.named_link(name, String::from_utf8_lossy(&data).into_owned()),
                 Ok(_) if data.len() as u64 > limit => tree.gap(&name, "too large".into(), 1),
                 Ok(_) => tree.push(name, data, executable),
                 Err(error) => tree.gap(&name, format!("could not be unpacked: {error}"), 1),
@@ -149,7 +151,7 @@ impl Tree {
         }
     }
 
-    fn is_full(&mut self, name: &str, cancel: &AtomicBool) -> bool {
+    pub fn is_full(&mut self, name: &str, cancel: &AtomicBool) -> bool {
         self.entries += 1;
         let reason = if cancel.load(Ordering::Relaxed) {
             "the scan was stopped here"
@@ -160,11 +162,63 @@ impl Tree {
         } else {
             return false;
         };
-        // Every open folder on the way up ends here as well, so report it once.
-        if !self.gaps.iter().any(|gap| gap.reason == reason) {
-            self.gap(name, reason.into(), 0);
-        }
+        self.stop(name, reason);
         true
+    }
+
+    /// Records why the reading ended early. Only the first reason counts.
+    pub fn stop(&mut self, name: &str, reason: &str) {
+        self.stopped.get_or_insert_with(|| Gap { path: name.to_owned(), reason: reason.to_owned(), files: 0 });
+    }
+
+    /// Checks a name from an archive or repository. Returns false if it is already taken.
+    pub fn name(&mut self, name: &str) -> bool {
+        if name.starts_with('/') || name.contains('\0') || name.split('/').any(|part| part == "..") {
+            self.escaping_names.push(name.to_owned());
+        }
+        // On a Mac, names that differ only in case are the same.
+        self.names.insert(name.to_lowercase())
+    }
+
+    /// Adds a link of which only the name of the target is known.
+    pub fn named_link(&mut self, path: String, target: String) {
+        let outside = leaves(&path, &target).then(|| PathBuf::from(&target));
+        self.links.push(Link { path, target, outside });
+    }
+
+    /// The part of the tree below `folder`, which is empty or ends with `/`, with the names
+    /// relative to it. `keep` receives the full name.
+    pub fn part(&self, folder: &str, keep: impl Fn(&str) -> bool) -> Self {
+        let inside = |path: &str| path.strip_prefix(folder).filter(|_| keep(path)).map(str::to_owned);
+        let mut out = Self { stopped: self.stopped.clone(), ..Self::default() };
+        for file in self.below(folder) {
+            out.files.extend(inside(&file.path).map(|path| File { path, ..file.clone() }));
+        }
+        for link in &self.links {
+            let Some(path) = inside(&link.path) else { continue };
+            // A link to a neighbour leads nowhere once the part is installed on its own.
+            let leaves = link.outside.is_none() && !folder.is_empty() && leaves(&path, &link.target);
+            let outside = if leaves { Some(PathBuf::from(&link.target)) } else { link.outside.clone() };
+            out.links.push(Link { path, target: link.target.clone(), outside });
+        }
+        for gap in &self.gaps {
+            let is_folder = !folder.is_empty() && gap.path == folder[..folder.len() - 1] && keep(&gap.path);
+            let path = if is_folder { Some(".".to_owned()) } else { inside(&gap.path) };
+            out.gaps.extend(path.map(|path| Gap { path, ..gap.clone() }));
+        }
+        out
+    }
+
+    /// Whether anything below `folder` is known. It is empty or ends with `/`.
+    pub fn has_folder(&self, folder: &str) -> bool {
+        folder.is_empty()
+            || !self.below(folder).is_empty()
+            || self.links.iter().any(|link| link.path.starts_with(folder))
+            || self.gaps.iter().any(|gap| gap.path.starts_with(folder) || gap.path == folder[..folder.len() - 1])
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.links.is_empty() && self.gaps.is_empty() && self.escaping_names.is_empty()
     }
 
     fn link(&mut self, root: &Path, name: String, path: &Path) {
@@ -185,9 +239,9 @@ impl Tree {
         }
     }
 
-    fn push(&mut self, path: String, data: Vec<u8>, executable: bool) {
+    pub fn push(&mut self, path: String, data: Vec<u8>, executable: bool) {
         self.bytes += data.len() as u64;
-        self.files.push(File { path, data, executable });
+        self.files.push(File { path, data: data.into(), executable });
     }
 
     pub fn gap(&mut self, path: &str, reason: String, files: usize) {
@@ -214,7 +268,7 @@ impl Tree {
             field(link.path.as_bytes());
             field(link.target.as_bytes());
         }
-        for gap in &self.gaps {
+        for gap in self.gaps.iter().chain(&self.stopped) {
             field(b"gap");
             field(gap.path.as_bytes());
             field(gap.reason.as_bytes());
@@ -259,6 +313,12 @@ pub(crate) fn normalise(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Whether a link leaves the root, judged by names alone.
+fn leaves(path: &str, target: &str) -> bool {
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    target.starts_with('/') || depth_below_root(&Path::new(folder).join(target)) < 0
 }
 
 /// Negative if the path climbs above its root on the way.

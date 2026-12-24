@@ -11,15 +11,16 @@ publish.workspace = true
 base64 = "0.22"
 libc = "0.2"
 regex = "1"
+rustix = { version = "1", features = ["process"] }
+serde.workspace = true
 serde-saphyr = "3"
 serde_json.workspace = true
 sha2 = "0.11"
+similar = "3"
 skillscanner-api.workspace = true
+tempfile.workspace = true
 toml = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

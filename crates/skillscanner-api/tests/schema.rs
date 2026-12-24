@@ -3,7 +3,10 @@
 //! `API_VERSION` if existing clients would break.
 
 use schemars::{JsonSchema, schema_for};
-use skillscanner_api::{Capabilities, Error, Event, Inventory, InventoryQuery, Report, ScanRequest};
+use skillscanner_api::{
+    Capabilities, CompareRequest, Comparison, Error, Event, Inventory, InventoryQuery, RemoteSource, Report,
+    ResolvedSource, ScanRequest,
+};
 
 #[derive(JsonSchema)]
 #[allow(dead_code)]
@@ -11,15 +14,19 @@ struct SkillscannerApi {
     capabilities: Capabilities,
     inventory_query: InventoryQuery,
     inventory: Inventory,
+    remote_source: RemoteSource,
+    resolved_source: ResolvedSource,
     scan_request: ScanRequest,
+    compare_request: CompareRequest,
     event: Event,
     report: Report,
+    comparison: Comparison,
     error: Error,
 }
 
 #[test]
 fn schema_is_up_to_date() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/v1.json");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/v2.json");
     let current = serde_json::to_string_pretty(&schema_for!(SkillscannerApi)).unwrap() + "\n";
     if std::env::var_os("UPDATE_SCHEMA").is_some() {
         std::fs::write(path, &current).unwrap();

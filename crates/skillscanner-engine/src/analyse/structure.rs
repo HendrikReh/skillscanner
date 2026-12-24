@@ -55,11 +55,11 @@ pub(super) fn links(tree: &Tree, gaps: &mut Vec<Gap>) -> Vec<Finding> {
     }
     for name in &tree.escaping_names {
         out.push(finding(
-            ("structure.archive-path", Severity::Block, Confidence::High),
-            "The archive tries to write outside its folder",
+            ("structure.escaping-name", Severity::Block, Confidence::High),
+            "A file name points outside the folder it belongs to",
             at(name, None),
             name,
-            "Do not unpack it. An unsafe program could overwrite your files.",
+            "Do not unpack or clone it. An unsafe program could overwrite your files.",
         ));
     }
     out

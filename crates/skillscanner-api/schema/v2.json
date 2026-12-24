@@ -12,14 +12,26 @@
     "inventory": {
       "$ref": "#/$defs/Inventory"
     },
+    "remote_source": {
+      "$ref": "#/$defs/RemoteSource"
+    },
+    "resolved_source": {
+      "$ref": "#/$defs/ResolvedSource"
+    },
     "scan_request": {
       "$ref": "#/$defs/ScanRequest"
+    },
+    "compare_request": {
+      "$ref": "#/$defs/CompareRequest"
     },
     "event": {
       "$ref": "#/$defs/Event"
     },
     "report": {
       "$ref": "#/$defs/Report"
+    },
+    "comparison": {
+      "$ref": "#/$defs/Comparison"
     },
     "error": {
       "$ref": "#/$defs/Error"
@@ -29,9 +41,13 @@
     "capabilities",
     "inventory_query",
     "inventory",
+    "remote_source",
+    "resolved_source",
     "scan_request",
+    "compare_request",
     "event",
     "report",
+    "comparison",
     "error"
   ],
   "$defs": {
@@ -169,13 +185,21 @@
           "items": {
             "$ref": "#/$defs/Problem"
           }
+        },
+        "moved": {
+          "description": "Agent folders that are not in their usual place.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedFolder"
+          }
         }
       },
       "required": [
         "api_version",
         "items",
         "left_out",
-        "problems"
+        "problems",
+        "moved"
       ]
     },
     "Item": {
@@ -193,7 +217,7 @@
           "$ref": "#/$defs/ItemKind"
         },
         "agent": {
-          "description": "`None` for a local folder.",
+          "description": "`None` if no agent has it installed.",
           "anyOf": [
             {
               "$ref": "#/$defs/Agent"
@@ -211,6 +235,7 @@
           "type": "string"
         },
         "path": {
+          "description": "For an item in a git repository, its folder there.",
           "type": "string"
         },
         "linked_to": {
@@ -225,6 +250,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "upstream": {
+          "description": "Set if the record is good enough for [`Engine::start_compare`].",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Upstream"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -274,7 +310,7 @@
           "const": "setting"
         },
         {
-          "description": "A local folder or archive that is none of the above.",
+          "description": "Files that belong to none of the above.",
           "type": "string",
           "const": "folder"
         }
@@ -314,6 +350,77 @@
         }
       ]
     },
+    "Upstream": {
+      "description": "Where an installed item comes from.",
+      "type": "object",
+      "properties": {
+        "newest": {
+          "description": "Where updates come from.",
+          "$ref": "#/$defs/Version"
+        },
+        "installed": {
+          "description": "What was installed, if the agent recorded the commit.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "newest"
+      ]
+    },
+    "Version": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/RemoteSource"
+        },
+        "plugin": {
+          "description": "If set, the repository is a marketplace that offers the item under this name, possibly from\nyet another repository.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
+    "RemoteSource": {
+      "description": "A place in a git repository. Nothing is checked out.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "An HTTPS address. Addresses that hold a password are refused.",
+          "type": "string"
+        },
+        "reference": {
+          "description": "A branch, a tag or a full commit ID. `None` means the default branch.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "path": {
+          "description": "Only this folder.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
     "Problem": {
       "type": "object",
       "properties": {
@@ -327,6 +434,61 @@
       "required": [
         "path",
         "message"
+      ]
+    },
+    "MovedFolder": {
+      "description": "An agent folder that is not where the agent usually keeps it.",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/Agent"
+        },
+        "path": {
+          "description": "Where the scanner looked.",
+          "type": "string"
+        },
+        "usual_path": {
+          "description": "The usual place, where it did not look.",
+          "type": "string"
+        },
+        "set_by": {
+          "description": "The environment variable or config file that says so.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "path",
+        "usual_path",
+        "set_by"
+      ]
+    },
+    "ResolvedSource": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "description": "The full ID of the commit that is read.",
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "url",
+        "commit"
       ]
     },
     "ScanRequest": {
@@ -356,20 +518,96 @@
           ]
         },
         {
-          "description": "A folder, a Markdown file or a zip archive.",
+          "description": "Folders, Markdown files or zip archives. Each can hold several items.",
           "type": "object",
           "properties": {
             "type": {
               "type": "string",
               "const": "local"
             },
-            "path": {
-              "type": "string"
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [
             "type",
-            "path"
+            "paths"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "remote"
+            }
+          },
+          "$ref": "#/$defs/RemoteSource",
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "CompareRequest": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "The [`Item::id`] of an installed item.",
+          "type": "string"
+        },
+        "with": {
+          "$ref": "#/$defs/CompareWith"
+        }
+      },
+      "required": [
+        "item",
+        "with"
+      ]
+    },
+    "CompareWith": {
+      "oneOf": [
+        {
+          "description": "The newest version: what would an update change?",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "newest"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "The version that was installed: was the copy changed since?",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "installed"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Any other version.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "remote"
+            }
+          },
+          "$ref": "#/$defs/RemoteSource",
+          "required": [
+            "type"
           ]
         }
       ]
@@ -395,6 +633,24 @@
     "EventKind": {
       "oneOf": [
         {
+          "description": "Waiting for a git server.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "fetching"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "url"
+          ]
+        },
+        {
+          "description": "Sent again if more items are found later.",
           "type": "object",
           "properties": {
             "type": {
@@ -537,6 +793,31 @@
             "$ref": "#/$defs/Problem"
           }
         },
+        "moved": {
+          "description": "Agent folders that are not in their usual place.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedFolder"
+          }
+        },
+        "commit": {
+          "description": "The commit that was read, for a git repository.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolvedSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "elsewhere": {
+          "description": "Plugins that a marketplace offers from somewhere else. They were not checked.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pointer"
+          }
+        },
         "cancelled": {
           "description": "The scan was stopped before every item was read.",
           "type": "boolean"
@@ -549,6 +830,8 @@
         "summary",
         "left_out",
         "problems",
+        "moved",
+        "elsewhere",
         "cancelled"
       ]
     },
@@ -786,6 +1069,172 @@
         "files"
       ]
     },
+    "Pointer": {
+      "description": "A marketplace entry whose files are in another repository or package.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Written by whoever made the marketplace. Pass it through [`visible`] before display.",
+          "type": "string"
+        },
+        "location": {
+          "description": "Where the files are, in words. Also untrusted.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Can be passed to a scan, if the files are in a git repository.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "location"
+      ]
+    },
+    "Comparison": {
+      "description": "How an installed item differs from a version in a git repository.",
+      "type": "object",
+      "properties": {
+        "api_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "installed": {
+          "$ref": "#/$defs/ItemReport"
+        },
+        "other": {
+          "$ref": "#/$defs/ItemReport"
+        },
+        "commit": {
+          "$ref": "#/$defs/ResolvedSource"
+        },
+        "new_abilities": {
+          "description": "Abilities that only the other version has.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ability"
+          }
+        },
+        "lost_abilities": {
+          "description": "Abilities that only the installed copy has.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ability"
+          }
+        },
+        "new_findings": {
+          "description": "Findings that only the other version has.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
+        "lost_findings": {
+          "description": "Findings that only the installed copy has.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
+        "files": {
+          "description": "Sorted by path.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileChange"
+          }
+        },
+        "not_compared": {
+          "description": "Parts that could not be read on one side or the other, so they were not compared.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gap"
+          }
+        }
+      },
+      "required": [
+        "api_version",
+        "engine_version",
+        "installed",
+        "other",
+        "commit",
+        "new_abilities",
+        "lost_abilities",
+        "new_findings",
+        "lost_findings",
+        "files",
+        "not_compared"
+      ]
+    },
+    "FileChange": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChangeKind"
+        },
+        "added": {
+          "description": "Lines that only the other version has. 0 for files that are not text.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "removed": {
+          "description": "Lines that only the installed copy has.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "patch": {
+          "description": "The changed lines with some context, with secrets masked. Long changes are cut.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "added",
+        "removed",
+        "patch"
+      ]
+    },
+    "ChangeKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "changed"
+          ]
+        },
+        {
+          "description": "Only the other version has it.",
+          "type": "string",
+          "const": "added"
+        },
+        {
+          "description": "Only the installed copy has it.",
+          "type": "string",
+          "const": "removed"
+        },
+        {
+          "description": "Equal contents, but one side may be run as a program and the other not.",
+          "type": "string",
+          "const": "mode"
+        }
+      ]
+    },
     "Error": {
       "oneOf": [
         {
@@ -828,6 +1277,23 @@
           },
           "required": [
             "code"
+          ]
+        },
+        {
+          "description": "The git server could not be reached, or refused the request.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "network"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
           ]
         },
         {

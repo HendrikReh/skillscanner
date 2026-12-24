@@ -5,7 +5,7 @@ use skillscanner_api::{Agent, ItemKind, Status};
 
 use super::{Content, Discovery, Entry, Locations, files, folders, is_plugin, manifest_flag, name_of, nested_skills};
 
-const AGENT: Agent = Agent::Antigravity;
+const AGENT: Option<Agent> = Some(Agent::Antigravity);
 
 pub(super) fn gemini(locations: &Locations, out: &mut Discovery) {
     cli(locations, out);
@@ -79,7 +79,7 @@ pub(super) fn gemini(locations: &Locations, out: &mut Discovery) {
 }
 
 fn cli(locations: &Locations, out: &mut Discovery) {
-    let agent = Agent::Gemini;
+    let agent = Some(Agent::Gemini);
     let root = &locations.gemini;
     if let Some(settings) = out.settings(&root.join("settings.json")) {
         out.settings_items(agent, &settings, |_| (Status::Active, "in your user settings".into()));

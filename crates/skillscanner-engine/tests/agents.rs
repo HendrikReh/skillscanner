@@ -169,6 +169,13 @@ fn codex() {
             enabled = false
             [marketplaces.m]
             source = "https://user:secret@git.example/m.git"
+            [marketplaces.n]
+            source = "https://git.example/n.git"
+            ref = "stable"
+            last_revision = "0123456789012345678901234567890123456789"
+            [marketplaces.o]
+            source = "https://git.example/o.git"
+            last_revision = "0123456789012345678901234567890123456789"
             [hooks.state."$HOME/.codex/hooks.json:session_start:0:0"]
             trusted_hash = "sha256:1"
             [hooks.state."$HOME/.codex/hooks.json:session_start:0:1"]
@@ -188,6 +195,12 @@ fn codex() {
         (".codex/plugins/cache/m/unused/1/.codex-plugin/plugin.json", "{}"),
         (".codex/plugins/cache/m/cached/1/.codex-plugin/plugin.json", "{}"),
         (".codex/plugins/cache/m/account/1/.codex-remote-plugin-install.json", "{}"),
+        (".codex/plugins/cache/n/updated/1/.codex-plugin/plugin.json", "{}"),
+        (".codex/plugins/cache/o/recorded/1/.codex-plugin/plugin.json", "{}"),
+        (
+            ".codex/.tmp/marketplaces/n/.codex-marketplace-install.json",
+            r#"{"revision": "abcdef6789012345678901234567890123456789"}"#,
+        ),
         (".codex/prompts/fix.md", "x"),
         (".codex/automations/a/automation.toml", "name = 'daily'\nstatus = 'ACTIVE'\nrrule = 'FREQ=DAILY'"),
         (".codex/.tmp/m/offer/.codex-plugin/plugin.json", "{}"),
@@ -208,6 +221,8 @@ fn codex() {
         ("plugin unused", Disabled),
         ("plugin cached", Copy),
         ("plugin account", Active),
+        ("plugin updated", Copy),
+        ("plugin recorded", Copy),
         ("command fix", Active),
         ("background job daily", Active),
         ("plugin offer", Catalogue),
@@ -217,6 +232,15 @@ fn codex() {
     let used = items.iter().find(|item| item.name == "used").unwrap();
     assert!(used.path.ends_with("1.10.0"));
     assert_eq!(used.origin.as_deref(), Some("https://***git.example/m.git"));
+    assert!(used.upstream.is_none(), "an address with a password is not used");
+
+    let origin = |name: &str| items.iter().find(|item| item.name == name).unwrap();
+    assert_eq!(origin("updated").origin.as_deref(), Some("https://git.example/n.git @ abcdef6"));
+    assert_eq!(origin("recorded").origin.as_deref(), Some("https://git.example/o.git @ 0123456"));
+    let upstream = origin("updated").upstream.clone().unwrap();
+    assert_eq!(upstream.newest.source.reference.as_deref(), Some("stable"));
+    assert_eq!(upstream.newest.plugin.as_deref(), Some("updated"));
+    assert!(upstream.installed.unwrap().source.reference.unwrap().starts_with("abcdef6"));
 }
 
 #[test]
@@ -224,13 +248,18 @@ fn shared_folder() {
     let home = home(&[
         (".agents/skills/a/SKILL.md", SKILL),
         (".agents/other/b/SKILL.md", SKILL),
-        (".agents/.skill-lock.json", r#"{"skills": {"a": {"sourceUrl": "https://git.example/a"}}}"#),
+        (
+            ".agents/.skill-lock.json",
+            r#"{"skills": {"a": {"sourceUrl": "https://git.example/a", "skillPath": "x/a/SKILL.md"}}}"#,
+        ),
     ]);
     check(home.path(), Agent::Shared, &[("skill a", Unknown), ("skill b", Copy)]);
     fs::create_dir(home.path().join(".codex")).unwrap();
     check(home.path(), Agent::Shared, &[("skill a", Active), ("skill b", Copy)]);
     let items = inventory(home.path(), Agent::Shared).items;
     assert_eq!(items[0].origin.as_deref(), Some("https://git.example/a"));
+    let upstream = items[0].upstream.as_ref().unwrap();
+    assert_eq!((upstream.newest.source.path.as_deref(), &upstream.installed), (Some("x/a"), &None));
 }
 
 #[test]

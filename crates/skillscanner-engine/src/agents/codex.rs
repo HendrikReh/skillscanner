@@ -3,16 +3,19 @@
 use std::{cmp::Ordering, path::Path};
 
 use serde_json::Value;
-use skillscanner_api::{Agent, ItemKind, Status};
+use skillscanner_api::{Agent, ItemKind, RemoteSource, Status, Upstream, Version};
 
-use super::{Content, Discovery, Entry, Locations, Settings, files, folders, name_of, nested_skills};
+use super::{
+    Content, Discovery, Entry, Locations, Origin, Settings, at_commit, files, folders, name_of, nested_skills,
+};
 use crate::{
     components::{Components, Start, StartKind},
     finding::at,
+    git::checked,
     parse::line_of,
 };
 
-const AGENT: Agent = Agent::Codex;
+const AGENT: Option<Agent> = Some(Agent::Codex);
 
 pub(super) fn codex(locations: &Locations, out: &mut Discovery) {
     let root = &locations.codex;
@@ -97,6 +100,10 @@ fn is_switched_off(config: &Value, name: &str, dir: &Path) -> bool {
 /// `plugins/cache/<marketplace>/<plugin>/<version>`; one version per plugin is in use.
 fn plugins(root: &Path, config: &Value, out: &mut Discovery) {
     for marketplace in folders(&root.join("plugins/cache"), false) {
+        // Codex updates marketplaces by itself, but then `last_revision` in its settings stays as it was.
+        let record = root.join(".tmp/marketplaces").join(name_of(&marketplace)).join(".codex-marketplace-install.json");
+        let record = out.settings(&record);
+        let current = record.as_ref().and_then(|record| record.get("/revision").as_str());
         for plugin in folders(&marketplace, false) {
             let versions = folders(&plugin, true);
             let Some(path) = versions.iter().max_by(|a, b| compare_versions(&name_of(a), &name_of(b))) else {
@@ -117,12 +124,31 @@ fn plugins(root: &Path, config: &Value, out: &mut Discovery) {
                 (Status::Active, "installed and switched on")
             };
             let source = &config["marketplaces"][&marketplace];
-            let revision = source["last_revision"].as_str().map(|sha| format!(" @ {}", sha.get(..7).unwrap_or(sha)));
-            let origin = source["source"].as_str().map(|source| format!("{source}{}", revision.unwrap_or_default()));
+            let revision = current.or(source["last_revision"].as_str());
+            let origin = source["source"].as_str().map(|url| Origin {
+                text: at_commit(url, revision),
+                upstream: upstream(url, source["ref"].as_str(), revision, None, Some(&name)),
+            });
             let kind = ItemKind::Plugin;
             out.add(Entry { agent: AGENT, kind, name: &name, path, status, reason, origin });
         }
     }
+}
+
+/// `None` if the address is not one that can be read, such as a local folder.
+fn upstream(
+    url: &str,
+    reference: Option<&str>,
+    commit: Option<&str>,
+    folder: Option<&str>,
+    plugin: Option<&str>,
+) -> Option<Upstream> {
+    let version = |reference: Option<&str>| {
+        let (url, path) = (url.to_owned(), folder.map(str::to_owned));
+        let source = checked(&RemoteSource { url, reference: reference.map(str::to_owned), path }).ok()?;
+        Some(Version { source, plugin: plugin.map(str::to_owned) })
+    };
+    Some(Upstream { newest: version(reference)?, installed: commit.and_then(|commit| version(Some(commit))) })
 }
 
 /// `local` wins, then the highest version.
@@ -156,7 +182,7 @@ fn automation(path: &Path, out: &mut Discovery) {
 
 /// `~/.agents/skills` is read by Codex, Gemini CLI and Antigravity, but not by Claude Code.
 pub(super) fn shared(locations: &Locations, out: &mut Discovery) {
-    let agent = Agent::Shared;
+    let agent = Some(Agent::Shared);
     let root = &locations.shared;
     let lock = out.settings(&root.join(".skill-lock.json"));
     let mut readers = Vec::new();
@@ -174,7 +200,14 @@ pub(super) fn shared(locations: &Locations, out: &mut Discovery) {
     for dir in nested_skills(&root.join("skills"), &[]) {
         let name = name_of(&dir);
         let record = lock.as_ref().map_or(&Value::Null, |lock| &lock.value["skills"][&name]);
-        let origin = record["sourceUrl"].as_str().or(record["source"].as_str()).map(str::to_owned);
+        let commit = record["commit"].as_str();
+        let origin = record["sourceUrl"].as_str().or(record["source"].as_str()).map(|url| Origin {
+            text: at_commit(url, commit),
+            upstream: record["skillPath"].as_str().and_then(|path| {
+                let folder = path.strip_suffix("SKILL.md")?;
+                upstream(url, record["ref"].as_str(), commit, Some(folder), None)
+            }),
+        });
         out.add(Entry { agent, kind: ItemKind::Skill, name: &name, path: &dir, status, reason: &reason, origin });
     }
     out.leftovers(agent, root, |_| (Status::Copy, "agents only read the skills folder"));

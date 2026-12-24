@@ -11,10 +11,14 @@ use std::{
 
 use serde::Serialize;
 use skillscanner_api::{
-    Decision, Finding, Inventory, Item, ItemReport, Location, Problem, Report, Severity, Status, is_invisible, visible,
+    ChangeKind, Comparison, Decision, FileChange, Finding, Inventory, Item, ItemReport, Location, MovedFolder, Outcome,
+    Pointer, Problem, Report, ResolvedSource, Severity, Status, is_invisible, visible,
 };
 
 const FINDINGS_WITHOUT_DETAILS: usize = 3;
+const POINTERS_WITHOUT_DETAILS: usize = 10;
+const FILES_WITHOUT_DETAILS: usize = 20;
+const FILES_IN_A_GROUP: usize = 4;
 
 pub struct Style {
     home: PathBuf,
@@ -83,7 +87,7 @@ pub fn inventory(style: &Style, inventory: &Inventory) -> String {
     for item in &inventory.items {
         if agent != item.agent {
             agent = item.agent;
-            let label = agent.map_or("Other", |agent| agent.label());
+            let label = agent.map_or("Extra folders", |agent| agent.label());
             let count = inventory.items.iter().filter(|other| other.agent == agent).count();
             let _ = writeln!(out, "\n{} {}", style.bold(label), style.paint(Color::Grey, &format!("({count})")));
         }
@@ -93,12 +97,16 @@ pub fn inventory(style: &Style, inventory: &Inventory) -> String {
     }
     let _ = writeln!(out, "\n{}.", count(inventory.items.len(), "item"));
     left_out(&mut out, &inventory.left_out);
+    moved(style, &mut out, &inventory.moved);
     problems(style, &mut out, &inventory.problems);
     out
 }
 
 fn place(style: &Style, item: &Item) -> String {
-    let mut out = format!("{} — {}", visible(&item.reason), style.path(&item.path));
+    let mut out = visible(&item.reason);
+    if item.path != "." {
+        let _ = write!(out, " — {}", style.path(&item.path));
+    }
     if let Some(target) = &item.linked_to {
         let _ = write!(out, " → {}", style.path(target));
     }
@@ -127,7 +135,12 @@ pub fn report(style: &Style, report: &Report, details: bool) -> String {
     if report.cancelled {
         let _ = writeln!(out, "The scan was cancelled.");
     }
+    if let Some(commit) = &report.commit {
+        let _ = writeln!(out, "Read from {}", self::commit(commit));
+    }
+    elsewhere(&mut out, &report.elsewhere, details);
     left_out(&mut out, &report.left_out);
+    moved(style, &mut out, &report.moved);
     problems(style, &mut out, &report.problems);
     let missing: Vec<_> = report.items.iter().flat_map(|item| &item.coverage.missing_checks).collect();
     if !missing.is_empty() {
@@ -203,6 +216,143 @@ fn left_out(out: &mut String, left_out: &BTreeMap<Status, usize>) {
     if !left_out.is_empty() {
         let parts: Vec<_> = left_out.iter().map(|(status, number)| format!("{number} {}", status.label())).collect();
         let _ = writeln!(out, "Not included: {}. Add --all to include them.", parts.join(", "));
+    }
+}
+
+fn commit(source: &ResolvedSource) -> String {
+    let reference = source.reference.as_deref().filter(|name| *name != source.commit);
+    let reference = reference.map(|name| format!(" ({})", visible(name))).unwrap_or_default();
+    format!("{} at commit {}{reference}", visible(&source.url), source.commit)
+}
+
+fn elsewhere(out: &mut String, elsewhere: &[Pointer], details: bool) {
+    if elsewhere.is_empty() {
+        return;
+    }
+    let number = count(elsewhere.len(), "plugin");
+    let _ = writeln!(out, "\nNot checked: {number} that the marketplace offers from somewhere else.");
+    let shown = if details { elsewhere.len() } else { POINTERS_WITHOUT_DETAILS };
+    for Pointer { name, location, .. } in elsewhere.iter().take(shown) {
+        let _ = writeln!(out, "  {}: {}", visible(name), visible(location));
+    }
+    if elsewhere.len() > shown {
+        let _ = writeln!(out, "  + {} more", elsewhere.len() - shown);
+    }
+}
+
+pub fn comparison(style: &Style, comparison: &Comparison, details: bool) -> String {
+    let mut out = String::new();
+    let item = &comparison.installed.item;
+    let _ = writeln!(out, "{}  {}  {}", style.bold(&visible(&item.name)), item.kind.label(), style.path(&item.path));
+    let folder = comparison.commit.path.as_ref().map(|path| format!(", folder {}", visible(path)));
+    let _ = writeln!(out, "compared with {}{}\n", commit(&comparison.commit), folder.unwrap_or_default());
+
+    for (sign, color, abilities, title) in [
+        ('+', Color::Yellow, &comparison.new_abilities, "Only the other version can do this:"),
+        ('-', Color::Green, &comparison.lost_abilities, "Only your copy can do this:"),
+    ] {
+        if !abilities.is_empty() {
+            let _ = writeln!(out, "{}", style.bold(title));
+            for ability in abilities {
+                let line = format!("{sign} {}: {}", ability.kind.label(), visible(&ability.detail));
+                let _ = writeln!(out, "  {}", style.paint(color, &line));
+            }
+            out.push('\n');
+        }
+    }
+    for (findings, title) in [
+        (&comparison.new_findings, "Findings only in the other version:"),
+        (&comparison.lost_findings, "Findings only in your copy:"),
+    ] {
+        let shown: Vec<_> = findings.iter().filter(|finding| details || finding.severity > Severity::Info).collect();
+        if !shown.is_empty() {
+            let _ = writeln!(out, "{}", style.bold(title));
+            shown.iter().for_each(|finding| self::finding(style, &mut out, finding));
+            out.push('\n');
+        }
+    }
+    if !comparison.files.is_empty() {
+        let _ = writeln!(out, "{}", style.bold(&format!("{} differ:", count(comparison.files.len(), "file"))));
+    }
+    let (folders, files): (Vec<_>, Vec<_>) =
+        groups(&comparison.files, details).into_iter().partition(|group| group.len() > 1);
+    let limit = if details { usize::MAX } else { FILES_WITHOUT_DETAILS };
+    for file in files.iter().take(limit).map(|group| group[0]) {
+        let _ = write!(out, "  {:<18}  {}", file.kind.label(), visible(&file.path));
+        if file.added + file.removed > 0 {
+            let _ = write!(out, "  +{} -{}", file.added, file.removed);
+        }
+        out.push('\n');
+        for line in file.patch.lines().filter(|_| details) {
+            let color = match line.chars().next() {
+                Some('+') => Color::Green,
+                Some('-') => Color::Red,
+                _ => Color::Grey,
+            };
+            let _ = writeln!(out, "      {}", style.paint(color, &visible(line)));
+        }
+    }
+    if files.len() > limit {
+        let _ = writeln!(out, "  + {}", count(files.len() - limit, "more file"));
+    }
+    for group in folders.iter().take(limit) {
+        let folder = group[0].path.split('/').next().unwrap_or_default();
+        let number = count(group.len(), "file");
+        let _ = writeln!(out, "  {:<18}  {}/  ({number})", group[0].kind.label(), visible(folder));
+    }
+    if folders.len() > limit {
+        let _ = writeln!(out, "  + {}", count(folders.len() - limit, "more folder"));
+    }
+    if !comparison.not_compared.is_empty() {
+        let _ = writeln!(out, "\n{}", style.paint(Color::Yellow, "Not compared:"));
+        for gap in &comparison.not_compared {
+            let _ = writeln!(out, "  {}: {}", visible(&gap.path), visible(&gap.reason));
+        }
+    }
+    let _ = match comparison.outcome() {
+        Outcome::Same => writeln!(out, "Both are the same."),
+        Outcome::Incomplete => writeln!(out, "\nNo difference was found in the parts that could be compared."),
+        Outcome::Different if details => Ok(()),
+        Outcome::Different => writeln!(out, "\nAdd --details to see the changed lines."),
+    };
+    out
+}
+
+/// Changed files first. Unless all details are wanted, many files that only one side has count as
+/// one, because agents and package managers add whole folders of their own.
+fn groups(files: &[FileChange], details: bool) -> Vec<Vec<&FileChange>> {
+    let mut files: Vec<_> = files.iter().collect();
+    files.sort_by_key(|file| match file.kind {
+        ChangeKind::Changed => 0,
+        ChangeKind::Mode => 1,
+        ChangeKind::Added => 2,
+        ChangeKind::Removed => 3,
+    });
+    let folder = |file: &FileChange| file.path.split_once('/').map(|(folder, _)| folder.to_owned());
+    let is_same = |a: &&FileChange, b: &&FileChange| {
+        a.kind == b.kind
+            && matches!(a.kind, ChangeKind::Added | ChangeKind::Removed)
+            && folder(a).is_some()
+            && folder(a) == folder(b)
+    };
+    let mut out = Vec::new();
+    for group in files.chunk_by(is_same) {
+        if details || group.len() < FILES_IN_A_GROUP {
+            out.extend(group.iter().map(|file| vec![*file]));
+        } else {
+            out.push(group.to_vec());
+        }
+    }
+    out
+}
+
+fn moved(style: &Style, out: &mut String, moved: &[MovedFolder]) {
+    if !moved.is_empty() {
+        let _ = writeln!(out, "\nNot in the usual place:");
+        for MovedFolder { agent, path, usual_path, set_by } in moved {
+            let (path, usual, set_by) = (style.path(path), style.path(usual_path), style.path(set_by));
+            let _ = writeln!(out, "  {}: looked in {path} instead of {usual}, set by {set_by}", agent.label());
+        }
     }
 }
 

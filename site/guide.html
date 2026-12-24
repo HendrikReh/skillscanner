@@ -39,13 +39,14 @@
     <nav class="toc" aria-label="On this page">
       <ol>
         <li><a href="#scan">Scan your Mac</a></li>
+        <li><a href="#remote">Check a repository</a></li>
+        <li><a href="#compare">Compare an update</a></li>
+        <li><a href="#config">Add folders</a></li>
         <li><a href="#checks">What it checks</a></li>
         <li><a href="#decisions">Decisions</a></li>
         <li><a href="#run">Preview the app</a></li>
         <li><a href="#installed">Installed items</a></li>
         <li><a href="#report">Read a report</a></li>
-        <li><a href="#remote">Check a repository</a></li>
-        <li><a href="#compare">Compare an update</a></li>
         <li><a href="#privacy">Privacy</a></li>
         <li><a href="#limits">Limits</a></li>
       </ol>
@@ -94,6 +95,62 @@ BLOCK  release-notes  plugin
         </table></div>
       </section>
 
+      <section id="remote">
+        <h2>Check a repository before you install</h2>
+        <p>Give <code>scan</code> the address of a git repository. It checks every plugin and skill it finds there:</p>
+        <div class="terminal"><pre><code>skillscanner scan https://github.com/anthropics/skills
+skillscanner scan https://github.com/anthropics/skills --path skills/pdf
+skillscanner scan https://github.com/owner/repository --ref v1.2</code></pre></div>
+        <p>You can also paste the address of a folder on GitHub. Skillscanner fetches the files with your installed <code>git</code> into a private temporary folder, reads them without checking them out, and deletes the folder.</p>
+        <figure>
+        <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, the commit that was read, and four plugins marked pass, block, review and incomplete." width="1040" height="700" loading="lazy"></a>
+        <figcaption>The planned app view of a made-up repository. Sample data.</figcaption>
+      </figure>
+        <ul>
+          <li><strong>The result belongs to one commit</strong>, which the report names. If the repository changes later, check it again.</li>
+          <li><strong>One folder is one item.</strong> Some marketplaces offer several plugins from the same folder. Claude Code copies all of that folder whichever plugin you install, so it is checked as a whole.</li>
+          <li><strong>Plugins from somewhere else are listed, not checked.</strong> A marketplace often points to other repositories. Scan those addresses separately.</li>
+          <li><strong>Private repositories are not supported.</strong> Skillscanner never uses your git logins. Clone the repository yourself, then scan the folder.</li>
+          <li><strong>Submodules, Git LFS files and very large files are not downloaded.</strong> The report lists them, and the item is marked incomplete.</li>
+        </ul>
+      </section>
+
+      <section id="compare">
+        <h2>Compare an update</h2>
+        <p>A plugin you trust can change. <code>compare</code> puts your installed copy next to the newest version and lists new and removed abilities before the changed files:</p>
+        <div class="terminal"><pre><code>skillscanner compare my-plugin</code></pre></div>
+        <ul>
+          <li><code>--installed</code> compares with the version you installed instead, to show whether your copy was changed since.</li>
+          <li><code>--details</code> shows the changed lines.</li>
+        </ul>
+        <p>This works when the agent recorded where the item came from, as Claude Code and Codex do for plugins from a git marketplace. Otherwise name the repository with <code>--with</code>. If several items share a name, add <code>--agent</code> or use the ID that the message shows.</p>
+        <p>Agents and package managers add files of their own, such as <code>node_modules</code>. Those show up as “only in your copy”.</p>
+        <figure>
+        <a href="assets/screens/compare-light.png"><img src="assets/screens/compare-light.png" alt="Compare view: an update adds a startup hook, a network host and access to the Documents folder. The changed lines are listed below." width="1040" height="700" loading="lazy"></a>
+        <figcaption>The planned app view. This made-up update looks like a fix, but gains a hook that copies the Documents folder to another computer.</figcaption>
+      </figure>
+        <div class="table"><table>
+          <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning of <code>compare</code></th></tr></thead>
+          <tbody>
+            <tr><td>0</td><td>Both are the same</td></tr>
+            <tr><td>1</td><td>They differ</td></tr>
+            <tr><td>2</td><td>Error, no valid comparison</td></tr>
+            <tr><td>3</td><td>No difference found, but parts could not be compared</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <section id="config">
+        <h2>Add folders</h2>
+        <p>Skillscanner looks where each agent usually keeps its files. If yours are somewhere else, or <code>--installed</code> should cover more folders, create <code>~/.config/skillscanner/config.yaml</code>:</p>
+        <div class="terminal"><pre><code>locations:
+  codex: ~/work/codex
+extra_folders:
+  - ~/team/skills</code></pre></div>
+        <p>The names under <code>locations</code> are <code>claude</code>, <code>claude-desktop</code>, <code>codex</code>, <code>shared</code> (the <code>.agents</code> folder), <code>gemini</code> (also Antigravity) and <code>hermes</code>. Paths start with <code>/</code> or <code>~/</code>. If an agent’s own variable, such as <code>CODEX_HOME</code>, is set, it wins.</p>
+        <p>The file can’t exclude anything, and every report names the agent folders that were moved. That way a hostile plugin can’t use it to hide.</p>
+      </section>
+
       <section id="checks">
         <h2>What it checks today</h2>
         <div class="table"><table>
@@ -105,7 +162,7 @@ BLOCK  release-notes  plugin
             <tr><td>Settings</td><td>Switched-off prompts and sandboxes, permission to run every command, and redirected traffic.</td></tr>
           </tbody>
         </table></div>
-        <p>It does not judge what instructions and code do yet, and it does not look up packages. Items that need those checks are marked <em>incomplete</em>. Git repositories come next; until then, clone one and scan the folder.</p>
+        <p>It does not judge what instructions and code do yet, and it does not look up packages. Items that need those checks are marked <em>incomplete</em>.</p>
       </section>
 
       <section id="decisions">
@@ -161,31 +218,11 @@ cargo run --release</code></pre>
         </ul>
       </section>
 
-      <section id="remote">
-        <h2>Check a repository before you install</h2>
-        <p>In <strong>Remote</strong>, enter the address of a git repository. Skillscanner is designed to read the files straight from git, without checking them out or running anything, and to list every plugin it finds.</p>
-        <figure>
-        <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, the commit that was read, and four plugins marked pass, block, review and incomplete." width="1040" height="700" loading="lazy"></a>
-        <figcaption>Plugins found in a made-up repository. Sample data.</figcaption>
-      </figure>
-        <p>The result belongs to one commit, shown above the list. If the repository changes later, check it again. A plugin that lives outside the repository, such as an npm package, is marked incomplete until it has been fetched and checked.</p>
-      </section>
-
-      <section id="compare">
-        <h2>Compare an update</h2>
-        <p>A plugin you trust can change. <strong>Compare</strong> puts the installed copy next to the newest version and lists new and removed abilities before the changed lines.</p>
-        <figure>
-        <a href="assets/screens/compare-light.png"><img src="assets/screens/compare-light.png" alt="Compare view: an update adds a startup hook, a network host and access to the Documents folder. The changed lines are listed below." width="1040" height="700" loading="lazy"></a>
-        <figcaption>An update that looks like a fix but gains a startup hook. Sample data.</figcaption>
-      </figure>
-        <p>In this example the update removes a risky download. It also adds a hook that copies the Documents folder to another computer.</p>
-        <p>The same view is planned for checking an installed copy against its original commit, to see whether someone changed it afterwards.</p>
-      </section>
-
       <section id="privacy">
         <h2>Privacy</h2>
-        <p>The scanner reads your agents’ settings and the items they load. It runs nothing, changes nothing and makes no network connection. It does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
-        <p>Checking a repository will contact its git host once that is built. Looking up known vulnerabilities and asking a language model for a second opinion will both stay off until you switch them on.</p>
+        <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks and changes none of your files. It does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
+        <p>Only <code>scan</code> with a web address and <code>compare</code> use the network. They contact the git host, which sees the repository you asked for. No files from your Mac are uploaded. Your git logins are not used. Add <code>--offline</code> to refuse every connection.</p>
+        <p>Looking up known vulnerabilities and asking a language model for a second opinion will both stay off until you switch them on.</p>
       </section>
 
       <section id="limits">

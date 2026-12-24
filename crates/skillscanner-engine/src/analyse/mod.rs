@@ -35,7 +35,8 @@ pub(crate) struct Analysis {
 pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool) -> Analysis {
     let mut findings = components.findings;
     let mut about_files = Vec::new();
-    let mut coverage = Coverage { gaps: [&tree.gaps[..], &components.gaps].concat(), ..Coverage::default() };
+    let gaps = tree.gaps.iter().chain(&tree.stopped).chain(&components.gaps).cloned().collect();
+    let mut coverage = Coverage { gaps, ..Coverage::default() };
     let mut missing = Vec::new();
 
     about_files.extend(structure::links(tree, &mut coverage.gaps));

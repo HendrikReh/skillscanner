@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use text::{is_invisible, visible};
 
 /// Raised whenever a change could break an existing client.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 
 /// Everything a client can ask for. All calls block; run them off the UI thread.
 pub trait Engine: Send + Sync {
@@ -21,8 +21,14 @@ pub trait Engine: Send + Sync {
     /// Lists installed items without reading their contents.
     fn inventory(&self, query: &InventoryQuery) -> Result<Inventory, Error>;
 
+    /// Finds the commit that a branch or tag stands for right now. Uses the network.
+    fn resolve(&self, source: &RemoteSource) -> Result<ResolvedSource, Error>;
+
     /// Starts a scan in the background.
     fn start_scan(&self, request: ScanRequest) -> Result<JobId, Error>;
+
+    /// Starts comparing an installed item with its repository. Uses the network.
+    fn start_compare(&self, request: CompareRequest) -> Result<JobId, Error>;
 
     /// Returns events numbered above `after`, waiting up to `wait` for the first one.
     /// Pass the last number received to resume. An empty list means nothing new happened.
@@ -31,8 +37,11 @@ pub trait Engine: Send + Sync {
     /// Asks a job to stop. Its report then covers the items finished so far.
     fn cancel(&self, job: JobId) -> Result<(), Error>;
 
-    /// Returns the report of a finished job.
+    /// Returns the report of a finished scan.
     fn report(&self, job: JobId) -> Result<Report, Error>;
+
+    /// Returns the result of a finished comparison.
+    fn comparison(&self, job: JobId) -> Result<Comparison, Error>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -126,7 +135,7 @@ pub enum ItemKind {
     Background,
     /// Agent settings that weaken its safety prompts.
     Setting,
-    /// A local folder or archive that is none of the above.
+    /// Files that belong to none of the above.
     Folder,
 }
 
@@ -189,16 +198,48 @@ pub struct Item {
     /// Written by whoever made the item. Pass it through [`visible`] before display.
     pub name: String,
     pub kind: ItemKind,
-    /// `None` for a local folder.
+    /// `None` if no agent has it installed.
     pub agent: Option<Agent>,
     pub status: Status,
     /// Why the item has this status.
     pub reason: String,
+    /// For an item in a git repository, its folder there.
     pub path: String,
     /// The real location, if `path` is a link.
     pub linked_to: Option<String>,
     /// Where it came from, if a record says so.
     pub origin: Option<String>,
+    /// Set if the record is good enough for [`Engine::start_compare`].
+    pub upstream: Option<Upstream>,
+}
+
+/// Where an installed item comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Upstream {
+    /// Where updates come from.
+    pub newest: Version,
+    /// What was installed, if the agent recorded the commit.
+    pub installed: Option<Version>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Version {
+    pub source: RemoteSource,
+    /// If set, the repository is a marketplace that offers the item under this name, possibly from
+    /// yet another repository.
+    pub plugin: Option<String>,
+}
+
+/// An agent folder that is not where the agent usually keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MovedFolder {
+    pub agent: Agent,
+    /// Where the scanner looked.
+    pub path: String,
+    /// The usual place, where it did not look.
+    pub usual_path: String,
+    /// The environment variable or config file that says so.
+    pub set_by: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -219,6 +260,8 @@ pub struct Inventory {
     pub left_out: BTreeMap<Status, usize>,
     /// Places that could not be read. The list may be missing items from them.
     pub problems: Vec<Problem>,
+    /// Agent folders that are not in their usual place.
+    pub moved: Vec<MovedFolder>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -236,10 +279,33 @@ pub struct ScanRequest {
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Source {
     Installed(InventoryQuery),
-    /// A folder, a Markdown file or a zip archive.
+    /// Folders, Markdown files or zip archives. Each can hold several items.
     Local {
-        path: String,
+        paths: Vec<String>,
     },
+    Remote(RemoteSource),
+}
+
+/// A place in a git repository. Nothing is checked out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoteSource {
+    /// An HTTPS address. Addresses that hold a password are refused.
+    pub url: String,
+    /// A branch, a tag or a full commit ID. `None` means the default branch.
+    #[serde(default)]
+    pub reference: Option<String>,
+    /// Only this folder.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResolvedSource {
+    pub url: String,
+    pub reference: Option<String>,
+    /// The full ID of the commit that is read.
+    pub commit: String,
+    pub path: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -252,6 +318,11 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum EventKind {
+    /// Waiting for a git server.
+    Fetching {
+        url: String,
+    },
+    /// Sent again if more items are found later.
     Started {
         items: usize,
     },
@@ -302,14 +373,32 @@ pub struct Report {
     /// Installed items that were not scanned, by status.
     pub left_out: BTreeMap<Status, usize>,
     pub problems: Vec<Problem>,
+    /// Agent folders that are not in their usual place.
+    pub moved: Vec<MovedFolder>,
+    /// The commit that was read, for a git repository.
+    pub commit: Option<ResolvedSource>,
+    /// Plugins that a marketplace offers from somewhere else. They were not checked.
+    pub elsewhere: Vec<Pointer>,
     /// The scan was stopped before every item was read.
     pub cancelled: bool,
+}
+
+/// A marketplace entry whose files are in another repository or package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Pointer {
+    /// Written by whoever made the marketplace. Pass it through [`visible`] before display.
+    pub name: String,
+    /// Where the files are, in words. Also untrusted.
+    pub location: String,
+    /// Can be passed to a scan, if the files are in a git repository.
+    pub source: Option<RemoteSource>,
 }
 
 impl Report {
     /// The most serious decision, taking gaps in the scan itself into account.
     pub fn decision(&self) -> Decision {
-        let gaps = if self.cancelled || !self.problems.is_empty() { Decision::Incomplete } else { Decision::Pass };
+        let is_partial = self.cancelled || !self.problems.is_empty() || !self.elsewhere.is_empty();
+        let gaps = if is_partial { Decision::Incomplete } else { Decision::Pass };
         let items = self.items.iter().map(|item| item.decision);
         items.max().unwrap_or(Decision::Pass).max(gaps)
     }
@@ -334,7 +423,7 @@ pub struct Ability {
     pub location: Location,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AbilityKind {
     StartsByItself,
@@ -426,6 +515,103 @@ pub struct Gap {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CompareRequest {
+    /// The [`Item::id`] of an installed item.
+    pub item: String,
+    pub with: CompareWith,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum CompareWith {
+    /// The newest version: what would an update change?
+    Newest,
+    /// The version that was installed: was the copy changed since?
+    Installed,
+    /// Any other version.
+    Remote(RemoteSource),
+}
+
+/// How an installed item differs from a version in a git repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Comparison {
+    pub api_version: u32,
+    pub engine_version: String,
+    pub installed: ItemReport,
+    pub other: ItemReport,
+    pub commit: ResolvedSource,
+    /// Abilities that only the other version has.
+    pub new_abilities: Vec<Ability>,
+    /// Abilities that only the installed copy has.
+    pub lost_abilities: Vec<Ability>,
+    /// Findings that only the other version has.
+    pub new_findings: Vec<Finding>,
+    /// Findings that only the installed copy has.
+    pub lost_findings: Vec<Finding>,
+    /// Sorted by path.
+    pub files: Vec<FileChange>,
+    /// Parts that could not be read on one side or the other, so they were not compared.
+    pub not_compared: Vec<Gap>,
+}
+
+impl Comparison {
+    pub fn outcome(&self) -> Outcome {
+        let abilities = self.new_abilities.len() + self.lost_abilities.len();
+        if !self.files.is_empty() || abilities > 0 {
+            Outcome::Different
+        } else if !self.not_compared.is_empty() {
+            Outcome::Incomplete
+        } else {
+            Outcome::Same
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Same,
+    Different,
+    /// No difference was found, but not everything could be compared.
+    Incomplete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileChange {
+    pub path: String,
+    pub kind: ChangeKind,
+    /// Lines that only the other version has. 0 for files that are not text.
+    pub added: usize,
+    /// Lines that only the installed copy has.
+    pub removed: usize,
+    /// The changed lines with some context, with secrets masked. Long changes are cut.
+    pub patch: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    /// Only the other version has it.
+    Added,
+    /// Only the installed copy has it.
+    Removed,
+    Changed,
+    /// Equal contents, but one side may be run as a program and the other not.
+    Mode,
+}
+
+impl ChangeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Added => "not in your copy",
+            Self::Removed => "only in your copy",
+            Self::Changed => "changed",
+            Self::Mode => "permission changed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "code", content = "message")]
 pub enum Error {
     /// The request makes no sense, or the source does not exist.
@@ -433,13 +619,15 @@ pub enum Error {
     UnknownJob,
     /// The job is still running.
     NotFinished,
+    /// The git server could not be reached, or refused the request.
+    Network(String),
     Internal(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidRequest(message) => f.write_str(message),
+            Self::InvalidRequest(message) | Self::Network(message) => f.write_str(message),
             Self::UnknownJob => f.write_str("There is no such job."),
             Self::NotFinished => f.write_str("The job is still running."),
             Self::Internal(message) => write!(f, "Internal error: {message}"),

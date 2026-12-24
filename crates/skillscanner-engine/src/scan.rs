@@ -2,80 +2,89 @@
 
 use std::{
     ffi::OsStr,
+    fs,
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
 
 use sha2::{Digest as _, Sha256};
-use skillscanner_api::{Coverage, Decision, Error, Finding, Item, ItemKind, ItemReport, Severity, Status};
+use skillscanner_api::{Coverage, Decision, Finding, Item, ItemKind, ItemReport, ResolvedSource, Severity, Status};
 
 use crate::{
-    agents::{Content, Found, is_plugin, name_of},
+    agents::{Content, Found, name_of},
     analyse::{self, words},
     components::Components,
+    split::Part,
     tree::{Tree, hex},
 };
 
 pub(crate) fn scan(found: Found, cancel: &AtomicBool) -> ItemReport {
+    let referenced = matches!(found.content, Content::None);
+    let tree = read(&found, cancel);
+    let mut components = Components::default();
+    if !referenced {
+        components.merge(Components::of_tree(&tree, false, &[]));
+    }
+    components.merge(found.settings);
+    report(found.item, &tree, components, referenced)
+}
+
+/// Reads an installed item, or the scripts that a settings entry calls.
+pub(crate) fn read(found: &Found, cancel: &AtomicBool) -> Tree {
     match &found.content {
-        Content::Dir(path) => {
-            let tree = Tree::from_dir(path, cancel);
-            let components = Components::of_tree(&tree, false);
-            report(found.item, &tree, merge(components, found.settings), false)
-        }
-        Content::File(path) => {
-            let tree = Tree::from_files([(resolve(path), name_of(path))]);
-            let components = Components::of_tree(&tree, false);
-            report(found.item, &tree, merge(components, found.settings), false)
-        }
-        Content::None => {
-            let scripts = found.settings.starts.iter().flat_map(|start| called_scripts(&start.command));
-            let tree = Tree::from_files(scripts);
-            report(found.item, &tree, found.settings, true)
-        }
+        Content::Dir(path) => Tree::from_dir(path, cancel),
+        Content::File(path) => Tree::from_files([(resolve(path), name_of(path))]),
+        Content::None => Tree::from_files(found.settings.starts.iter().flat_map(|s| called_scripts(&s.command))),
     }
 }
 
-/// Scans a folder, file or archive that the user named.
-pub(crate) fn scan_local(path: &Path, cancel: &AtomicBool) -> Result<ItemReport, Error> {
-    let invalid = |error: String| Error::InvalidRequest(format!("{} could not be opened: {error}", path.display()));
-    let real = path.canonicalize().map_err(|error| invalid(error.to_string()))?;
-    let is_archive = real
+/// Reads a folder, file or archive that the user named.
+pub(crate) fn read_local(path: &Path, cancel: &AtomicBool) -> Result<Tree, String> {
+    let is_archive = path
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|ext| ["zip", "skill", "mcpb", "dxt", "plugin"].contains(&ext.to_lowercase().as_str()));
-    let tree = if real.is_dir() {
-        Tree::from_dir(&real, cancel)
+    if path.is_dir() {
+        // Unlike a folder below it, this one cannot be skipped.
+        fs::read_dir(path).map_err(|error| error.to_string())?;
+        Ok(Tree::from_dir(path, cancel))
     } else if is_archive {
-        Tree::from_zip(&real, cancel).map_err(invalid)?
+        Tree::from_zip(path, cancel)
     } else {
-        Tree::from_files([(real.clone(), name_of(&real))])
-    };
-    let kind =
-        if real.is_dir() && is_plugin(&real) || tree.files.iter().any(|f| f.path.ends_with("-plugin/plugin.json")) {
-            ItemKind::Plugin
-        } else if tree.files.iter().any(|f| f.path.rsplit('/').next() == Some("SKILL.md")) {
-            ItemKind::Skill
-        } else {
-            ItemKind::Folder
-        };
-    let path = real.to_string_lossy().into_owned();
-    let item = Item {
-        id: hex(&Sha256::digest(&path)[..6]),
-        name: name_of(&real),
-        kind,
-        agent: None,
-        status: Status::Unknown,
-        reason: "named by you".into(),
-        path,
-        linked_to: None,
-        origin: None,
-    };
-    let components = Components::of_tree(&tree, true);
-    Ok(report(item, &tree, components, false))
+        Ok(Tree::from_files([(path.to_owned(), name_of(path))]))
+    }
 }
 
-fn report(item: Item, tree: &Tree, components: Components, referenced: bool) -> ItemReport {
+/// Describes a part of something that is not installed. `root` is its path or address.
+pub(crate) fn describe(part: &Part, root: &str, commit: Option<&ResolvedSource>) -> Item {
+    let folder = part.folder.trim_end_matches('/');
+    let path = match (commit, folder) {
+        (Some(_), "") => ".".to_owned(),
+        (Some(_), folder) => folder.to_owned(),
+        (None, "") => root.to_owned(),
+        (None, folder) => format!("{root}/{folder}"),
+    };
+    let reason = match (commit, part.kind) {
+        (Some(_), ItemKind::Folder) => "files in the repository that belong to no plugin or skill",
+        (Some(_), _) => "in the repository",
+        (None, _) if folder.is_empty() => "named by you",
+        (None, _) => "in the folder that you named",
+    };
+    Item {
+        id: hex(&Sha256::digest(format!("{root}\0{folder}"))[..6]),
+        name: part.name.clone(),
+        kind: part.kind,
+        agent: None,
+        status: Status::Unknown,
+        reason: reason.into(),
+        path,
+        linked_to: None,
+        origin: commit.map(|commit| format!("{} @ {}", commit.url, commit.commit)),
+        upstream: None,
+    }
+}
+
+pub(crate) fn report(item: Item, tree: &Tree, components: Components, referenced: bool) -> ItemReport {
     let mut hash = Sha256::new();
     hash.update(tree.hash());
     for start in &components.starts {
@@ -100,14 +109,6 @@ fn decide(findings: &[Finding], coverage: &Coverage) -> Decision {
         _ if !coverage.is_complete() => Decision::Incomplete,
         _ => Decision::Pass,
     }
-}
-
-fn merge(mut a: Components, b: Components) -> Components {
-    a.starts.extend(b.starts);
-    a.grants.extend(b.grants);
-    a.findings.extend(b.findings);
-    a.gaps.extend(b.gaps);
-    a
 }
 
 fn resolve(path: &Path) -> PathBuf {

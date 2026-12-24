@@ -31,12 +31,14 @@ Agents change quickly. Check these results again before relying on them for anot
 6. **Codex shows a repository's skills before it is trusted.** Hooks and MCP servers do wait. (T, S)
 7. **Hooks and local MCP servers run outside the sandbox** in Claude Code (D) and Codex (S).
 
-Building the engine added two more, both for Claude Code:
+Building the engine added three more. The first two are about Claude Code:
 
 8. **A marketplace can add hooks to a plugin.** Its `marketplace.json` may define hooks for a plugin, and they replace
    the plugin's own. Reading only the plugin's folder misses them. (D)
 9. **Hooks are not the only programs in settings.** The status line, `apiKeyHelper`, `awsAuthRefresh` and similar
    settings also name commands that run without a question. (D)
+10. **Codex writes a marketplace entry into the plugin.** If a plugin has no manifest of its own, Codex saves the entry
+    as `.codex-plugin/plugin.json` in the installed copy. Reading the installed folder is therefore enough. (S)
 
 ## Where skills load from
 

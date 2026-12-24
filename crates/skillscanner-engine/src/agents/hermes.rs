@@ -13,7 +13,7 @@ use crate::{
     tree::read_file,
 };
 
-const AGENT: Agent = Agent::Hermes;
+const AGENT: Option<Agent> = Some(Agent::Hermes);
 const NOT_LOADED: [&str; 5] = [".archive", ".hub", ".curator_backups", ".locks", ".git"];
 
 pub(super) fn hermes(locations: &Locations, out: &mut Discovery) {

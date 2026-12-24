@@ -97,7 +97,7 @@ pub trait Engine {
     // Discover
     fn capabilities(&self) -> Capabilities;                             // M1
     fn inventory(&self, query: &InventoryQuery) -> Result<Inventory>;   // M1
-    fn resolve(&self, source: Source) -> Result<ResolvedSource>;        // M2, pins a commit
+    fn resolve(&self, source: &RemoteSource) -> Result<ResolvedSource>; // M2, pins a commit
 
     // Work
     fn start_scan(&self, req: ScanRequest) -> Result<JobId>;            // M1
@@ -106,6 +106,7 @@ pub trait Engine {
     fn events(&self, job: JobId, after: u64, wait: Duration) -> Result<Vec<Event>>; // M1
     fn cancel(&self, job: JobId) -> Result<()>;                         // M1
     fn report(&self, job: JobId) -> Result<Report>;                     // M1
+    fn comparison(&self, job: JobId) -> Result<Comparison>;             // M2
 
     // Act: a plan is shown first, then applied
     fn plan_action(&self, req: ActionRequest) -> Result<ActionPlan>;    // M5
@@ -113,7 +114,7 @@ pub trait Engine {
 }
 ```
 
-The calls block, but only `events` waits. Scans run on their own threads, so neither the CLI nor the app needs an async runtime, and "wait for events after number N" maps directly to one socket request.
+The calls block, but only `events` and `resolve` wait. Scans run on their own threads, so neither the CLI nor the app needs an async runtime, and "wait for events after number N" maps directly to one socket request.
 
 `ActionRequest` covers approve, install, disable, quarantine and restore.
 
@@ -140,6 +141,7 @@ One adapter per agent knows its folders, settings and project-level locations:
 - **Agent safety settings:** settings that remove a prompt are reported, such as Hermes `hooks_auto_accept` and Antigravity `autoExecutionPolicy`.
 - **Credentials:** login and key files in these folders are never opened. Config files are read, but only the needed fields are kept.
 - Links are recorded and never silently followed outside the item.
+- **Config file:** `~/.config/skillscanner/config.yaml` can move an agent's folder (`locations`) and add folders (`extra_folders`). A hostile item could edit it, so it can't exclude anything, every moved folder is named in the report, and a broken file stops the scan. What each agent loads from its folder stays in the code.
 - Plugin records, marketplace files and skill lock files supply the git origin where one exists. Other skills show "origin unknown".
 
 ### Remote git
@@ -148,9 +150,9 @@ One adapter per agent knows its folders, settings and project-level locations:
 - Resolves to a commit first. The report names that commit, never just a branch.
 - Fetches into a bare, shallow, temporary repository and reads files from git's object store. **Nothing is checked out**, so links, filters and odd filenames never reach the disk.
 - Runs with isolated git settings: no hooks, no submodules, no LFS downloads, no credential prompts, HTTPS only.
-- Private repositories need explicit consent per host before your git credentials are used.
+- Your git credentials are never used, so a private repository has to be cloned first. Using them with consent per host may follow.
 - Limits on size, file count, depth and time. Reaching a limit makes the result `incomplete`.
-- Plugins that point to another repository or package are listed. Each is scanned at a pinned version or marked as not covered.
+- Plugins that point to another repository or package are listed, not fetched. The report is then at best `incomplete`.
 
 ### Installed compared with remote
 
@@ -236,7 +238,9 @@ skillscanner list                               installed items and last decisio
 skillscanner scan --installed                   everything on this machine
 skillscanner scan ./my-plugin                   a local folder or zip
 skillscanner scan https://github.com/o/r --ref v1.2 --path plugins/x
-skillscanner compare <item> --upstream          installed copy against its origin
+skillscanner compare <item>                     installed copy against the newest version
+skillscanner compare <item> --installed         installed copy against the commit it came from
+skillscanner compare <item> --with <url>        installed copy against another repository
 skillscanner evaluate <item|path|url>           quality and overlap
 skillscanner install <url> --agent claude       stage, scan, confirm, copy
 skillscanner approve|disable|quarantine|restore <item>
@@ -246,7 +250,7 @@ skillscanner hook claude                        adapter for the agent's hook for
 ```
 
 - Output: readable text by default, plus `--format json|sarif|markdown`. JSON is the API's own report type.
-- Exit codes: `0` pass, `1` review or block, `2` error with no valid report, `3` incomplete. Unknown never looks like success.
+- Exit codes: `0` pass, `1` review or block, `2` error with no valid report, `3` incomplete. Unknown never looks like success. For `compare`: `0` same, `1` different, `2` error, `3` no difference found, but parts could not be compared.
 - `--offline` guarantees no network use. `--no-state` leaves nothing behind, for CI.
 
 ## 9. Desktop app
@@ -255,6 +259,7 @@ skillscanner hook claude                        adapter for the agent's hook for
 | --- | --- |
 | Installed | All items grouped by agent, duplicates merged, with decision, auto-run badge and origin |
 | Remote | Paste a git URL, pick a ref, see the pinned commit and its plugins, then scan or install |
+| Scan dialog | Choose folders by hand; each skill and plugin found in them becomes its own item. "Always include" adds a folder to `extra_folders` |
 | Report | Capabilities first, then findings beside the source line and a map of plugin components |
 | Compare | New and removed abilities, then file differences |
 | Evaluate | Quality and overlap results |
@@ -269,16 +274,16 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 | --- | --- | --- |
 | **M0** (done) | Fact check: agent load locations, auto-run and hook behaviour; gpui-kit 1.1 test window | Each claim in sections 1 and 7 has a source or a small experiment |
 | **M1** (done) | API contract, installed and local sources, structure, hidden-text and auto-run analysers, `list` and `scan` | It scans the five agents offline, gives each item a status, and accounts for every skipped file |
-| **M2** | Remote git source, marketplaces, `compare` | A hostile test repository cannot write outside the temporary folder or trigger a program |
+| **M2** (done) | Remote git source, marketplaces, `compare` | A hostile test repository cannot write outside the temporary folder or trigger a program |
 | **M3** | Editor extensions and the sweep; code, instruction and supply-chain analysers, correlation, policy, SARIF | Detection targets below are met |
 | **M4** | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
 | **M5** | Safe install, approvals, quarantine, watcher, Claude hook adapter | Every action can be undone; approved files equal installed files byte for byte |
 | **M6** | Evaluation E1 and E2, optional LLM review and OSV | Offline mode proven to make no network calls |
 | **M7** | E3 in a disposable VM | Separate design and security review first |
 
-The CLI is useful after M1 and covers remote repositories after M2.
+The CLI covers installed items since M1 and remote repositories since M2.
 
-**What M1 can and cannot say.** It reports everything that starts by itself, hidden text, disguised files, and settings that remove prompts. Checks for instructions, code and dependencies follow in M3. Until then an item that needs them is `incomplete`, never `pass`.
+**What it can and cannot say after M2.** It reports everything that starts by itself, hidden text, disguised files, and settings that remove prompts. Checks for instructions, code and dependencies follow in M3. Until then an item that needs them is `incomplete`, never `pass`.
 
 ### Detection targets
 
