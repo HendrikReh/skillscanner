@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "skillscanner",
+  "project_id": "ea717f24-5aa3-473f-b9bd-d6157ad2913f"
+}

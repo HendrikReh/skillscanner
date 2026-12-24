@@ -4,3 +4,10 @@ __pycache__/
 
 # Private notes about the development machine. Never publish.
 /local/
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
