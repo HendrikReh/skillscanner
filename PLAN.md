@@ -1,6 +1,6 @@
 # Skillscanner plan
 
-Status: 24 December 2026. Milestone 0 is done. There is an [interface preview](app) with sample data, but no scanner yet.
+Status: 24 December 2026. Milestones 0 and 1 are done: the engine finds and checks installed items, and `skillscanner list` and `scan` work. The [desktop app](app) is still a preview with sample data.
 
 Skillscanner checks AI agent skills and plugins before they can harm the machine they run on. One Rust engine does all scanning and evaluation behind a versioned API. A CLI and a gpui desktop app are clients of that API. Both can check what is **installed** on a Mac and what is **remote** in a git repository.
 
@@ -78,7 +78,7 @@ A read-only count on one development Mac found more than 1,700 `SKILL.md` files.
 | --- | --- |
 | `skillscanner-api` | Request, response and event types plus the `Engine` trait. No I/O. Publishes a JSON Schema. |
 | `skillscanner-engine` | All behaviour: sources, analysers, policy, evaluation, storage. |
-| `skillscanner-client` | Implements `Engine` in-process or over the socket. |
+| `skillscanner-client` | Implements `Engine` over the socket. Comes with the daemon in M4; until then clients use the engine directly. |
 | `skillscannerd` | Hosts the engine, watches folders, sends events. |
 | `skillscanner-cli` | Arguments, output and exit codes only. |
 | `app/` (own workspace) | gpui views only, so gpui stays out of the engine and CLI builds. |
@@ -95,23 +95,25 @@ A read-only count on one development Mac found more than 1,700 `SKILL.md` files.
 ```rust
 pub trait Engine {
     // Discover
-    async fn capabilities(&self) -> Result<Capabilities>;
-    async fn inventory(&self, query: InventoryQuery) -> Result<Page<Item>>;
-    async fn resolve(&self, source: Source) -> Result<ResolvedSource>; // pins a commit
+    fn capabilities(&self) -> Capabilities;                             // M1
+    fn inventory(&self, query: &InventoryQuery) -> Result<Inventory>;   // M1
+    fn resolve(&self, source: Source) -> Result<ResolvedSource>;        // M2, pins a commit
 
     // Work
-    async fn start_scan(&self, req: ScanRequest) -> Result<JobId>;
-    async fn start_compare(&self, req: CompareRequest) -> Result<JobId>;
-    async fn start_evaluation(&self, req: EvaluationRequest) -> Result<JobId>;
-    async fn events(&self, job: JobId, after: EventSeq) -> Result<EventStream>;
-    async fn cancel(&self, job: JobId) -> Result<()>;
-    async fn report(&self, job: JobId) -> Result<Report>;
+    fn start_scan(&self, req: ScanRequest) -> Result<JobId>;            // M1
+    fn start_compare(&self, req: CompareRequest) -> Result<JobId>;      // M2
+    fn start_evaluation(&self, req: EvaluationRequest) -> Result<JobId>; // M6
+    fn events(&self, job: JobId, after: u64, wait: Duration) -> Result<Vec<Event>>; // M1
+    fn cancel(&self, job: JobId) -> Result<()>;                         // M1
+    fn report(&self, job: JobId) -> Result<Report>;                     // M1
 
     // Act: a plan is shown first, then applied
-    async fn plan_action(&self, req: ActionRequest) -> Result<ActionPlan>;
-    async fn apply_action(&self, plan: ActionPlanId) -> Result<ActionResult>;
+    fn plan_action(&self, req: ActionRequest) -> Result<ActionPlan>;    // M5
+    fn apply_action(&self, plan: ActionPlanId) -> Result<ActionResult>; // M5
 }
 ```
+
+The calls block, but only `events` waits. Scans run on their own threads, so neither the CLI nor the app needs an async runtime, and "wait for events after number N" maps directly to one socket request.
 
 `ActionRequest` covers approve, install, disable, quarantine and restore.
 
@@ -266,7 +268,7 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 | | Deliverable | Done when |
 | --- | --- | --- |
 | **M0** (done) | Fact check: agent load locations, auto-run and hook behaviour; gpui-kit 1.1 test window | Each claim in sections 1 and 7 has a source or a small experiment |
-| **M1** | API contract, installed and local sources, structure, hidden-text and auto-run analysers, `list` and `scan` | It scans the five agents offline, gives each item a status, and accounts for every skipped file |
+| **M1** (done) | API contract, installed and local sources, structure, hidden-text and auto-run analysers, `list` and `scan` | It scans the five agents offline, gives each item a status, and accounts for every skipped file |
 | **M2** | Remote git source, marketplaces, `compare` | A hostile test repository cannot write outside the temporary folder or trigger a program |
 | **M3** | Editor extensions and the sweep; code, instruction and supply-chain analysers, correlation, policy, SARIF | Detection targets below are met |
 | **M4** | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
@@ -275,6 +277,8 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 | **M7** | E3 in a disposable VM | Separate design and security review first |
 
 The CLI is useful after M1 and covers remote repositories after M2.
+
+**What M1 can and cannot say.** It reports everything that starts by itself, hidden text, disguised files, and settings that remove prompts. Checks for instructions, code and dependencies follow in M3. Until then an item that needs them is `incomplete`, never `pass`.
 
 ### Detection targets
 

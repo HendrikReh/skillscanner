@@ -1,0 +1,193 @@
+//! Codex, and the `.agents` folder it shares with other agents.
+
+use std::{cmp::Ordering, path::Path};
+
+use serde_json::Value;
+use skillscanner_api::{Agent, ItemKind, Status};
+
+use super::{Content, Discovery, Entry, Locations, Settings, files, folders, name_of, nested_skills};
+use crate::{
+    components::{Components, Start, StartKind},
+    finding::at,
+    parse::line_of,
+};
+
+const AGENT: Agent = Agent::Codex;
+
+pub(super) fn codex(locations: &Locations, out: &mut Discovery) {
+    let root = &locations.codex;
+    let config = out.settings(&root.join("config.toml"));
+    let empty = Value::Null;
+    let config_value = config.as_ref().map_or(&empty, |config| &config.value);
+
+    let hooks = out.settings(&root.join("hooks.json"));
+    for settings in [&hooks, &config].into_iter().flatten() {
+        out.settings_items(AGENT, settings, |start| match start.kind {
+            StartKind::Hook => hook_status(settings, config_value, start),
+            _ => (Status::Active, "starts with every session".into()),
+        });
+    }
+    skills(root, config_value, out);
+    plugins(root, config_value, out);
+    for path in files(&root.join("prompts"), &["md"]) {
+        let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let (kind, status, reason) = (ItemKind::Command, Status::Active, "in your prompts folder");
+        out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
+    }
+    for dir in folders(&root.join("automations"), false) {
+        automation(&dir.join("automation.toml"), out);
+    }
+    out.leftovers(AGENT, root, |dir| {
+        if [".tmp", "vendor_imports"].iter().any(|name| dir.starts_with(root.join(name))) {
+            (Status::Catalogue, "offered by a marketplace")
+        } else if dir.starts_with(root.join("plugins/cache")) {
+            (Status::Copy, "a cached version that is not in use")
+        } else {
+            (Status::Copy, "Codex does not load this folder")
+        }
+    });
+}
+
+/// Codex skips a hook until the user has approved it, and records approvals by position.
+fn hook_status(settings: &Settings, config: &Value, start: &Start) -> (Status, String) {
+    let mut event = String::new();
+    for c in start.name.chars() {
+        if c.is_uppercase() && !event.is_empty() {
+            event.push('_');
+        }
+        event.extend(c.to_lowercase());
+    }
+    let key = format!("{}:{event}:{}:{}", settings.path.display(), start.index.0, start.index.1);
+    let state = &config["hooks"]["state"][&key];
+    if state["enabled"] == Value::Bool(false) {
+        (Status::Disabled, "switched off".into())
+    } else if state["trusted_hash"].is_string() {
+        (Status::Active, "you approved it in Codex".into())
+    } else {
+        (Status::Unknown, "Codex runs it only after you approve it; no approval was found".into())
+    }
+}
+
+fn skills(root: &Path, config: &Value, out: &mut Discovery) {
+    let system = root.join("skills/.system");
+    let bundled_off = config["skills"]["bundled"]["enabled"] == Value::Bool(false);
+    for dir in nested_skills(&root.join("skills"), &[]) {
+        let name = name_of(&dir);
+        let bundled = dir.starts_with(&system);
+        let (status, reason) = if is_switched_off(config, &name, &dir) || bundled && bundled_off {
+            (Status::Disabled, "switched off in config.toml")
+        } else if bundled {
+            (Status::Bundled, "came with Codex")
+        } else {
+            (Status::Active, "in your skills folder")
+        };
+        let kind = ItemKind::Skill;
+        out.add(Entry { agent: AGENT, kind, name: &name, path: &dir, status, reason, origin: None });
+    }
+}
+
+fn is_switched_off(config: &Value, name: &str, dir: &Path) -> bool {
+    config["skills"]["config"].as_array().into_iter().flatten().any(|entry| {
+        let path = entry["path"].as_str().map(Path::new);
+        let same = path.is_some_and(|path| path == dir || path.parent() == Some(dir));
+        entry["enabled"] == Value::Bool(false) && (same || entry["name"] == name)
+    })
+}
+
+/// `plugins/cache/<marketplace>/<plugin>/<version>`; one version per plugin is in use.
+fn plugins(root: &Path, config: &Value, out: &mut Discovery) {
+    for marketplace in folders(&root.join("plugins/cache"), false) {
+        for plugin in folders(&marketplace, false) {
+            let versions = folders(&plugin, true);
+            let Some(path) = versions.iter().max_by(|a, b| compare_versions(&name_of(a), &name_of(b))) else {
+                continue;
+            };
+            let (name, marketplace) = (name_of(&plugin), name_of(&marketplace));
+            let entry = &config["plugins"][format!("{name}@{marketplace}")];
+            let remote = path.join(".codex-remote-plugin-install.json").is_file();
+            let (status, reason) = if entry["enabled"] == Value::Bool(false) {
+                (Status::Disabled, "switched off in config.toml")
+            } else if entry.is_null() && !remote {
+                (Status::Copy, "in the cache, but not installed")
+            } else if marketplace == "openai-bundled" {
+                (Status::Bundled, "came with Codex")
+            } else if entry.is_null() {
+                (Status::Active, "installed through your account")
+            } else {
+                (Status::Active, "installed and switched on")
+            };
+            let source = &config["marketplaces"][&marketplace];
+            let revision = source["last_revision"].as_str().map(|sha| format!(" @ {}", sha.get(..7).unwrap_or(sha)));
+            let origin = source["source"].as_str().map(|source| format!("{source}{}", revision.unwrap_or_default()));
+            let kind = ItemKind::Plugin;
+            out.add(Entry { agent: AGENT, kind, name: &name, path, status, reason, origin });
+        }
+    }
+}
+
+/// `local` wins, then the highest version.
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    let key = |version: &str| {
+        let numbers = version.split(['.', '-', '+']).map(|part| part.parse::<u64>().unwrap_or(0));
+        (version == "local", numbers.collect::<Vec<_>>())
+    };
+    key(a).cmp(&key(b)).then_with(|| a.cmp(b))
+}
+
+fn automation(path: &Path, out: &mut Discovery) {
+    let Some(settings) = out.settings(path) else { return };
+    let name = settings.get("/name").as_str().unwrap_or("automation").to_owned();
+    let active = settings.get("/status").as_str() == Some("ACTIVE");
+    let (status, reason) =
+        if active { (Status::Active, "a scheduled task") } else { (Status::Disabled, "a paused scheduled task") };
+    let schedule = settings.get("/rrule").as_str().unwrap_or("unknown schedule");
+    let start = Start {
+        kind: StartKind::Background,
+        name: name.clone(),
+        command: format!("ask the agent on a schedule ({schedule})"),
+        enabled: true,
+        location: at(&name_of(path), line_of(&settings.text, "rrule")),
+        index: (0, 0),
+    };
+    let entry = Entry { agent: AGENT, kind: ItemKind::Background, name: &name, path, status, reason, origin: None };
+    let components = Components { starts: vec![start], ..Components::default() };
+    out.push(entry, Content::File(path.to_owned()), components, "");
+}
+
+/// `~/.agents/skills` is read by Codex, Gemini CLI and Antigravity, but not by Claude Code.
+pub(super) fn shared(locations: &Locations, out: &mut Discovery) {
+    let agent = Agent::Shared;
+    let root = &locations.shared;
+    let lock = out.settings(&root.join(".skill-lock.json"));
+    let mut readers = Vec::new();
+    if locations.codex.is_dir() {
+        readers.push("Codex");
+    }
+    if locations.gemini.is_dir() {
+        readers.push("Gemini CLI and Antigravity");
+    }
+    let (status, reason) = if readers.is_empty() {
+        (Status::Unknown, "none of the known agents that read this folder is installed".to_owned())
+    } else {
+        (Status::Active, format!("read by {}", readers.join(", ")))
+    };
+    for dir in nested_skills(&root.join("skills"), &[]) {
+        let name = name_of(&dir);
+        let record = lock.as_ref().map_or(&Value::Null, |lock| &lock.value["skills"][&name]);
+        let origin = record["sourceUrl"].as_str().or(record["source"].as_str()).map(str::to_owned);
+        out.add(Entry { agent, kind: ItemKind::Skill, name: &name, path: &dir, status, reason: &reason, origin });
+    }
+    out.leftovers(agent, root, |_| (Status::Copy, "agents only read the skills folder"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compare_versions;
+
+    #[test]
+    fn codex_uses_local_or_the_highest_version() {
+        let newest = |versions: [&'static str; 3]| versions.into_iter().max_by(|a, b| compare_versions(a, b));
+        assert_eq!(newest(["1.9.0", "1.10.0", "1.2.0"]), Some("1.10.0"));
+        assert_eq!(newest(["9.0.0", "local", "1.0.0"]), Some("local"));
+    }
+}

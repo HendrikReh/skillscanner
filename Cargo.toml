@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/*"]
+exclude = ["app", "experiments"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/HendrikReh/skillscanner"
+publish = false
+
+[workspace.dependencies]
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+skillscanner-api = { path = "crates/skillscanner-api" }
+skillscanner-engine = { path = "crates/skillscanner-engine" }
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

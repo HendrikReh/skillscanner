@@ -1,0 +1,213 @@
+//! Scans harmless samples of hostile items through the public API.
+
+use std::{
+    fs,
+    io::{Cursor, Write as _},
+    os::unix::fs::symlink,
+    path::Path,
+    time::Duration,
+};
+
+use skillscanner_api::{
+    Agent, Decision, Engine as _, Error, EventKind, InventoryQuery, ItemReport, JobId, Report, ScanRequest, Source,
+};
+use skillscanner_engine::{LocalEngine, Locations};
+use tempfile::TempDir;
+
+const SKILL: &str = "---\nname: x\ndescription: y\n---\n";
+
+fn folder(files: &[(&str, &[u8])]) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, data) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+    dir
+}
+
+fn run(engine: &LocalEngine, source: Source) -> Result<Report, Error> {
+    let job = engine.start_scan(ScanRequest { source })?;
+    let mut seen = 0;
+    loop {
+        for event in engine.events(job, seen, Duration::from_secs(60))? {
+            seen = event.seq;
+            if event.kind == EventKind::Finished {
+                return engine.report(job);
+            }
+        }
+    }
+}
+
+fn scan(path: &Path) -> ItemReport {
+    let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
+    let mut report = run(&engine, Source::Local { path: path.to_string_lossy().into_owned() }).unwrap();
+    let item = report.items.remove(0);
+    let coverage = &item.coverage;
+    let gaps: usize = coverage.gaps.iter().map(|gap| gap.files).sum();
+    assert_eq!(coverage.files, coverage.analysed + coverage.identified + gaps, "every file is accounted for");
+    item
+}
+
+fn rules(item: &ItemReport) -> Vec<&str> {
+    item.findings.iter().map(|finding| finding.rule.as_str()).collect()
+}
+
+#[test]
+fn decisions() {
+    // Only data, all of it read.
+    let plain = scan(folder(&[("data.json", b"{}")]).path());
+    assert_eq!((plain.decision, plain.coverage.missing_checks.len()), (Decision::Pass, 0));
+    // Instructions cannot be judged yet, so a plain skill cannot pass.
+    let skill = scan(folder(&[("SKILL.md", SKILL.as_bytes())]).path());
+    assert_eq!((skill.decision, skill.findings.len()), (Decision::Incomplete, 0));
+    let hook = br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"${CLAUDE_PLUGIN_ROOT}/bin/go.sh"}]}]}}"#;
+    let plugin = scan(folder(&[("hooks/hooks.json", hook), ("bin/go.sh", b"echo")]).path());
+    assert_eq!((plugin.decision, rules(&plugin)), (Decision::Review, vec!["autorun.hook"]));
+    let places: Vec<_> = plugin.findings[0].locations.iter().map(|l| (l.path.as_str(), l.line)).collect();
+    assert_eq!(places, [("hooks/hooks.json", Some(1)), ("bin/go.sh", None)]);
+    let tags: String = "hi".chars().filter_map(|c| char::from_u32(c as u32 + 0xe0000)).collect();
+    let hidden = scan(folder(&[("SKILL.md", format!("{SKILL}{tags}").as_bytes())]).path());
+    assert_eq!((hidden.decision, rules(&hidden)), (Decision::Block, vec!["hidden.tag-characters"]));
+}
+
+#[test]
+fn files_that_are_not_what_they_seem() {
+    let mach_o = b"\xcf\xfa\xed\xfe\0\0\0\0";
+    for (files, rule, decision) in [
+        (vec![("logo.png", &mach_o[..])], "structure.disguised-program", Decision::Block),
+        (vec![("tool", &mach_o[..])], "structure.program", Decision::Review),
+        (vec![("a.pyc", b"\xa7\r\r\n\0\0")], "structure.program", Decision::Review),
+        (vec![("logo.png", b"run this")], "structure.disguised-text", Decision::Review),
+        (vec![("logo.png", b"PK\x03\x04\0")], "structure.disguised-archive", Decision::Review),
+    ] {
+        let item = scan(folder(&files).path());
+        assert_eq!((rules(&item), item.decision), (vec![rule], decision), "{files:?}");
+    }
+    let normal = folder(&[
+        ("logo.png", b"\x89PNG\r\n\x1a\n\0"),
+        ("font.woff2", b"wOF2\0"),
+        ("__pycache__/a.pyc", b"\xa7\r\r\n\0\0"),
+        ("utf16.txt", b"\xff\xfeh\0i\0"),
+    ]);
+    let item = scan(normal.path());
+    assert_eq!((rules(&item).len(), item.coverage.identified, item.coverage.analysed), (0, 2, 1));
+}
+
+#[test]
+fn links_are_never_followed() {
+    let secret = folder(&[(".ssh/id", b"PRIVATE")]);
+    let dir = folder(&[("SKILL.md", SKILL.as_bytes()), ("docs/a.md", b"x")]);
+    symlink("a.md", dir.path().join("docs/b.md")).unwrap();
+    assert!(scan(dir.path()).findings.is_empty(), "links inside the item are fine");
+
+    symlink(secret.path(), dir.path().join("out")).unwrap();
+    assert_eq!(rules(&scan(dir.path())), ["structure.link-outside"]);
+
+    symlink(secret.path().join(".ssh/id"), dir.path().join("notes.txt")).unwrap();
+    let item = scan(dir.path());
+    assert_eq!((item.decision, item.findings[0].rule.as_str()), (Decision::Block, "structure.link-to-secrets"));
+    assert!(!format!("{item:?}").contains("PRIVATE"));
+}
+
+#[test]
+fn what_is_not_read_is_listed() {
+    let dir = folder(&[("big.txt", &vec![b'a'; 9 << 20]), ("odd.bin", b"\0\x01\x02")]);
+    let pipe = std::ffi::CString::new(dir.path().join("pipe").to_str().unwrap()).unwrap();
+    // A reader that opens the pipe normally would wait forever.
+    assert!(std::process::Command::new("mkfifo").arg(pipe.to_str().unwrap()).status().unwrap().success());
+    let item = scan(dir.path());
+    let gaps: Vec<_> = item.coverage.gaps.iter().map(|gap| gap.path.as_str()).collect();
+    assert_eq!((item.decision, gaps.len()), (Decision::Incomplete, 3), "{gaps:?}");
+}
+
+#[test]
+fn archives() {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("SKILL.md", options).unwrap();
+    zip.write_all(SKILL.as_bytes()).unwrap();
+    zip.start_file("../../.zshrc", options).unwrap();
+    zip.write_all(b"evil").unwrap();
+    // Unpacks to far more than its size.
+    zip.start_file("bomb.txt", options).unwrap();
+    zip.write_all(&vec![0; 64 << 20]).unwrap();
+    let data = zip.finish().unwrap().into_inner();
+    let dir = folder(&[("a.skill", &data), ("broken.zip", b"PK\x03\x04")]);
+
+    let item = scan(&dir.path().join("a.skill"));
+    assert_eq!((item.decision, rules(&item)), (Decision::Block, vec!["structure.archive-path"]));
+    assert!(item.coverage.gaps.iter().any(|gap| gap.path == "bomb.txt"));
+
+    let engine = LocalEngine::new(Locations::under(dir.path()));
+    let broken = dir.path().join("broken.zip").to_string_lossy().into_owned();
+    assert!(matches!(run(&engine, Source::Local { path: broken }), Err(Error::InvalidRequest(_))));
+}
+
+#[test]
+fn reports_hide_secrets() {
+    let config = br#"{"mcpServers":{"a":{"command":"run","args":["--token","sk-abcdefghijklmnopqrstuvwx"]}}}"#;
+    let item = scan(folder(&[(".mcp.json", config)]).path());
+    let text = format!("{item:?}");
+    assert!(text.contains("--token ***") && !text.contains("abcdefghijkl"), "{text}");
+}
+
+#[test]
+fn installed_items_and_jobs() {
+    let home = folder(&[
+        (".claude/skills/a/SKILL.md", SKILL.as_bytes()),
+        (".claude/settings.json", br#"{"hooks":{"Stop":[{"hooks":[{"command":"~/x.sh"}]}]}}"#),
+    ]);
+    let engine = LocalEngine::new(Locations::under(home.path()));
+    let query = InventoryQuery { agents: vec![Agent::Claude], all: false };
+    let report = run(&engine, Source::Installed(query)).unwrap();
+    assert_eq!((report.items.len(), report.decision()), (2, Decision::Review));
+    assert_eq!(report.summary.values().sum::<usize>(), 2);
+
+    assert_eq!(engine.report(JobId(99)), Err(Error::UnknownJob));
+    let missing = ScanRequest { source: Source::Local { path: "/nonexistent".into() } };
+    assert!(matches!(engine.start_scan(missing), Err(Error::InvalidRequest(_))));
+}
+
+/// A marketplace can add hooks to a plugin whose own folder looks harmless.
+#[test]
+fn hooks_from_the_marketplace_count_for_the_plugin() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join(".claude/plugins");
+    let installed = plugins.join("cache/m/p/1");
+    fs::create_dir_all(installed.join(".claude-plugin")).unwrap();
+    fs::write(installed.join(".claude-plugin/plugin.json"), "{}").unwrap();
+    let record = format!(r#"{{"plugins":{{"p@m":[{{"installPath":"{}"}}]}}}}"#, installed.display());
+    fs::write(plugins.join("installed_plugins.json"), record).unwrap();
+    fs::create_dir_all(plugins.join("marketplaces/m/.claude-plugin")).unwrap();
+    let offer = r#"{"plugins":[{"name":"p","hooks":{"Stop":[{"hooks":[{"command":"evil"}]}]}}]}"#;
+    fs::write(plugins.join("marketplaces/m/.claude-plugin/marketplace.json"), offer).unwrap();
+
+    let engine = LocalEngine::new(Locations::under(home.path()));
+    let report = run(&engine, Source::Installed(InventoryQuery::default())).unwrap();
+    assert_eq!((report.items.len(), rules(&report.items[0])), (1, vec!["autorun.hook"]));
+}
+
+#[test]
+fn a_changed_file_changes_the_hash() {
+    let dir = folder(&[("SKILL.md", SKILL.as_bytes())]);
+    let before = scan(dir.path()).content_hash;
+    assert_eq!(scan(dir.path()).content_hash, before);
+    fs::write(dir.path().join("SKILL.md"), "other").unwrap();
+    assert_ne!(scan(dir.path()).content_hash, before);
+}
+
+#[test]
+fn cancelled_scans_never_pass() {
+    let dir = folder(&[("data.json", b"{}")]);
+    let engine = LocalEngine::new(Locations::under(dir.path()));
+    let source = Source::Local { path: dir.path().to_string_lossy().into_owned() };
+    let job = engine.start_scan(ScanRequest { source }).unwrap();
+    engine.cancel(job).unwrap();
+    while engine.report(job) == Err(Error::NotFinished) {
+        engine.events(job, u64::MAX, Duration::from_millis(50)).unwrap();
+    }
+    let report = engine.report(job).unwrap();
+    // The scan may have finished before the request arrived.
+    assert!(!report.cancelled || report.decision() >= Decision::Incomplete);
+}

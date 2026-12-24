@@ -31,6 +31,13 @@ Agents change quickly. Check these results again before relying on them for anot
 6. **Codex shows a repository's skills before it is trusted.** Hooks and MCP servers do wait. (T, S)
 7. **Hooks and local MCP servers run outside the sandbox** in Claude Code (D) and Codex (S).
 
+Building the engine added two more, both for Claude Code:
+
+8. **A marketplace can add hooks to a plugin.** Its `marketplace.json` may define hooks for a plugin, and they replace
+   the plugin's own. Reading only the plugin's folder misses them. (D)
+9. **Hooks are not the only programs in settings.** The status line, `apiKeyHelper`, `awsAuthRefresh` and similar
+   settings also name commands that run without a question. (D)
+
 ## Where skills load from
 
 | Folder | Claude Code | Codex | Gemini CLI | Antigravity | Hermes |
@@ -82,7 +89,9 @@ that is not enabled in `~/.codex/plugins/cache` (T), and `~/.hermes/skills/.arch
 ## Sources
 
 - Claude Code: [hooks](https://code.claude.com/docs/en/hooks), [skills](https://code.claude.com/docs/en/skills),
-  [permissions](https://code.claude.com/docs/en/permissions), [sandboxing](https://code.claude.com/docs/en/sandboxing)
+  [permissions](https://code.claude.com/docs/en/permissions), [sandboxing](https://code.claude.com/docs/en/sandboxing),
+  [marketplaces](https://code.claude.com/docs/en/plugins/marketplace-reference),
+  [settings](https://code.claude.com/docs/en/settings-reference)
 - Codex: [source](https://github.com/openai/codex), [hooks](https://learn.chatgpt.com/docs/hooks),
   [skills](https://learn.chatgpt.com/docs/build-skills)
 - Gemini CLI: [source](https://github.com/google-gemini/gemini-cli)

@@ -1,0 +1,852 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SkillscannerApi",
+  "type": "object",
+  "properties": {
+    "capabilities": {
+      "$ref": "#/$defs/Capabilities"
+    },
+    "inventory_query": {
+      "$ref": "#/$defs/InventoryQuery"
+    },
+    "inventory": {
+      "$ref": "#/$defs/Inventory"
+    },
+    "scan_request": {
+      "$ref": "#/$defs/ScanRequest"
+    },
+    "event": {
+      "$ref": "#/$defs/Event"
+    },
+    "report": {
+      "$ref": "#/$defs/Report"
+    },
+    "error": {
+      "$ref": "#/$defs/Error"
+    }
+  },
+  "required": [
+    "capabilities",
+    "inventory_query",
+    "inventory",
+    "scan_request",
+    "event",
+    "report",
+    "error"
+  ],
+  "$defs": {
+    "Capabilities": {
+      "type": "object",
+      "properties": {
+        "api_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "checks": {
+          "description": "Checks this engine performs.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Check"
+          }
+        },
+        "missing_checks": {
+          "description": "Checks this engine does not perform yet. Items they apply to cannot pass.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Check"
+          }
+        }
+      },
+      "required": [
+        "api_version",
+        "engine_version",
+        "checks",
+        "missing_checks"
+      ]
+    },
+    "Check": {
+      "oneOf": [
+        {
+          "description": "Manifests, links, file types.",
+          "type": "string",
+          "const": "structure"
+        },
+        {
+          "description": "Text a person would not see.",
+          "type": "string",
+          "const": "hidden_text"
+        },
+        {
+          "description": "Everything that starts without a decision.",
+          "type": "string",
+          "const": "auto_run"
+        },
+        {
+          "description": "What the instructions ask the agent to do.",
+          "type": "string",
+          "const": "instructions"
+        },
+        {
+          "description": "What scripts and programs do.",
+          "type": "string",
+          "const": "code"
+        },
+        {
+          "description": "Packages and other content fetched from elsewhere.",
+          "type": "string",
+          "const": "supply_chain"
+        }
+      ]
+    },
+    "InventoryQuery": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "description": "Empty means every agent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Agent"
+          },
+          "default": []
+        },
+        "all": {
+          "description": "Also return disabled items, catalogues and copies.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "Agent": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "claude",
+            "claude-desktop",
+            "codex",
+            "gemini",
+            "antigravity",
+            "hermes"
+          ]
+        },
+        {
+          "description": "`~/.agents`, read by several agents.",
+          "type": "string",
+          "const": "shared"
+        }
+      ]
+    },
+    "Inventory": {
+      "type": "object",
+      "properties": {
+        "api_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Item"
+          }
+        },
+        "left_out": {
+          "description": "How many items were left out, by status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "problems": {
+          "description": "Places that could not be read. The list may be missing items from them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Problem"
+          }
+        }
+      },
+      "required": [
+        "api_version",
+        "items",
+        "left_out",
+        "problems"
+      ]
+    },
+    "Item": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Stays the same while the item keeps its place and name.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Written by whoever made the item. Pass it through [`visible`] before display.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ItemKind"
+        },
+        "agent": {
+          "description": "`None` for a local folder.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Agent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        },
+        "reason": {
+          "description": "Why the item has this status.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "linked_to": {
+          "description": "The real location, if `path` is a link.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "description": "Where it came from, if a record says so.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "status",
+        "reason",
+        "path"
+      ]
+    },
+    "ItemKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "plugin",
+            "skill",
+            "command",
+            "subagent"
+          ]
+        },
+        {
+          "description": "An MCP bundle installed in a desktop app.",
+          "type": "string",
+          "const": "extension"
+        },
+        {
+          "description": "A hook in an agent's own settings.",
+          "type": "string",
+          "const": "hook"
+        },
+        {
+          "description": "An MCP server in an agent's own settings.",
+          "type": "string",
+          "const": "mcp_server"
+        },
+        {
+          "description": "A scheduled job or background program.",
+          "type": "string",
+          "const": "background"
+        },
+        {
+          "description": "Agent settings that weaken its safety prompts.",
+          "type": "string",
+          "const": "setting"
+        },
+        {
+          "description": "A local folder or archive that is none of the above.",
+          "type": "string",
+          "const": "folder"
+        }
+      ]
+    },
+    "Status": {
+      "oneOf": [
+        {
+          "description": "An agent can load it.",
+          "type": "string",
+          "const": "active"
+        },
+        {
+          "description": "It came with the agent, which can load it.",
+          "type": "string",
+          "const": "bundled"
+        },
+        {
+          "description": "The agent's rules for it are not known.",
+          "type": "string",
+          "const": "unknown"
+        },
+        {
+          "description": "Installed, but switched off.",
+          "type": "string",
+          "const": "disabled"
+        },
+        {
+          "description": "Offered by a marketplace, not installed.",
+          "type": "string",
+          "const": "catalogue"
+        },
+        {
+          "description": "A backup, cache or leftover that no agent loads.",
+          "type": "string",
+          "const": "copy"
+        }
+      ]
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ]
+    },
+    "ScanRequest": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
+    "Source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "installed"
+            }
+          },
+          "$ref": "#/$defs/InventoryQuery",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "A folder, a Markdown file or a zip archive.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "local"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "path"
+          ]
+        }
+      ]
+    },
+    "Event": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "description": "Starts at 1 and rises by 1.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/EventKind"
+        }
+      },
+      "required": [
+        "seq",
+        "kind"
+      ]
+    },
+    "EventKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "started"
+            },
+            "items": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "item_started"
+            },
+            "index": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "item_finished"
+            },
+            "index": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "decision": {
+              "$ref": "#/$defs/Decision"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "decision"
+          ]
+        },
+        {
+          "description": "Always the last event. The report is ready.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "finished"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "Decision": {
+      "description": "The order is from least to most serious.",
+      "oneOf": [
+        {
+          "description": "The scan was complete and nothing was found that policy objects to.",
+          "type": "string",
+          "const": "pass"
+        },
+        {
+          "description": "Something was not analysed.",
+          "type": "string",
+          "const": "incomplete"
+        },
+        {
+          "description": "A person should look.",
+          "type": "string",
+          "const": "review"
+        },
+        {
+          "description": "Strong evidence of harm.",
+          "type": "string",
+          "const": "block"
+        }
+      ]
+    },
+    "Report": {
+      "type": "object",
+      "properties": {
+        "api_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ItemReport"
+          }
+        },
+        "summary": {
+          "description": "Number of items per decision.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "left_out": {
+          "description": "Installed items that were not scanned, by status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Problem"
+          }
+        },
+        "cancelled": {
+          "description": "The scan was stopped before every item was read.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "api_version",
+        "engine_version",
+        "items",
+        "summary",
+        "left_out",
+        "problems",
+        "cancelled"
+      ]
+    },
+    "ItemReport": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/Item"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "abilities": {
+          "description": "What the item can do, whether or not that is a concern.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ability"
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        },
+        "content_hash": {
+          "description": "Covers every path, file and link that was read. Equal hashes mean equal content.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "decision",
+        "abilities",
+        "findings",
+        "coverage",
+        "content_hash"
+      ]
+    },
+    "Ability": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AbilityKind"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/Location"
+        }
+      },
+      "required": [
+        "kind",
+        "detail",
+        "location"
+      ]
+    },
+    "AbilityKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "starts_by_itself",
+            "runs_when_loaded",
+            "allowed_without_asking",
+            "contacts"
+          ]
+        },
+        {
+          "description": "Declared, but switched off by default.",
+          "type": "string",
+          "const": "can_start"
+        }
+      ]
+    },
+    "Location": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "description": "Starts at 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "rule": {
+          "description": "Stable, for example `hidden.tag-characters`.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "title": {
+          "type": "string"
+        },
+        "locations": {
+          "description": "Where it was found. A second location means the first one leads to it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Location"
+          }
+        },
+        "count": {
+          "description": "How often it occurs, including places not listed.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "evidence": {
+          "description": "An excerpt with secrets masked and invisible characters written out.",
+          "type": "string"
+        },
+        "advice": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "severity",
+        "confidence",
+        "title",
+        "locations",
+        "count",
+        "evidence",
+        "advice"
+      ]
+    },
+    "Severity": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "review",
+            "block"
+          ]
+        },
+        {
+          "description": "Worth knowing. Does not change the decision.",
+          "type": "string",
+          "const": "info"
+        }
+      ]
+    },
+    "Confidence": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Every file in the item. Equals `analysed` plus `identified` plus the files in `gaps`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "analysed": {
+          "description": "Text files whose contents were checked.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "identified": {
+          "description": "Images, fonts and media. Only their type was checked.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gap"
+          }
+        },
+        "missing_checks": {
+          "description": "Checks that apply to this item but that the engine cannot do yet.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Check"
+          }
+        }
+      },
+      "required": [
+        "files",
+        "analysed",
+        "identified",
+        "gaps",
+        "missing_checks"
+      ]
+    },
+    "Gap": {
+      "description": "Something that was not analysed.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "files": {
+          "description": "How many files were not read. 0 if the file was read but not fully understood.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "reason",
+        "files"
+      ]
+    },
+    "Error": {
+      "oneOf": [
+        {
+          "description": "The request makes no sense, or the source does not exist.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "invalid_request"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "unknown_job"
+            }
+          },
+          "required": [
+            "code"
+          ]
+        },
+        {
+          "description": "The job is still running.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "not_finished"
+            }
+          },
+          "required": [
+            "code"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "internal"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ]
+        }
+      ]
+    }
+  }
+}

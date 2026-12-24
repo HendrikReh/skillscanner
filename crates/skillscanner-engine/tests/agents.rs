@@ -1,0 +1,339 @@
+//! Builds a home folder with every kind of item and checks what is found, and why.
+
+use std::{collections::BTreeMap, fs, os::unix::fs::symlink, path::Path};
+
+use skillscanner_api::{Agent, Engine as _, Inventory, InventoryQuery, Status};
+use skillscanner_engine::{LocalEngine, Locations};
+use tempfile::TempDir;
+
+const SKILL: &str = "---\nname: x\ndescription: y\n---\nText\n";
+const HOOKS: &str = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"run.sh"}]}]}}"#;
+
+fn home(files: &[(&str, &str)]) -> TempDir {
+    let home = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        write(home.path(), path, text);
+    }
+    home
+}
+
+fn write(home: &Path, path: &str, text: &str) {
+    let path = home.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text.replace("$HOME", &home.to_string_lossy())).unwrap();
+}
+
+fn inventory(home: &Path, agent: Agent) -> Inventory {
+    let engine = LocalEngine::new(Locations::under(home));
+    engine.inventory(&InventoryQuery { agents: vec![agent], all: true }).unwrap()
+}
+
+/// `kind name` and status of every item.
+fn items(home: &Path, agent: Agent) -> BTreeMap<String, Status> {
+    let inventory = inventory(home, agent);
+    assert!(inventory.problems.is_empty(), "{:?}", inventory.problems);
+    inventory.items.into_iter().map(|item| (format!("{} {}", item.kind.label(), item.name), item.status)).collect()
+}
+
+fn check(home: &Path, agent: Agent, expected: &[(&str, Status)]) {
+    let expected: BTreeMap<_, _> = expected.iter().map(|(name, status)| ((*name).to_owned(), *status)).collect();
+    assert_eq!(items(home, agent), expected);
+}
+
+use Status::{Active, Bundled, Catalogue, Copy, Disabled, Unknown};
+
+#[test]
+fn claude_code() {
+    let home = home(&[
+        (
+            ".claude/settings.json",
+            r#"{
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/opt/tools/notify done"}]}]},
+            "skillOverrides": {"off": "off"},
+            "skipDangerousModePermissionPrompt": true,
+            "enabledPlugins": {"on@m": true, "off@m": false, "sync-off@synced": false}}"#,
+        ),
+        (
+            ".claude.json",
+            r#"{"mcpServers": {"user": {"command": "a"}}, "projects": {"/p": {"mcpServers": {"project": {"url": "https://x.example"}}}}}"#,
+        ),
+        (".claude/skills/mine/SKILL.md", SKILL),
+        (".claude/skills/off/SKILL.md", SKILL),
+        (".claude/skills/group/nested/SKILL.md", SKILL),
+        (".claude/skills/whole/.claude-plugin/plugin.json", "{}"),
+        (".claude/skills/not-a-skill/README.md", ""),
+        (".claude/commands/deploy.md", "x"),
+        (".claude/agents/team/reviewer.md", "x"),
+        (
+            ".claude/plugins/installed_plugins.json",
+            r#"{"plugins": {
+            "on@m": [{"scope": "user", "installPath": "$HOME/.claude/plugins/cache/m/on/2", "gitCommitSha": "0123456789abcdef"}],
+            "off@m": [{"scope": "user", "installPath": "$HOME/.claude/plugins/cache/m/off/1"}],
+            "new@m": [{"scope": "user", "installPath": "$HOME/.claude/plugins/cache/m/new/1"}],
+            "shy@m": [{"scope": "user", "installPath": "$HOME/.claude/plugins/cache/m/shy/1"}]}}"#,
+        ),
+        (".claude/plugins/known_marketplaces.json", r#"{"m": {"source": {"source": "github", "repo": "owner/m"}}}"#),
+        (".claude/plugins/cache/m/on/2/.claude-plugin/plugin.json", "{}"),
+        (".claude/plugins/cache/m/on/1/.claude-plugin/plugin.json", "{}"),
+        (".claude/plugins/cache/m/off/1/.claude-plugin/plugin.json", "{}"),
+        (".claude/plugins/cache/m/new/1/.claude-plugin/plugin.json", "{}"),
+        (".claude/plugins/cache/m/shy/1/.claude-plugin/plugin.json", r#"{"defaultEnabled": false}"#),
+        (
+            ".claude/plugins/marketplaces/m/.claude-plugin/marketplace.json",
+            r#"{"plugins": [{"name": "on", "hooks": {"Stop": [{"hooks": [{"command": "added-by-marketplace"}]}]}},
+                {"name": "new", "defaultEnabled": false}]}"#,
+        ),
+        (".claude/plugins/marketplaces/m/offer/.claude-plugin/plugin.json", "{}"),
+        (".claude/plugins/synced/sync-on/.claude-plugin/plugin.json", "{}"),
+        (".claude/plugins/synced/sync-off/.claude-plugin/plugin.json", "{}"),
+        ("elsewhere/linked/SKILL.md", SKILL),
+    ]);
+    symlink(home.path().join("elsewhere/linked"), home.path().join(".claude/skills/linked")).unwrap();
+    let expected = [
+        ("hook notify done", Active),
+        ("setting Safety settings", Active),
+        ("MCP server user", Active),
+        ("MCP server project", Active),
+        ("skill mine", Active),
+        ("skill linked", Active),
+        ("skill off", Disabled),
+        ("skill nested", Copy),
+        ("plugin whole", Active),
+        ("command deploy", Active),
+        ("subagent reviewer", Active),
+        ("plugin on", Active),
+        ("plugin off", Disabled),
+        ("plugin new", Disabled),
+        ("plugin shy", Disabled),
+        ("plugin 1", Copy),
+        ("plugin offer", Catalogue),
+        ("plugin sync-on", Active),
+        ("plugin sync-off", Disabled),
+    ];
+    check(home.path(), Agent::Claude, &expected);
+
+    let items = inventory(home.path(), Agent::Claude).items;
+    let find = |name: &str| items.iter().find(|item| item.name == name).unwrap();
+    assert_eq!(find("on").origin.as_deref(), Some("owner/m @ 0123456"));
+    assert!(find("linked").linked_to.as_ref().unwrap().ends_with("elsewhere/linked"));
+    let ids: std::collections::HashSet<_> = items.iter().map(|item| &item.id).collect();
+    assert_eq!(ids.len(), items.len());
+}
+
+#[test]
+fn claude_desktop() {
+    let root = "Library/Application Support/Claude";
+    let files = [
+        ("claude_desktop_config.json", r#"{"mcpServers": {"files": {"command": "a"}}}"#),
+        ("Claude Extensions/on/manifest.json", "{}"),
+        ("Claude Extensions/off/manifest.json", "{}"),
+        ("Claude Extensions/odd/manifest.json", "{}"),
+        ("Claude Extensions Settings/on.json", r#"{"isEnabled": true}"#),
+        ("Claude Extensions Settings/off.json", r#"{"isEnabled": false}"#),
+        ("local-agent-mode-sessions/a/b/rpm/plugin_1/.claude-plugin/plugin.json", "{}"),
+        ("local-agent-mode-sessions/a/b/cowork_plugins/marketplaces/m/x/.claude-plugin/plugin.json", "{}"),
+    ];
+    let home = home(&[]);
+    for (path, text) in files {
+        write(home.path(), &format!("{root}/{path}"), text);
+    }
+    let expected = [
+        ("MCP server files", Active),
+        ("extension on", Active),
+        ("extension off", Disabled),
+        ("extension odd", Unknown),
+        ("plugin plugin_1", Unknown),
+        ("plugin x", Catalogue),
+    ];
+    check(home.path(), Agent::ClaudeDesktop, &expected);
+}
+
+#[test]
+fn codex() {
+    let home = home(&[
+        (
+            ".codex/config.toml",
+            r#"
+            notify = ["/opt/bin/ping", "now"]
+            [mcp_servers.on]
+            command = "a"
+            [mcp_servers.off]
+            command = "a"
+            enabled = false
+            [[skills.config]]
+            path = "$HOME/.codex/skills/off/SKILL.md"
+            enabled = false
+            [plugins."used@m"]
+            enabled = true
+            [plugins."unused@m"]
+            enabled = false
+            [marketplaces.m]
+            source = "https://user:secret@git.example/m.git"
+            [hooks.state."$HOME/.codex/hooks.json:session_start:0:0"]
+            trusted_hash = "sha256:1"
+            [hooks.state."$HOME/.codex/hooks.json:session_start:0:1"]
+            enabled = false
+            trusted_hash = "sha256:1""#,
+        ),
+        (
+            ".codex/hooks.json",
+            r#"{"hooks": {"SessionStart": [{"hooks": [{"command": "approved"}, {"command": "off"}, {"command": "waiting"}]}]}}"#,
+        ),
+        (".codex/skills/mine/SKILL.md", SKILL),
+        (".codex/skills/group/deep/SKILL.md", SKILL),
+        (".codex/skills/off/SKILL.md", SKILL),
+        (".codex/skills/.system/own/SKILL.md", SKILL),
+        (".codex/plugins/cache/m/used/1.9.0/.codex-plugin/plugin.json", "{}"),
+        (".codex/plugins/cache/m/used/1.10.0/.codex-plugin/plugin.json", "{}"),
+        (".codex/plugins/cache/m/unused/1/.codex-plugin/plugin.json", "{}"),
+        (".codex/plugins/cache/m/cached/1/.codex-plugin/plugin.json", "{}"),
+        (".codex/plugins/cache/m/account/1/.codex-remote-plugin-install.json", "{}"),
+        (".codex/prompts/fix.md", "x"),
+        (".codex/automations/a/automation.toml", "name = 'daily'\nstatus = 'ACTIVE'\nrrule = 'FREQ=DAILY'"),
+        (".codex/.tmp/m/offer/.codex-plugin/plugin.json", "{}"),
+    ]);
+    let expected = [
+        ("hook ping now", Active),
+        ("MCP server on", Active),
+        ("MCP server off", Disabled),
+        ("hook approved", Active),
+        ("hook off", Disabled),
+        ("hook waiting", Unknown),
+        ("skill mine", Active),
+        ("skill deep", Active),
+        ("skill off", Disabled),
+        ("skill own", Bundled),
+        ("plugin used", Active),
+        ("plugin 1.9.0", Copy),
+        ("plugin unused", Disabled),
+        ("plugin cached", Copy),
+        ("plugin account", Active),
+        ("command fix", Active),
+        ("background job daily", Active),
+        ("plugin offer", Catalogue),
+    ];
+    check(home.path(), Agent::Codex, &expected);
+    let items = inventory(home.path(), Agent::Codex).items;
+    let used = items.iter().find(|item| item.name == "used").unwrap();
+    assert!(used.path.ends_with("1.10.0"));
+    assert_eq!(used.origin.as_deref(), Some("https://***git.example/m.git"));
+}
+
+#[test]
+fn shared_folder() {
+    let home = home(&[
+        (".agents/skills/a/SKILL.md", SKILL),
+        (".agents/other/b/SKILL.md", SKILL),
+        (".agents/.skill-lock.json", r#"{"skills": {"a": {"sourceUrl": "https://git.example/a"}}}"#),
+    ]);
+    check(home.path(), Agent::Shared, &[("skill a", Unknown), ("skill b", Copy)]);
+    fs::create_dir(home.path().join(".codex")).unwrap();
+    check(home.path(), Agent::Shared, &[("skill a", Active), ("skill b", Copy)]);
+    let items = inventory(home.path(), Agent::Shared).items;
+    assert_eq!(items[0].origin.as_deref(), Some("https://git.example/a"));
+}
+
+#[test]
+fn gemini_and_antigravity() {
+    let home = home(&[
+        (".gemini/settings.json", r#"{"mcpServers": {"g": {"httpUrl": "https://x.example"}}}"#),
+        (".gemini/extensions/e/gemini-extension.json", "{}"),
+        (".gemini/skills/s/SKILL.md", SKILL),
+        (".gemini/commands/c.toml", "prompt = 'x'"),
+        (
+            ".gemini/config/config.json",
+            r#"{"plugins": {"off": {"enabled": false}}, "sidecars": {"on": {"enabled": true}}}"#,
+        ),
+        (".gemini/config/hooks.json", r#"{"mine": {"PreToolUse": [{"command": "check"}]}}"#),
+        (".gemini/config/skills/t/SKILL.md", SKILL),
+        (".gemini/config/plugins/p/plugin.json", "{}"),
+        (".gemini/config/plugins/off/plugin.json", "{}"),
+        (".gemini/config/sidecars/on/sidecar.json", r#"{"command": "a"}"#),
+        (".gemini/config/sidecars/idle/sidecar.json", r#"{"command": "a"}"#),
+        (".gemini/antigravity/builtin/skills/own/SKILL.md", SKILL),
+        (".gemini/antigravity/brain/private/SKILL.md", SKILL),
+        (".gemini/elsewhere/old/SKILL.md", SKILL),
+    ]);
+    let gemini = [("MCP server g", Active), ("plugin e", Active), ("skill s", Active), ("command c", Active)];
+    check(home.path(), Agent::Gemini, &gemini);
+    let antigravity = [
+        ("hook check", Active),
+        ("skill t", Active),
+        ("plugin p", Active),
+        ("plugin off", Disabled),
+        ("background job on", Active),
+        ("background job idle", Disabled),
+        ("skill own", Bundled),
+        ("skill old", Copy),
+    ];
+    check(home.path(), Agent::Antigravity, &antigravity);
+}
+
+#[test]
+fn hermes() {
+    let home = home(&[
+        (
+            ".hermes/config.yaml",
+            "plugins:\n  enabled: [used]\n  disabled: [provider-off]\nmcp_servers:\n  m:\n    command: a\n  n:\n    command: a\n    enabled: false\nskills:\n  disabled: [unused]\n  external_dirs: [~/extra]\n",
+        ),
+        (".hermes/skills/cat/mine/SKILL.md", SKILL),
+        (".hermes/skills/cat/unused/SKILL.md", SKILL),
+        (".hermes/skills/own/SKILL.md", SKILL),
+        (".hermes/skills/.archive/old/SKILL.md", SKILL),
+        (".hermes/skills/.bundled_manifest", "own:0123\n"),
+        ("extra/more/SKILL.md", SKILL),
+        (".hermes/plugins/used/plugin.yaml", "name: used"),
+        (".hermes/plugins/idle/plugin.yaml", "name: idle"),
+        (".hermes/plugins/model-providers/provider/plugin.yaml", "name: provider\nkind: model-provider"),
+        (".hermes/plugins/provider-off/plugin.yaml", "name: provider-off\nkind: model-provider"),
+        (".hermes/hooks/h/HOOK.yaml", "events: [startup]"),
+        (".hermes/hooks/h/handler.py", ""),
+        (".hermes/desktop-plugins/d/plugin.js", ""),
+        (
+            ".hermes/cron/jobs.json",
+            r#"{"jobs": [{"name": "nightly", "enabled": true}, {"name": "never", "enabled": false}]}"#,
+        ),
+        (".hermes/hermes-agent/optional-skills/o/SKILL.md", SKILL),
+    ]);
+    let expected = [
+        ("MCP server m", Active),
+        ("MCP server n", Disabled),
+        ("skill mine", Active),
+        ("skill unused", Disabled),
+        ("skill own", Bundled),
+        ("skill old", Copy),
+        ("skill more", Active),
+        ("plugin used", Active),
+        ("plugin idle", Disabled),
+        ("plugin provider", Active),
+        ("plugin provider-off", Disabled),
+        ("hook h", Active),
+        ("plugin d", Unknown),
+        ("background job nightly", Active),
+        ("background job never", Disabled),
+        ("skill o", Catalogue),
+    ];
+    check(home.path(), Agent::Hermes, &expected);
+}
+
+#[test]
+fn unreadable_settings_are_reported_and_an_empty_home_is_fine() {
+    let empty = home(&[]);
+    let engine = LocalEngine::new(Locations::under(empty.path()));
+    let inventory = engine.inventory(&InventoryQuery { agents: vec![], all: true }).unwrap();
+    assert!(inventory.items.is_empty() && inventory.problems.is_empty());
+
+    let broken = home(&[(".claude/settings.json", "{ nope"), (".claude/skills/a/SKILL.md", SKILL)]);
+    let inventory = self::inventory(broken.path(), Agent::Claude);
+    assert_eq!((inventory.items.len(), inventory.problems.len()), (1, 1));
+    assert!(inventory.problems[0].path.ends_with("settings.json"));
+}
+
+#[test]
+fn hooks_in_plugins_belong_to_the_plugin() {
+    let home = home(&[
+        (".codex/config.toml", "[plugins.\"p@m\"]\nenabled = true"),
+        (".codex/plugins/cache/m/p/1/hooks/hooks.json", HOOKS),
+    ]);
+    check(home.path(), Agent::Codex, &[("plugin p", Active)]);
+}

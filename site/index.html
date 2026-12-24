@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Skillscanner · Know what a skill can do before it runs</title>
-  <meta name="description" content="A local security scanner for AI agent skills and plugins, in development. See what an item can do, whether it is installed on your Mac or waiting in a git repository.">
+  <meta name="description" content="A local security scanner for AI agent skills and plugins. See what each item on your Mac can do, and what starts by itself, before it runs.">
   <meta name="theme-color" content="#f3f9fd">
   <link rel="canonical" href="https://hendrikreh.github.io/skillscanner/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Skillscanner · Know what a skill can do before it runs">
-  <meta property="og:description" content="A local security scanner for AI agent skills and plugins, in development. See what an item can do, whether it is installed on your Mac or waiting in a git repository.">
+  <meta property="og:description" content="A local security scanner for AI agent skills and plugins. See what each item on your Mac can do, and what starts by itself, before it runs.">
   <meta property="og:url" content="https://hendrikreh.github.io/skillscanner/">
   <meta property="og:image" content="https://hendrikreh.github.io/skillscanner/assets/social-preview.png">
   <meta property="og:image:width" content="1280">
@@ -28,7 +28,7 @@
       <a href="#top" class="brand"><img src="assets/skillscanner-logo.svg" alt="Skillscanner home" width="215" height="39"></a>
       <nav class="main" aria-label="Main">
         <a href="#how-it-works">How it works</a>
-        <a href="#preview">Preview</a>
+        <a href="#start">Get started</a>
         <a href="guide.html">User guide</a>
       </nav>
       <a class="github" href="https://github.com/HendrikReh/skillscanner">GitHub <span aria-hidden="true">↗</span></a>
@@ -38,14 +38,14 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="headline">
       <div>
-        <a class="release" href="https://github.com/HendrikReh/skillscanner#status">In development <span>Interface preview</span></a>
+        <a class="release" href="https://github.com/HendrikReh/skillscanner#status">Early version <span>Command line</span></a>
         <h1 id="headline">Know what a skill can do <span>before it runs<svg viewBox="0 0 330 20" preserveAspectRatio="none" aria-hidden="true"><path fill="#ffb454" d="M1 14C44 5 179-4 281 3c19 1 41 4 47 7l-6 2 5 2C237 5 101 9 10 19L2 17l6-2Z"/></svg></span></h1>
-        <p>Skillscanner is a local security scanner for AI agent skills and plugins. It is designed to check what is installed on your Mac and what is waiting in a git repository.</p>
+        <p>Skillscanner is a local security scanner for AI agent skills and plugins. It checks what your agents have installed on your Mac, without running any of it.</p>
         <div class="actions">
-          <a class="button primary" href="#preview">Try the preview</a>
+          <a class="button primary" href="#start">Scan your Mac</a>
           <a class="button" href="guide.html">Read the user guide</a>
         </div>
-        <p class="note">The scanner itself is not built yet. The preview shows the app with sample data.</p>
+        <p class="note">It finds hidden text, disguised files and everything that starts by itself. Checks for instructions and code come later.</p>
       </div>
       <div class="illustration">
         <img src="assets/scanner.svg" alt="An airport-style scanner X-rays plugins on a conveyor belt. Its screen shows a hook hidden inside one of them." width="760" height="560" fetchpriority="high">
@@ -54,10 +54,10 @@
 
     <section class="steps" id="how-it-works" aria-labelledby="flow-heading">
       <div class="wrap">
-        <h2 id="flow-heading">How it is designed to work</h2>
+        <h2 id="flow-heading">How it works</h2>
         <ol>
-          <li><img src="assets/step-find.svg" alt="" width="100" height="84"><h3>Find</h3><p>List every skill, plugin, hook and server your agents can load. Or read a git repository at an exact commit, without checking it out.</p></li>
-          <li><img src="assets/step-xray.svg" alt="" width="100" height="84"><h3>X-ray</h3><p>Analyse the whole plugin without running any of it: instructions, scripts, hooks, servers and dependencies.</p></li>
+          <li><img src="assets/step-find.svg" alt="" width="100" height="84"><h3>Find</h3><p>List every skill, plugin, hook and server your agents can load. Checking a git repository comes next.</p></li>
+          <li><img src="assets/step-xray.svg" alt="" width="100" height="84"><h3>X-ray</h3><p>Check the whole plugin without running any of it: files, hidden text, hooks and servers. Instructions, code and dependencies follow.</p></li>
           <li><img src="assets/step-decide.svg" alt="" width="100" height="84"><h3>Decide</h3><p>See what it can do and why it needs attention. The result is pass, review, block or incomplete. It never says “safe”.</p></li>
         </ol>
       </div>
@@ -78,7 +78,7 @@
     <section class="wrap explore flip" aria-labelledby="remote-heading">
       <div>
         <h2 id="remote-heading">Look before you install</h2>
-        <p>Paste a repository address to check every plugin in it. The result names the exact commit, because a branch can change after you look.</p>
+        <p>Next, you will be able to paste a repository address and check every plugin in it. The result names the exact commit, because a branch can change after you look.</p>
         <p>Anything that could not be checked is marked incomplete.</p>
       </div>
       <figure>
@@ -100,17 +100,19 @@
       </ul>
     </section>
 
-    <section class="wrap quick" id="preview" aria-labelledby="quick-heading">
+    <section class="wrap quick" id="start" aria-labelledby="quick-heading">
       <div>
-        <h2 id="quick-heading">Try the preview</h2>
-        <p>You need a Mac and a current stable <a href="https://rustup.rs">Rust</a> toolchain. The first build takes a few minutes.</p>
-        <p>The preview reads none of your skills and changes nothing.</p>
+        <h2 id="quick-heading">Scan your Mac</h2>
+        <p>You need a Mac and a current stable <a href="https://rustup.rs">Rust</a> toolchain.</p>
+        <p>The scanner only reads. It runs nothing, changes nothing and makes no network connection.</p>
+        <p><a href="guide.html#scan">How to read the results</a></p>
       </div>
       <div class="terminal">
         <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
         <pre><code>git clone https://github.com/HendrikReh/skillscanner.git
-cd skillscanner/app
-cargo run --release</code></pre>
+cd skillscanner
+cargo install --path crates/skillscanner-cli --locked
+skillscanner scan --installed</code></pre>
       </div>
     </section>
 
