@@ -58,9 +58,9 @@ fn decisions() {
     // Only data, all of it read.
     let plain = scan(folder(&[("data.json", b"{}")]).path());
     assert_eq!((plain.decision, plain.coverage.missing_checks.len()), (Decision::Pass, 0));
-    // Instructions cannot be judged yet, so a plain skill cannot pass.
+    // Nothing to object to, and nothing left unread.
     let skill = scan(folder(&[("SKILL.md", SKILL.as_bytes())]).path());
-    assert_eq!((skill.decision, skill.findings.len()), (Decision::Incomplete, 0));
+    assert_eq!((skill.decision, skill.findings.len()), (Decision::Pass, 0));
     let hook = br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"${CLAUDE_PLUGIN_ROOT}/bin/go.sh"}]}]}}"#;
     let plugin = scan(folder(&[("hooks/hooks.json", hook), ("bin/go.sh", b"echo")]).path());
     assert_eq!((plugin.decision, rules(&plugin)), (Decision::Review, vec!["autorun.hook"]));
@@ -159,7 +159,7 @@ fn installed_items_and_jobs() {
         (".claude/settings.json", br#"{"hooks":{"Stop":[{"hooks":[{"command":"~/x.sh"}]}]}}"#),
     ]);
     let engine = LocalEngine::new(Locations::under(home.path()));
-    let query = InventoryQuery { agents: vec![Agent::Claude], all: false };
+    let query = InventoryQuery { agents: vec![Agent::Claude], ..InventoryQuery::default() };
     let report = run(&engine, Source::Installed(query)).unwrap();
     assert_eq!((report.items.len(), report.decision()), (2, Decision::Review));
     assert_eq!(report.summary.values().sum::<usize>(), 2);
@@ -231,8 +231,8 @@ fn chosen_folders_are_split_into_their_items() {
     let expected = [
         ("folder", Decision::Pass, 1),
         ("plugin", Decision::Review, 2),
-        ("skill", Decision::Incomplete, 1),
-        ("skill", Decision::Incomplete, 1),
+        ("skill", Decision::Pass, 1),
+        ("skill", Decision::Pass, 1),
     ];
     assert_eq!(items, expected);
     assert!(report.items[2].item.path.ends_with("/skills/a"));

@@ -56,6 +56,7 @@ skillscanner scan --installed        # check all of it
 skillscanner scan ~/Downloads/thing  # check a folder, file or archive before you install it
 skillscanner scan https://github.com/anthropics/skills    # check a git repository
 skillscanner compare my-plugin       # show what an update of an installed plugin would change
+skillscanner explain autorun.hook    # say what a rule means
 ```
 
 A harmless sample plugin with a startup hook and a hidden message gives:
@@ -74,7 +75,8 @@ BLOCK  release-notes  plugin
 ```
 
 It never runs what it checks and changes none of your files. Only `scan` with a web address and `compare` use the
-network, and `--offline` refuses both. Add `--details` for everything it saw, or `--format json` for scripts. The
+network, and `--offline` refuses both. Add `--details` for everything it saw, `--format json` for scripts, or
+`--format sarif` for code hosts and editors. The
 [user guide](https://hendrikreh.github.io/skillscanner/guide.html) explains the results and exit codes.
 
 A repository is fetched with your installed `git` into a private temporary folder, never checked out, and deleted
@@ -90,15 +92,18 @@ extra_folders:
   - ~/team/skills
 ```
 
+You can also set your own rules in `~/.config/skillscanner/policy.yaml`: make a finding count more or less, or accept one
+for an item that you checked. The [guide](https://hendrikreh.github.io/skillscanner/guide.html#policy) shows how.
+
 ## How it works
 
-1. **Find.** List every skill, plugin, hook and server your agents can load. Or read a git repository
-   before you install from it.
-2. **X-ray.** Check the whole plugin without running any of it: files, hidden text, hooks and servers today;
-   instructions, code and dependencies later.
+1. **Find.** List every skill, plugin, hook and server your agents can load, also from editor extensions. Or read a git
+   repository before you install from it.
+2. **X-ray.** Check the whole plugin without running any of it: files, hidden text, hooks and servers, instructions,
+   code in shell, Python and JavaScript, and the packages it asks for.
 3. **Decide.** Show what it can do and why it needs attention: `pass`, `review`, `block` or `incomplete`. Never "safe".
 
-One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v2.json). The command-line tool is
+One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v3.json). The command-line tool is
 its first client. The desktop app will be the second, so both give the same answer.
 
 ## Try the app preview
@@ -120,10 +125,11 @@ The first build takes a few minutes. Buttons that would act are switched off.
 | M0 Check what agents load and run; test the app toolkit | Done |
 | M1 Engine API, installed items, first analysers, `list` and `scan` | Done |
 | M2 Remote git repositories and comparison | Done |
-| M3 Code and supply-chain analysis, policy | Next |
-| M4 Working desktop app | Planned |
+| M3 Instructions, code and packages; editor extensions; policy; SARIF | Done |
+| M4 Working desktop app | Next |
 
-The [plan](PLAN.md) has the threat model, architecture and later milestones.
+The [plan](PLAN.md) has the threat model, architecture and later milestones. [How well it detects](docs/detection.md)
+says what we measured and what still gets past it.
 
 ## In this repository
 
@@ -131,7 +137,7 @@ The [plan](PLAN.md) has the threat model, architecture and later milestones.
 | --- | --- |
 | [`crates`](crates) | The engine, its API and the command-line tool |
 | [`app`](app) | Preview of the desktop app in Rust and gpui |
-| [`docs`](docs/agent-behaviour.md) | Findings about agent behaviour |
+| [`docs`](docs) | Findings about agent behaviour, and how well the scanner detects |
 | [`experiments`](experiments) | The tests behind those findings |
 | [`site`](site) | Website and user guide |
 | [`branding`](branding) | Icon, logo and banners, with the script that builds them |

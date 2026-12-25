@@ -20,11 +20,13 @@ use skillscanner_api::{
 
 use crate::{
     agents::{Content, Discovery, Found, Locations, discover, name_of},
-    analyse::{CHECKS, MISSING_CHECKS},
+    analyse::{CHECKS, STACK},
     compare::{Side, compare},
     components::Components,
     git::{Repository, checked, is_commit, repository_name},
     marketplace::{MARKETPLACES, Offer, Place},
+    policy::Policy,
+    rules,
     scan::{describe, read, read_local, report, scan},
     split::{Part, Split, has_manifest, part, split, tree_offers},
 };
@@ -33,6 +35,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct LocalEngine {
     locations: Locations,
+    policy: Arc<Policy>,
     is_offline: bool,
     jobs: Mutex<HashMap<JobId, Arc<Job>>>,
     last_job: AtomicU64,
@@ -43,6 +46,7 @@ struct Job {
     state: Mutex<State>,
     changed: Condvar,
     cancel: AtomicBool,
+    policy: Arc<Policy>,
 }
 
 #[derive(Default)]
@@ -59,7 +63,18 @@ enum Done {
 
 impl LocalEngine {
     pub fn new(locations: Locations) -> Self {
-        Self { locations, is_offline: false, jobs: Mutex::default(), last_job: AtomicU64::new(0) }
+        Self {
+            locations,
+            policy: Arc::default(),
+            is_offline: false,
+            jobs: Mutex::default(),
+            last_job: AtomicU64::new(0),
+        }
+    }
+
+    #[must_use]
+    pub fn with_policy(self, policy: Policy) -> Self {
+        Self { policy: Arc::new(policy), ..self }
     }
 
     /// Refuses every request that would need the network.
@@ -77,15 +92,22 @@ impl LocalEngine {
 
     fn start(&self, work: impl FnOnce(&Job, &Locations) -> Result<Done, Error> + Send + 'static) -> JobId {
         let id = JobId(self.last_job.fetch_add(1, Ordering::Relaxed) + 1);
-        let job = Arc::new(Job::default());
+        let job = Arc::new(Job { policy: self.policy.clone(), ..Job::default() });
         lock(&self.jobs).insert(id, job.clone());
         let locations = self.locations.clone();
-        thread::spawn(move || {
+        let running = job.clone();
+        let run = move || {
+            let job = running;
             let result = catch_unwind(AssertUnwindSafe(|| work(&job, &locations)))
                 .unwrap_or_else(|_| Err(Error::Internal("the scan crashed".into())));
             lock(&job.state).result = Some(result);
             job.send(EventKind::Finished);
-        });
+        };
+        // Following deeply nested code needs a lot of stack.
+        if let Err(error) = thread::Builder::new().stack_size(STACK).spawn(run) {
+            lock(&job.state).result = Some(Err(Error::Internal(format!("the scan could not start: {error}"))));
+            job.send(EventKind::Finished);
+        }
         id
     }
 
@@ -100,16 +122,17 @@ impl Engine for LocalEngine {
             api_version: API_VERSION,
             engine_version: VERSION.into(),
             checks: CHECKS.to_vec(),
-            missing_checks: MISSING_CHECKS.to_vec(),
+            missing_checks: Vec::new(),
+            rules: rules::all(),
         }
     }
 
     fn inventory(&self, query: &InventoryQuery) -> Result<Inventory, Error> {
-        let mut discovery = discover(&self.locations, query);
+        let mut discovery = discover(&self.locations, query, &AtomicBool::new(false));
         let left_out = select(&mut discovery, query);
-        let Discovery { found, problems, moved, .. } = discovery;
+        let Discovery { found, problems, moved, not_searched, .. } = discovery;
         let items = found.into_iter().map(|found| found.item).collect();
-        Ok(Inventory { api_version: API_VERSION, items, left_out, problems, moved })
+        Ok(Inventory { api_version: API_VERSION, items, left_out, problems, moved, not_searched })
     }
 
     fn start_scan(&self, request: ScanRequest) -> Result<JobId, Error> {
@@ -178,11 +201,11 @@ impl Job {
     fn scan(&self, locations: &Locations, source: Source) -> Result<Report, Error> {
         match source {
             Source::Installed(query) => {
-                let mut discovery = discover(locations, &query);
+                let mut discovery = discover(locations, &query, &self.cancel);
                 let left_out = select(&mut discovery, &query);
-                let Discovery { found, problems, moved, .. } = discovery;
+                let Discovery { found, problems, moved, not_searched, .. } = discovery;
                 let items = self.scan_all(found);
-                Ok(Report { left_out, problems, moved, ..self.finish(items) })
+                Ok(Report { left_out, problems, moved, not_searched, ..self.finish(items) })
             }
             Source::Local { paths } => self.scan_local(&paths),
             Source::Remote(source) => self.scan_remote(&source),
@@ -261,7 +284,8 @@ impl Job {
             }
             let index = items.len();
             self.send(EventKind::ItemStarted { index, name: part.name.clone() });
-            let item = report(describe(&part, root, commit), &part.tree, part.components, false);
+            let mut item = report(describe(&part, root, commit), &part.tree, part.components, false, &self.cancel);
+            self.policy.apply(&mut item);
             self.send(EventKind::ItemFinished { index, decision: item.decision });
             items.push(item);
         }
@@ -269,8 +293,9 @@ impl Job {
 
     fn compare(&self, locations: &Locations, request: CompareRequest) -> Result<Comparison, Error> {
         let invalid = |message: String| Err(Error::InvalidRequest(message));
-        let query = InventoryQuery { agents: Vec::new(), all: true };
-        let found = discover(locations, &query).found.into_iter().find(|found| found.item.id == request.item);
+        let query = InventoryQuery { all: true, ..InventoryQuery::default() };
+        let found =
+            discover(locations, &query, &self.cancel).found.into_iter().find(|found| found.item.id == request.item);
         let Some(mut found) = found else {
             return invalid(format!("No installed item has the ID {}.", request.item));
         };
@@ -298,11 +323,14 @@ impl Job {
         let tree = read(&found, &self.cancel);
         let mut components = Components::of_tree(&tree, false, &[]);
         components.merge(found.settings);
-        let installed = Side { report: report(item, &tree, components, false), tree };
+        let mut installed = Side { report: report(item, &tree, components, false, &self.cancel), tree };
+        self.policy.apply(&mut installed.report);
         self.send(EventKind::ItemFinished { index: 0, decision: installed.report.decision });
         self.send(EventKind::ItemStarted { index: 1, name: other.name.clone() });
         let described = describe(&other, &commit.url, Some(&commit));
-        let other = Side { report: report(described, &other.tree, other.components, false), tree: other.tree };
+        let mut other =
+            Side { report: report(described, &other.tree, other.components, false, &self.cancel), tree: other.tree };
+        self.policy.apply(&mut other.report);
         self.send(EventKind::ItemFinished { index: 1, decision: other.report.decision });
         Ok(compare(installed, other, commit))
     }
@@ -416,10 +444,11 @@ impl Job {
             self.send(EventKind::ItemStarted { index, name: found.item.name.clone() });
             let place =
                 place(&found.item).filter(|_| found.settings.starts.is_empty() && found.settings.findings.is_empty());
-            let report = match place.as_ref().and_then(|place| done.get(place)) {
+            let mut report = match place.as_ref().and_then(|place| done.get(place)) {
                 Some(&earlier) => ItemReport { item: found.item, ..reports[earlier].clone() },
                 None => scan(found, &self.cancel),
             };
+            self.policy.apply(&mut report);
             if let Some(place) = place {
                 done.entry(place).or_insert(index);
             }
@@ -442,8 +471,10 @@ impl Job {
             left_out: BTreeMap::new(),
             problems: Vec::new(),
             moved: Vec::new(),
+            not_searched: Vec::new(),
             commit: None,
             elsewhere: Vec::new(),
+            policy: self.policy.file().map(|file| file.to_string_lossy().into_owned()),
             cancelled: self.is_cancelled(),
         }
     }

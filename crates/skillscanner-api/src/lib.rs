@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use text::{is_invisible, visible};
 
 /// Raised whenever a change could break an existing client.
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 /// Everything a client can ask for. All calls block; run them off the UI thread.
 pub trait Engine: Send + Sync {
@@ -56,6 +56,19 @@ pub struct Capabilities {
     pub checks: Vec<Check>,
     /// Checks this engine does not perform yet. Items they apply to cannot pass.
     pub missing_checks: Vec<Check>,
+    /// Everything that a finding can be about, sorted by ID.
+    pub rules: Vec<Rule>,
+}
+
+/// Explains one kind of finding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Rule {
+    /// The [`Finding::rule`].
+    pub id: String,
+    /// How serious it usually is. The facts can make one case more or less serious.
+    pub severity: Severity,
+    pub title: String,
+    pub explanation: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
@@ -99,11 +112,21 @@ pub enum Agent {
     Gemini,
     Antigravity,
     Hermes,
+    /// Extensions of VS Code and of the editors built from it.
+    Editor,
 }
 
 impl Agent {
-    pub const ALL: [Self; 7] =
-        [Self::Claude, Self::ClaudeDesktop, Self::Codex, Self::Shared, Self::Gemini, Self::Antigravity, Self::Hermes];
+    pub const ALL: [Self; 8] = [
+        Self::Claude,
+        Self::ClaudeDesktop,
+        Self::Codex,
+        Self::Shared,
+        Self::Gemini,
+        Self::Antigravity,
+        Self::Hermes,
+        Self::Editor,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -114,6 +137,7 @@ impl Agent {
             Self::Gemini => "Gemini CLI",
             Self::Antigravity => "Antigravity",
             Self::Hermes => "Hermes",
+            Self::Editor => "Code editors",
         }
     }
 }
@@ -125,7 +149,7 @@ pub enum ItemKind {
     Skill,
     Command,
     Subagent,
-    /// An MCP bundle installed in a desktop app.
+    /// An MCP bundle installed in a desktop app, or an extension of an editor.
     Extension,
     /// A hook in an agent's own settings.
     Hook,
@@ -250,6 +274,10 @@ pub struct InventoryQuery {
     /// Also return disabled items, catalogues and copies.
     #[serde(default)]
     pub all: bool,
+    /// Also search the whole home folder for skills and plugins that no agent is known to load.
+    /// Needs a query for all agents. The system may ask the user for access to some folders.
+    #[serde(default)]
+    pub everywhere: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -262,6 +290,8 @@ pub struct Inventory {
     pub problems: Vec<Problem>,
     /// Agent folders that are not in their usual place.
     pub moved: Vec<MovedFolder>,
+    /// Folders that a search of the home folder left alone on purpose.
+    pub not_searched: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -375,10 +405,14 @@ pub struct Report {
     pub problems: Vec<Problem>,
     /// Agent folders that are not in their usual place.
     pub moved: Vec<MovedFolder>,
+    /// Folders that a search of the home folder left alone on purpose.
+    pub not_searched: Vec<String>,
     /// The commit that was read, for a git repository.
     pub commit: Option<ResolvedSource>,
     /// Plugins that a marketplace offers from somewhere else. They were not checked.
     pub elsewhere: Vec<Pointer>,
+    /// The user's policy file, if there is one. Findings that it changed say so.
+    pub policy: Option<String>,
     /// The scan was stopped before every item was read.
     pub cancelled: bool,
 }
@@ -414,6 +448,8 @@ pub struct ItemReport {
     pub coverage: Coverage,
     /// Covers every path, file and link that was read. Equal hashes mean equal content.
     pub content_hash: String,
+    /// The user accepted findings of this item, but its content has changed since.
+    pub acceptance_expired: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -431,7 +467,17 @@ pub enum AbilityKind {
     CanStart,
     RunsWhenLoaded,
     AllowedWithoutAsking,
+    /// A login, key or other private data.
+    Reads,
+    /// Files outside the item.
+    Changes,
     Contacts,
+    /// Other programs.
+    Runs,
+    /// Packages that it installs.
+    Installs,
+    /// Tools, skills and similar that an extension gives to agents.
+    Offers,
 }
 
 impl AbilityKind {
@@ -441,7 +487,12 @@ impl AbilityKind {
             Self::CanStart => "Off by default",
             Self::RunsWhenLoaded => "Runs when loaded",
             Self::AllowedWithoutAsking => "May run without asking",
+            Self::Reads => "Reads",
+            Self::Changes => "Changes",
             Self::Contacts => "Contacts",
+            Self::Runs => "Runs",
+            Self::Installs => "Installs",
+            Self::Offers => "Offers to agents",
         }
     }
 }
@@ -484,6 +535,16 @@ pub struct Finding {
     /// An excerpt with secrets masked and invisible characters written out.
     pub evidence: String,
     pub advice: String,
+    /// Set if the user's policy changed the severity.
+    pub policy: Option<PolicyChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PolicyChange {
+    /// The severity without the policy.
+    pub severity: Severity,
+    /// Set if the user accepted the finding for exactly this content.
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

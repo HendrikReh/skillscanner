@@ -1,5 +1,6 @@
 //! The command line client. It only talks to the engine through the API.
 
+mod sarif;
 mod show;
 
 use std::{
@@ -21,7 +22,7 @@ use skillscanner_api::{
     Agent, CompareRequest, CompareWith, Decision, Engine, EventKind, InventoryQuery, Item, JobId, Outcome,
     RemoteSource, ScanRequest, Source, visible,
 };
-use skillscanner_engine::{LocalEngine, Locations};
+use skillscanner_engine::{LocalEngine, Locations, Policy};
 
 /// Checks AI agent skills and plugins before they run on your computer.
 ///
@@ -34,6 +35,9 @@ struct Cli {
     /// Read the settings from this file instead of ~/.config/skillscanner/config.yaml
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
+    /// Read your rules from this file instead of ~/.config/skillscanner/policy.yaml
+    #[arg(long, global = true, value_name = "FILE")]
+    policy: Option<PathBuf>,
     /// Refuse everything that would need the network
     #[arg(long, global = true)]
     offline: bool,
@@ -67,8 +71,9 @@ enum Command {
         /// Show every finding, ability and unread file
         #[arg(long)]
         details: bool,
+        /// `sarif` is for code hosts and editors
         #[arg(long, value_enum, default_value_t)]
-        format: Format,
+        format: ReportFormat,
     },
     /// Compare an installed plugin or skill with its git repository
     ///
@@ -92,6 +97,13 @@ enum Command {
         /// Show the changed lines
         #[arg(long)]
         details: bool,
+        #[arg(long, value_enum, default_value_t)]
+        format: Format,
+    },
+    /// Explain a rule that a report names, or list all rules
+    Explain {
+        /// For example `hidden.comment`, or only `hidden`
+        rule: Option<String>,
         #[arg(long, value_enum, default_value_t)]
         format: Format,
     },
@@ -126,6 +138,10 @@ struct Filter {
     /// Include disabled items, marketplace catalogues and unused copies
     #[arg(long)]
     all: bool,
+    /// Also search your home folder for skills and plugins in unusual places. The system may ask
+    /// for access to some folders
+    #[arg(long, conflicts_with = "agents")]
+    everywhere: bool,
 }
 
 #[derive(Clone, Copy, Default, ValueEnum)]
@@ -135,9 +151,17 @@ enum Format {
     Json,
 }
 
+#[derive(Clone, Copy, Default, ValueEnum)]
+enum ReportFormat {
+    #[default]
+    Text,
+    Json,
+    Sarif,
+}
+
 impl From<Filter> for InventoryQuery {
     fn from(filter: Filter) -> Self {
-        Self { agents: filter.agents, all: filter.all }
+        Self { agents: filter.agents, all: filter.all, everywhere: filter.everywhere }
     }
 }
 
@@ -173,11 +197,12 @@ impl<E: std::error::Error> From<E> for Failure {
     }
 }
 
-fn run(Cli { command, config, offline }: Cli) -> Result<ExitCode, Failure> {
+fn run(Cli { command, config, policy, offline }: Cli) -> Result<ExitCode, Failure> {
     let locations = Locations::from_env().ok_or(Failure("your home folder could not be found".into()))?;
     let locations = locations.with_config(config.as_deref()).map_err(Failure)?;
     let style = show::Style::new(locations.home.clone());
-    let engine = LocalEngine::new(locations);
+    let policy = Policy::read(&locations, policy.as_deref()).map_err(Failure)?;
+    let engine = LocalEngine::new(locations).with_policy(policy);
     let engine = if offline { engine.offline() } else { engine };
     match command {
         Command::List { filter, format } => {
@@ -187,8 +212,8 @@ fn run(Cli { command, config, offline }: Cli) -> Result<ExitCode, Failure> {
         }
         Command::Scan { mut paths, place, installed, filter, details, format } => {
             let is_remote = paths.iter().any(|path| is_remote(path));
-            if !installed && (filter.all || !filter.agents.is_empty()) {
-                return Err(Failure("--agent and --all only work with --installed.".into()));
+            if !installed && (filter.all || filter.everywhere || !filter.agents.is_empty()) {
+                return Err(Failure("--agent, --all and --everywhere only work with --installed.".into()));
             }
             if !is_remote && !place.is_empty() {
                 return Err(Failure("--ref and --path only work with an https:// address.".into()));
@@ -202,7 +227,15 @@ fn run(Cli { command, config, offline }: Cli) -> Result<ExitCode, Failure> {
             let job = engine.start_scan(ScanRequest { source })?;
             wait(&engine, job)?;
             let report = engine.report(job)?;
-            print(format, &report, || show::report(&style, &report, details))?;
+            match format {
+                ReportFormat::Text => write(&show::report(&style, &report, details))?,
+                ReportFormat::Json => write(&show::json(&report)?)?,
+                ReportFormat::Sarif => {
+                    // The engine resolves links in the paths, so this has to as well.
+                    let folder = std::env::current_dir().and_then(|folder| folder.canonicalize()).unwrap_or_default();
+                    write(&show::json(&sarif::report(&report, &engine.capabilities(), &folder))?)?;
+                }
+            }
             Ok(ExitCode::from(match report.decision() {
                 Decision::Pass => 0,
                 Decision::Review | Decision::Block => 1,
@@ -229,12 +262,23 @@ fn run(Cli { command, config, offline }: Cli) -> Result<ExitCode, Failure> {
                 Outcome::Incomplete => 3,
             }))
         }
+        Command::Explain { rule, format } => {
+            let mut rules = engine.capabilities().rules;
+            if let Some(name) = &rule {
+                rules.retain(|rule| rule.id == *name || rule.id.split('.').next() == Some(name));
+            }
+            if rules.is_empty() {
+                return Err(Failure("there is no such rule. Run `skillscanner explain` to see them all.".into()));
+            }
+            print(format, &rules, || show::rules(&style, &rules))?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
 /// Finds the ID of an installed item by its name.
 fn find(engine: &dyn Engine, name: &str, agent: Option<Agent>) -> Result<String, Failure> {
-    let query = InventoryQuery { agents: agent.into_iter().collect(), all: true };
+    let query = InventoryQuery { agents: agent.into_iter().collect(), all: true, everywhere: false };
     let items = engine.inventory(&query)?.items;
     if let Some(item) = items.iter().find(|item| item.id == name) {
         return Ok(item.id.clone());
@@ -302,10 +346,13 @@ fn wait(engine: &LocalEngine, job: JobId) -> Result<(), Failure> {
 }
 
 fn print(format: Format, value: &impl Serialize, text: impl FnOnce() -> String) -> Result<(), Failure> {
-    let output = match format {
+    write(&match format {
         Format::Text => text(),
         Format::Json => show::json(value)?,
-    };
+    })
+}
+
+fn write(output: &str) -> Result<(), Failure> {
     match io::stdout().write_all(output.as_bytes()) {
         // The reader, such as `head`, has seen enough.
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),

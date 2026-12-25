@@ -11,10 +11,10 @@ use std::{
 
 use regex::Regex;
 use serde_json::{Map, Value};
-use skillscanner_api::{Confidence, Finding, Gap, Location, Severity};
+use skillscanner_api::{Ability, AbilityKind, Confidence, Finding, Gap, Location, Severity};
 
 use crate::{
-    finding::{at, finding},
+    finding::{ability, at, finding},
     marketplace::{MARKETPLACES, Offer},
     parse::{self, line_at, line_of},
     tree::{File, Tree},
@@ -26,6 +26,17 @@ pub(crate) struct Components {
     pub grants: Vec<Grant>,
     pub findings: Vec<Finding>,
     pub gaps: Vec<Gap>,
+    pub abilities: Vec<Ability>,
+    /// What agents read in a manifest that is not analysed as a file.
+    pub texts: Vec<(Location, String)>,
+}
+
+/// What an editor extension offers to agents.
+pub(crate) struct Extension {
+    pub components: Components,
+    /// Its files and folders with skills and similar, relative to the extension.
+    pub parts: Vec<String>,
+    pub is_empty: bool,
 }
 
 /// Something that runs or connects without a decision by the user or the model.
@@ -177,6 +188,59 @@ impl Components {
         self.grants.extend(other.grants);
         self.findings.extend(other.findings);
         self.gaps.extend(other.gaps);
+        self.abilities.extend(other.abilities);
+        self.texts.extend(other.texts);
+    }
+
+    /// Reads the `package.json` of an editor extension. `words` are its texts in English, which
+    /// the manifest names as `%key%`.
+    pub fn of_extension(text: &str, value: &Value, words: &Value) -> Extension {
+        const PATH: &str = "package.json";
+        let tree = Tree::default();
+        let mut parser = Parser::new(&tree);
+        let mut parts = BTreeSet::new();
+        let mut is_empty = true;
+        for (key, what) in OFFERS {
+            for entry in value["contributes"][key].as_array().into_iter().flatten().take(MAX_PARTS) {
+                is_empty = false;
+                let field = |name: &str| entry[name].as_str().map(|text| translated(text, words));
+                let path = entry["path"].as_str();
+                let name = field("name").or_else(|| field("label")).or_else(|| field("id"));
+                let shown = name.or(path.map(|path| short_name(path).to_owned())).unwrap_or_default();
+                let mark = path.or(entry["name"].as_str()).or(entry["id"].as_str()).unwrap_or(key);
+                let location = at(PATH, parser.line(text, &format!("\"{mark}\"")).or_else(|| line_of(text, key)));
+                if key == "mcpServerDefinitionProviders" {
+                    // Only the code of the extension knows the command or address.
+                    parser.start(StartKind::Server, &shown, "", true, location.clone());
+                    continue;
+                }
+                parser.out.abilities.push(ability(AbilityKind::Offers, &format!("{what} {shown}"), &location));
+                strings(entry, 0, &mut |found| {
+                    if parser.out.texts.len() < MAX_PARTS {
+                        parser.out.texts.push((location.clone(), translated(found, words)));
+                    }
+                });
+                let Some(path) = path else { continue };
+                let inside = path.trim_start_matches("./").trim_end_matches('/');
+                if inside.starts_with('/') || inside.split('/').any(|part| part == "..") {
+                    parser.finding(finding(
+                        ("structure.path-outside", Severity::Review, Confidence::High),
+                        "The manifest points outside the extension",
+                        location,
+                        path,
+                        "The file it names was not checked. Do not use the extension until you know why.",
+                    ));
+                } else {
+                    // The files next to a SKILL.md belong to the skill.
+                    let folder = inside.strip_suffix("/SKILL.md").unwrap_or(inside);
+                    parts.insert(folder.to_owned());
+                }
+            }
+        }
+        // A folder covers what is in it.
+        let is_inside = |path: &str, folder: &str| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+        let parts = parts.iter().filter(|part| !parts.iter().any(|other| is_inside(part, other))).cloned().collect();
+        Extension { components: parser.out, parts, is_empty }
     }
 
     /// Reads an agent's own settings.
@@ -185,6 +249,47 @@ impl Components {
         let mut parser = Parser::new(&tree);
         parser.settings(path, text, value);
         parser.out
+    }
+}
+
+/// What an extension can offer, by the names in `contributes`.
+/// <https://code.visualstudio.com/api/references/contribution-points>
+const OFFERS: [(&str, &str); 10] = [
+    ("chatSkills", "the skill"),
+    ("chatAgents", "the agent"),
+    ("chatInstructions", "the instructions"),
+    ("chatPromptFiles", "the prompt"),
+    ("chatParticipants", "the chat participant"),
+    ("chatSessions", "chat sessions with"),
+    ("languageModelTools", "the tool"),
+    ("languageModelToolSets", "the set of tools"),
+    ("mcpServerDefinitionProviders", "the MCP server"),
+    ("antigravityPlugins", "the plugin"),
+];
+
+fn translated(text: &str, words: &Value) -> String {
+    let key = text.strip_prefix('%').and_then(|text| text.strip_suffix('%'));
+    let word = key.map(|key| &words[key]);
+    let word = word.and_then(|word| word.as_str().or_else(|| word["message"].as_str()));
+    word.unwrap_or(text).to_owned()
+}
+
+/// The folder of a skill, or the name of a file.
+fn short_name(path: &str) -> &str {
+    let path = path.trim_end_matches('/');
+    path.strip_suffix("/SKILL.md").unwrap_or(path).rsplit('/').next().unwrap_or(path)
+}
+
+/// Every text in a value, except the ones that only the editor uses.
+fn strings<'v>(value: &'v Value, depth: usize, found: &mut impl FnMut(&'v str)) {
+    match value {
+        Value::String(text) => found(text),
+        Value::Array(list) if depth < 16 => list.iter().for_each(|value| strings(value, depth + 1, found)),
+        Value::Object(map) if depth < 16 => {
+            let read = map.iter().filter(|(key, _)| !["when", "icon", "path", "type"].contains(&key.as_str()));
+            read.for_each(|(_, value)| strings(value, depth + 1, found));
+        }
+        _ => {}
     }
 }
 

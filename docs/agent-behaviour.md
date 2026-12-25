@@ -40,6 +40,14 @@ Building the engine added three more. The first two are about Claude Code:
 10. **Codex writes a marketplace entry into the plugin.** If a plugin has no manifest of its own, Codex saves the entry
     as `.codex-plugin/plugin.json` in the installed copy. Reading the installed folder is therefore enough. (S)
 
+Milestone 3 added two about code editors:
+
+11. **An editor extension can bring skills, agents, instructions, prompts, tools and MCP servers.** VS Code documents
+    `chatSkills`, `chatAgents`, `chatInstructions`, `chatPromptFiles`, `languageModelTools` and
+    `mcpServerDefinitionProviders` in the extension's `package.json`. (D)
+12. **Antigravity IDE installs whole plugins from extensions.** Version 2.9.0 knows the entry `antigravityPlugins`, next
+    to tools and MCP servers. It does not know `chatSkills`. (S, read in the installed app)
+
 ## Where skills load from
 
 | Folder | Claude Code | Codex | Gemini CLI | Antigravity | Hermes |
@@ -84,12 +92,14 @@ that is not enabled in `~/.codex/plugins/cache` (T), and `~/.hermes/skills/.arch
 
 ## Not established
 
-- Antigravity's behaviour at run time, and whether its editor uses MCP servers added by editor extensions.
+- Antigravity's behaviour at run time, and whether its agent uses the MCP servers that editor extensions add.
+- Which editor extensions are switched off. We found no file that says so, so the scanner lists them all as active.
 - Why Codex 0.133.0 ran no hooks at all in our test, even with hook approval switched off. The newer build did.
 - Hermes and Gemini CLI at run time.
 
 ## Sources
 
+- VS Code: [contribution points](https://code.visualstudio.com/api/references/contribution-points)
 - Claude Code: [hooks](https://code.claude.com/docs/en/hooks), [skills](https://code.claude.com/docs/en/skills),
   [permissions](https://code.claude.com/docs/en/permissions), [sandboxing](https://code.claude.com/docs/en/sandboxing),
   [marketplaces](https://code.claude.com/docs/en/plugins/marketplace-reference),

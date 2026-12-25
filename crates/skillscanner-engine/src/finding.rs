@@ -36,6 +36,7 @@ pub(crate) fn finding(
         count: 1,
         evidence: excerpt(evidence),
         advice: advice.to_owned(),
+        policy: None,
     }
 }
 

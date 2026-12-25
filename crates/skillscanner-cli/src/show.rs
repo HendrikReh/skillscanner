@@ -12,7 +12,7 @@ use std::{
 use serde::Serialize;
 use skillscanner_api::{
     ChangeKind, Comparison, Decision, FileChange, Finding, Inventory, Item, ItemReport, Location, MovedFolder, Outcome,
-    Pointer, Problem, Report, ResolvedSource, Severity, Status, is_invisible, visible,
+    Pointer, Problem, Report, ResolvedSource, Rule, Severity, Status, is_invisible, visible,
 };
 
 const FINDINGS_WITHOUT_DETAILS: usize = 3;
@@ -87,7 +87,7 @@ pub fn inventory(style: &Style, inventory: &Inventory) -> String {
     for item in &inventory.items {
         if agent != item.agent {
             agent = item.agent;
-            let label = agent.map_or("Extra folders", |agent| agent.label());
+            let label = agent.map_or("Other places", |agent| agent.label());
             let count = inventory.items.iter().filter(|other| other.agent == agent).count();
             let _ = writeln!(out, "\n{} {}", style.bold(label), style.paint(Color::Grey, &format!("({count})")));
         }
@@ -98,6 +98,7 @@ pub fn inventory(style: &Style, inventory: &Inventory) -> String {
     let _ = writeln!(out, "\n{}.", count(inventory.items.len(), "item"));
     left_out(&mut out, &inventory.left_out);
     moved(style, &mut out, &inventory.moved);
+    not_searched(style, &mut out, &inventory.not_searched);
     problems(style, &mut out, &inventory.problems);
     out
 }
@@ -141,6 +142,8 @@ pub fn report(style: &Style, report: &Report, details: bool) -> String {
     elsewhere(&mut out, &report.elsewhere, details);
     left_out(&mut out, &report.left_out);
     moved(style, &mut out, &report.moved);
+    not_searched(style, &mut out, &report.not_searched);
+    policy(style, &mut out, report);
     problems(style, &mut out, &report.problems);
     let missing: Vec<_> = report.items.iter().flat_map(|item| &item.coverage.missing_checks).collect();
     if !missing.is_empty() {
@@ -161,6 +164,9 @@ fn item(style: &Style, out: &mut String, report: &ItemReport, details: bool) {
     let _ = writeln!(out, "{decision}  {}  {}{owner}", style.bold(&visible(&item.name)), item.kind.label());
     let _ = writeln!(out, "  {}", style.paint(Color::Grey, &place(style, item)));
 
+    if report.acceptance_expired {
+        let _ = writeln!(out, "  You accepted an earlier version of this item. Its content has changed since.");
+    }
     let shown = if details { report.findings.len() } else { FINDINGS_WITHOUT_DETAILS };
     let important = report.findings.iter().filter(|finding| details || finding.severity > Severity::Info);
     for finding in important.clone().take(shown) {
@@ -171,9 +177,16 @@ fn item(style: &Style, out: &mut String, report: &ItemReport, details: bool) {
         let _ = writeln!(out, "  + {}", count(hidden, "more finding"));
     }
     if details {
-        for ability in &report.abilities {
+        let mut kind = None;
+        let mut abilities: Vec<_> = report.abilities.iter().collect();
+        abilities.sort_by_key(|ability| ability.kind);
+        for ability in abilities {
+            if kind != Some(ability.kind) {
+                kind = Some(ability.kind);
+                let _ = writeln!(out, "  {}:", ability.kind.label());
+            }
             let place = style.paint(Color::Grey, &style.location(&ability.location));
-            let _ = writeln!(out, "  {}: {}  {place}", ability.kind.label(), visible(&ability.detail));
+            let _ = writeln!(out, "    {}  {place}", visible(&ability.detail));
         }
         for gap in &report.coverage.gaps {
             let _ = writeln!(out, "  not checked: {} — {}", style.path(&gap.path), visible(&gap.reason));
@@ -187,6 +200,7 @@ fn item(style: &Style, out: &mut String, report: &ItemReport, details: bool) {
             coverage.analysed,
             coverage.identified,
         );
+        let _ = writeln!(out, "  content: {}", report.content_hash);
     } else if !report.coverage.gaps.is_empty() {
         let _ = writeln!(out, "  {} could not be checked", count(report.coverage.gaps.len(), "part"));
     }
@@ -194,11 +208,7 @@ fn item(style: &Style, out: &mut String, report: &ItemReport, details: bool) {
 }
 
 fn finding(style: &Style, out: &mut String, finding: &Finding) {
-    let (color, label) = match finding.severity {
-        Severity::Block => (Color::Red, "block"),
-        Severity::Review => (Color::Yellow, "review"),
-        Severity::Info => (Color::Blue, "info"),
-    };
+    let (color, label) = severity(finding.severity);
     let times = if finding.count > 1 { format!(" ({}×)", finding.count) } else { String::new() };
     let rule = style.paint(Color::Grey, &finding.rule);
     let _ =
@@ -210,6 +220,50 @@ fn finding(style: &Style, out: &mut String, finding: &Finding) {
         let _ = writeln!(out, "          {}", visible(&finding.evidence));
     }
     let _ = writeln!(out, "          → {}", finding.advice);
+    if let Some(change) = &finding.policy {
+        let original = severity(change.severity).1;
+        let _ = match &change.reason {
+            Some(reason) => writeln!(out, "          accepted by you, otherwise {original}: {}", visible(reason)),
+            None => writeln!(out, "          changed by your policy, otherwise {original}"),
+        };
+    }
+}
+
+fn severity(severity: Severity) -> (Color, &'static str) {
+    match severity {
+        Severity::Block => (Color::Red, "block"),
+        Severity::Review => (Color::Yellow, "review"),
+        Severity::Info => (Color::Blue, "info"),
+    }
+}
+
+/// Says what the policy changed. Someone else could have written it.
+fn policy(style: &Style, out: &mut String, report: &Report) {
+    let Some(file) = &report.policy else { return };
+    let changes: Vec<_> =
+        report.items.iter().flat_map(|item| &item.findings).filter_map(|f| f.policy.as_ref()).collect();
+    let accepted = changes.iter().filter(|change| change.reason.is_some()).count();
+    let changed = changes.len() - accepted;
+    let _ = writeln!(
+        out,
+        "\nYour policy {}: {} accepted, {changed} made more or less serious.",
+        style.path(file),
+        count(accepted, "finding"),
+    );
+}
+
+pub fn rules(style: &Style, rules: &[Rule]) -> String {
+    let mut out = String::new();
+    for rule in rules {
+        let (color, label) = severity(rule.severity);
+        let _ = writeln!(out, "{}  usually {}", style.bold(&rule.id), style.paint(color, label));
+        let _ = writeln!(out, "  {}", rule.title);
+        // A single rule is worth the whole text.
+        if rules.len() == 1 {
+            let _ = writeln!(out, "  {}", rule.explanation);
+        }
+    }
+    out
 }
 
 fn left_out(out: &mut String, left_out: &BTreeMap<Status, usize>) {
@@ -352,6 +406,15 @@ fn moved(style: &Style, out: &mut String, moved: &[MovedFolder]) {
         for MovedFolder { agent, path, usual_path, set_by } in moved {
             let (path, usual, set_by) = (style.path(path), style.path(usual_path), style.path(set_by));
             let _ = writeln!(out, "  {}: looked in {path} instead of {usual}, set by {set_by}", agent.label());
+        }
+    }
+}
+
+fn not_searched(style: &Style, out: &mut String, places: &[String]) {
+    if !places.is_empty() {
+        let _ = writeln!(out, "\nNot searched on purpose:");
+        for place in places {
+            let _ = writeln!(out, "  {}", style.path(place));
         }
     }
 }

@@ -65,6 +65,24 @@ impl Tree {
         tree.sorted()
     }
 
+    /// Reads only some files and folders below `root`.
+    pub fn from_parts(root: &Path, parts: &[String], cancel: &AtomicBool) -> Self {
+        let mut tree = Self::default();
+        let Ok(root) = root.canonicalize() else {
+            tree.gap(".", "the folder could not be opened".into(), 0);
+            return tree;
+        };
+        for part in parts {
+            match root.join(part).canonicalize() {
+                Ok(path) if !path.starts_with(&root) => tree.gap(part, "leads to another folder; not read".into(), 0),
+                Ok(path) if path.is_dir() => tree.walk(&root, &path, 0, cancel),
+                Ok(path) => tree.add(relative(&root, &path), &path),
+                Err(error) => tree.gap(part, format!("could not be opened: {error}"), 0),
+            }
+        }
+        tree.sorted()
+    }
+
     /// Reads single files under the names given.
     pub fn from_files(files: impl IntoIterator<Item = (PathBuf, String)>) -> Self {
         let mut tree = Self::default();

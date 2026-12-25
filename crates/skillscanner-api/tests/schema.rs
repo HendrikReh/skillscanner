@@ -26,7 +26,7 @@ struct SkillscannerApi {
 
 #[test]
 fn schema_is_up_to_date() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/v2.json");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/v3.json");
     let current = serde_json::to_string_pretty(&schema_for!(SkillscannerApi)).unwrap() + "\n";
     if std::env::var_os("UPDATE_SCHEMA").is_some() {
         std::fs::write(path, &current).unwrap();

@@ -26,7 +26,7 @@ pub(crate) fn scan(found: Found, cancel: &AtomicBool) -> ItemReport {
         components.merge(Components::of_tree(&tree, false, &[]));
     }
     components.merge(found.settings);
-    report(found.item, &tree, components, referenced)
+    report(found.item, &tree, components, referenced, cancel)
 }
 
 /// Reads an installed item, or the scripts that a settings entry calls.
@@ -34,6 +34,11 @@ pub(crate) fn read(found: &Found, cancel: &AtomicBool) -> Tree {
     match &found.content {
         Content::Dir(path) => Tree::from_dir(path, cancel),
         Content::File(path) => Tree::from_files([(resolve(path), name_of(path))]),
+        Content::Parts(path, parts, unread) => {
+            let mut tree = Tree::from_parts(path, parts, cancel);
+            tree.gaps.extend(unread.clone());
+            tree
+        }
         Content::None => Tree::from_files(found.settings.starts.iter().flat_map(|s| called_scripts(&s.command))),
     }
 }
@@ -84,13 +89,22 @@ pub(crate) fn describe(part: &Part, root: &str, commit: Option<&ResolvedSource>)
     }
 }
 
-pub(crate) fn report(item: Item, tree: &Tree, components: Components, referenced: bool) -> ItemReport {
+pub(crate) fn report(
+    item: Item,
+    tree: &Tree,
+    components: Components,
+    referenced: bool,
+    cancel: &AtomicBool,
+) -> ItemReport {
     let mut hash = Sha256::new();
     hash.update(tree.hash());
     for start in &components.starts {
         hash.update(format!("{:?}\0{}\0{}\0", start.kind, start.name, start.command));
     }
-    let analysis = analyse::analyse(tree, components, referenced);
+    for (_, text) in &components.texts {
+        hash.update(format!("{text}\0"));
+    }
+    let analysis = analyse::analyse(tree, components, referenced, cancel);
     ItemReport {
         decision: decide(&analysis.findings, &analysis.coverage),
         item,
@@ -98,11 +112,12 @@ pub(crate) fn report(item: Item, tree: &Tree, components: Components, referenced
         findings: analysis.findings,
         coverage: analysis.coverage,
         content_hash: hex(&hash.finalize()),
+        acceptance_expired: false,
     }
 }
 
-/// The policy. Unread content can never pass.
-fn decide(findings: &[Finding], coverage: &Coverage) -> Decision {
+/// Unread content can never pass.
+pub(crate) fn decide(findings: &[Finding], coverage: &Coverage) -> Decision {
     match analyse::worst(findings) {
         Some(Severity::Block) => Decision::Block,
         Some(Severity::Review) => Decision::Review,

@@ -306,11 +306,8 @@ fn repositories_are_split_into_items() {
     let report = scan(origin.at("main")).unwrap();
     let items: Vec<_> = report.items.iter().map(|i| (i.item.name.as_str(), i.item.path.as_str(), i.decision)).collect();
     let name = origin.0.path().file_name().unwrap().to_str().unwrap();
-    let expected = [
-        (name, ".", Decision::Pass),
-        ("hooked", "plugins/a", Decision::Review),
-        ("s", "skills/s", Decision::Incomplete),
-    ];
+    let expected =
+        [(name, ".", Decision::Pass), ("hooked", "plugins/a", Decision::Review), ("s", "skills/s", Decision::Pass)];
     assert_eq!(items, expected);
     let commit = report.commit.as_ref().unwrap();
     assert_eq!((commit.reference.as_deref(), commit.commit.len()), (Some("main"), 40));

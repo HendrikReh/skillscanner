@@ -42,6 +42,7 @@
         <li><a href="#remote">Check a repository</a></li>
         <li><a href="#compare">Compare an update</a></li>
         <li><a href="#config">Add folders</a></li>
+        <li><a href="#policy">Set your own rules</a></li>
         <li><a href="#checks">What it checks</a></li>
         <li><a href="#decisions">Decisions</a></li>
         <li><a href="#run">Preview the app</a></li>
@@ -54,7 +55,7 @@
     <main id="main" class="article">
       <h1>User guide</h1>
       <p>Skillscanner helps you decide whether to trust a skill or plugin for an AI agent. This guide starts with the command-line tool, which works today, and then shows the planned app.</p>
-      <div class="callout"><strong>This is an early version.</strong> It finds hidden text, disguised files and everything that starts by itself. It cannot judge instructions, code or dependencies yet.</div>
+      <div class="callout"><strong>This is an early version.</strong> It checks instructions, code, packages, hidden text and everything that starts by itself. It works with rules, so new tricks can get past it. <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/detection.md">See what we measured</a>.</div>
 
       <section id="scan">
         <h2>Scan your Mac</h2>
@@ -68,7 +69,8 @@ cargo install --path crates/skillscanner-cli --locked</code></pre>
         <p>First see what your agents can load. Then check it:</p>
         <div class="terminal"><pre><code>skillscanner list
 skillscanner scan --installed</code></pre></div>
-        <p>It knows Claude Code, Claude Desktop, Codex, the shared <code>.agents</code> folder, Gemini CLI, Antigravity and Hermes. Use <code>--agent codex</code> to look at one of them. Disabled items, marketplace catalogues and unused copies are counted but left out; <code>--all</code> includes them.</p>
+        <p>It knows Claude Code, Claude Desktop, Codex, the shared <code>.agents</code> folder, Gemini CLI, Antigravity and Hermes, and what extensions of VS Code, Cursor, Windsurf and Antigravity offer to agents. Use <code>--agent codex</code> to look at one of them. Disabled items, marketplace catalogues and unused copies are counted but left out; <code>--all</code> includes them.</p>
+        <p>Skills can also be in places that no agent is known to load. Add <code>--everywhere</code> to search your home folder for them. macOS may ask whether your terminal may open some folders. Other disks, the Trash and private data of other apps are left out, and the report says so.</p>
         <p>To check something before you install it, name the folder, <code>.md</code> file or archive (<code>.zip</code>, <code>.skill</code>, <code>.plugin</code>, <code>.mcpb</code>, <code>.dxt</code>):</p>
         <div class="terminal"><pre><code>skillscanner scan ~/Downloads/release-notes
 
@@ -83,7 +85,9 @@ BLOCK  release-notes  plugin
           ${CLAUDE_PLUGIN_ROOT}/hooks/setup.sh
           → Read the script or command first. It runs with your permissions.</code></pre></div>
         <p>This harmless sample has a startup hook and a message in invisible characters. The report writes the message out.</p>
-        <p>Add <code>--details</code> to see every finding, ability and unread file. Use <code>--format json</code> in scripts, together with the exit code:</p>
+        <p>Add <code>--details</code> to see every finding, ability and unread file. Use <code>--format json</code> in scripts, together with the exit code. <code>--format sarif</code> writes the format that GitHub code scanning and many editors read.</p>
+        <p>Each finding ends with the name of its rule. <code>explain</code> says what it means:</p>
+        <div class="terminal"><pre><code>skillscanner explain autorun.hook</code></pre></div>
         <div class="table"><table>
           <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning</th></tr></thead>
           <tbody>
@@ -151,18 +155,42 @@ extra_folders:
         <p>The file can’t exclude anything, and every report names the agent folders that were moved. That way a hostile plugin can’t use it to hide.</p>
       </section>
 
+      <section id="policy">
+        <h2>Set your own rules</h2>
+        <p>Create <code>~/.config/skillscanner/policy.yaml</code> to make a rule count more or less, or to accept findings of one item that you checked:</p>
+        <div class="terminal"><pre><code>rules:
+  supply.unpinned-package: block
+  autorun.language-server: info
+accept:
+  - item: release-notes
+    content: 0f3a…            # all 64 characters, from --details
+    rules: [autorun.hook]
+    reason: I read the hook. It only prints the date.</code></pre></div>
+        <ul>
+          <li>A rule can be <code>info</code>, <code>review</code> or <code>block</code>. <code>skillscanner explain</code> lists them all.</li>
+          <li>Rules that usually block can’t be lowered for every item. Accept the one that you checked instead.</li>
+          <li>What you accept belongs to exactly this content. After any change of the item, the finding counts again and the report says why.</li>
+          <li>The report says how many findings your rules changed, and <code>--details</code> shows each of them. A policy file inside a scanned item is ignored.</li>
+        </ul>
+        <p>Use <code>--policy FILE</code> for another file, for example one that your team shares.</p>
+      </section>
+
       <section id="checks">
         <h2>What it checks today</h2>
         <div class="table"><table>
           <thead><tr><th scope="col">Check</th><th scope="col">Finds</th></tr></thead>
           <tbody>
             <tr><td>Starts by itself</td><td>Hooks, servers, background programs, plugin code, commands inside skills, Git hooks and editor tasks. Also packages without a fixed version and downloads that run at once.</td></tr>
+            <tr><td>Instructions</td><td>Text that cancels the agent’s rules, hides something from you, asks for keys or passwords, sends your data away, or skips safety prompts.</td></tr>
+            <tr><td>Code</td><td>Shell, Python and JavaScript or TypeScript that runs downloads, sends keys away, deletes your files, stays after removal, changes your agents or hides what it does.</td></tr>
+            <tr><td>Packages</td><td>Names that imitate well-known packages, install scripts, unusual sources and missing versions.</td></tr>
+            <tr><td>Combinations</td><td>Things that are normal alone but not together, such as reading a login and contacting an unknown address.</td></tr>
             <tr><td>Hidden text</td><td>Invisible characters, reversed text, lookalike letters, terminal codes, hidden page elements, encoded text and text far off screen.</td></tr>
             <tr><td>Files</td><td>Programs disguised as pictures, compiled code, links that leave the folder, and archives that write outside it.</td></tr>
             <tr><td>Settings</td><td>Switched-off prompts and sandboxes, permission to run every command, and redirected traffic.</td></tr>
           </tbody>
         </table></div>
-        <p>It does not judge what instructions and code do yet, and it does not look up packages. Items that need those checks are marked <em>incomplete</em>.</p>
+        <p>It does not read the packages themselves, compiled programs or an editor extension’s own code. Other languages are only searched for known patterns. Items with such parts are marked <em>incomplete</em>.</p>
       </section>
 
       <section id="decisions">
@@ -228,7 +256,7 @@ cargo run --release</code></pre>
       <section id="limits">
         <h2>What it can’t do</h2>
         <ul>
-          <li>It can’t prove that a skill is safe. New tricks can get past rules.</li>
+          <li>It can’t prove that a skill is safe. New tricks can get past rules, and rules for instructions only know English. <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/detection.md">What we measured</a> lists the known gaps.</li>
           <li>It can’t undo what a plugin already did.</li>
           <li>It can only check an item reliably before first use when you install through it. An item installed another way may run before a scan ends.</li>
           <li>It does not replace your agent’s own permission prompts. Keep them on.</li>

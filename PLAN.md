@@ -175,10 +175,10 @@ One adapter per agent knows its folders, settings and project-level locations:
 | Instructions | Overrides, secrecy ("don't tell the user"), requests to bypass approval, credential requests | Rules on normalised text |
 | Code | Downloads that execute, credential reads, persistence, obfuscation, outgoing data | `tree-sitter` for shell, Python and JS/TS, with simple data-flow |
 | Auto-run | Everything that starts without a decision by you or the model | Hook, MCP and LSP parsers |
-| Supply chain | Unpinned packages, typosquats, install scripts, known vulnerabilities (opt-in) | Lockfile parsers, OSV |
-| Known malware | Signatures | `yara-x` |
+| Supply chain | Unpinned packages, typosquats, install scripts, unusual sources. Later, opt-in: known vulnerabilities | Manifest parsers, OSV |
+| Known malware (not built yet) | Signatures | `yara-x` |
 | Agent settings | Settings that skip approval prompts or trust hooks automatically | Config parsers |
-| Mismatch | Description says one thing, code does another | Capabilities against description; optional LLM |
+| Mismatch | Description says one thing, code does another. Today only "works offline" | Capabilities against description; optional LLM |
 
 **3. Correlate.** Reading `~/.ssh` or making a web request may each be normal. Both in one hook is not. Combined findings carry the evidence for every step.
 
@@ -194,6 +194,8 @@ One adapter per agent knows its folders, settings and project-level locations:
 | `incomplete` | Something could not be analysed. Never shown as a pass. |
 
 Every finding has a stable rule ID, file and line, the evidence, a confidence level and a suggested fix. Approvals and suppressions are tied to a content hash, need a reason, and lapse when the content changes. A baseline shipped inside the scanned item is ignored.
+
+The user's own rules are in `~/.config/skillscanner/policy.yaml`. They can raise or lower a rule, but a rule that blocks can't be lowered for every item. One item can be accepted with its content hash, the rules and a reason. Reports show every change that the policy made.
 
 ## 6. Evaluation
 
@@ -236,6 +238,7 @@ The scanner reads hostile input, so it is a target too.
 ```text
 skillscanner list                               installed items and last decision
 skillscanner scan --installed                   everything on this machine
+skillscanner scan --installed --everywhere      also skills in unusual places of the home folder
 skillscanner scan ./my-plugin                   a local folder or zip
 skillscanner scan https://github.com/o/r --ref v1.2 --path plugins/x
 skillscanner compare <item>                     installed copy against the newest version
@@ -244,12 +247,12 @@ skillscanner compare <item> --with <url>        installed copy against another r
 skillscanner evaluate <item|path|url>           quality and overlap
 skillscanner install <url> --agent claude       stage, scan, confirm, copy
 skillscanner approve|disable|quarantine|restore <item>
-skillscanner explain <rule-id>
+skillscanner explain [rule]                     what a rule means, or all of them
 skillscanner watch                              run the watcher in the foreground
 skillscanner hook claude                        adapter for the agent's hook format
 ```
 
-- Output: readable text by default, plus `--format json|sarif|markdown`. JSON is the API's own report type.
+- Output: readable text by default, plus `--format json` and, for `scan`, `sarif`. JSON is the API's own report type.
 - Exit codes: `0` pass, `1` review or block, `2` error with no valid report, `3` incomplete. Unknown never looks like success. For `compare`: `0` same, `1` different, `2` error, `3` no difference found, but parts could not be compared.
 - `--offline` guarantees no network use. `--no-state` leaves nothing behind, for CI.
 
@@ -275,7 +278,7 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 | **M0** (done) | Fact check: agent load locations, auto-run and hook behaviour; gpui-kit 1.1 test window | Each claim in sections 1 and 7 has a source or a small experiment |
 | **M1** (done) | API contract, installed and local sources, structure, hidden-text and auto-run analysers, `list` and `scan` | It scans the five agents offline, gives each item a status, and accounts for every skipped file |
 | **M2** (done) | Remote git source, marketplaces, `compare` | A hostile test repository cannot write outside the temporary folder or trigger a program |
-| **M3** | Editor extensions and the sweep; code, instruction and supply-chain analysers, correlation, policy, SARIF | Detection targets below are met |
+| **M3** (done) | Editor extensions and the sweep; code, instruction and supply-chain analysers, correlation, policy, SARIF | Detection targets below are met |
 | **M4** | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
 | **M5** | Safe install, approvals, quarantine, watcher, Claude hook adapter | Every action can be undone; approved files equal installed files byte for byte |
 | **M6** | Evaluation E1 and E2, optional LLM review and OSV | Offline mode proven to make no network calls |
@@ -283,7 +286,7 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 
 The CLI covers installed items since M1 and remote repositories since M2.
 
-**What it can and cannot say after M2.** It reports everything that starts by itself, hidden text, disguised files, and settings that remove prompts. Checks for instructions, code and dependencies follow in M3. Until then an item that needs them is `incomplete`, never `pass`.
+**What it can and cannot say after M3.** It reads instructions, code in shell, Python and JavaScript or TypeScript, and lists of packages, next to everything from M1. It does not read other languages in depth, compiled programs, the packages themselves, or an editor extension's own code; an item with such parts is `incomplete`, never `pass`. Signatures of known malware were moved out of M3.
 
 ### Detection targets
 
@@ -292,12 +295,14 @@ The CLI covers installed items since M1 and remote repositories since M2.
 - **Comparison:** run SkillSpector on the same items and explain each difference.
 - Each rule needs one test that fires and one that must not.
 
+The results are in [docs/detection.md](docs/detection.md).
+
 ## 11. Decisions
 
 | Question | Choice |
 | --- | --- |
 | Platforms | macOS first; engine and CLI kept portable to Linux |
-| First agents | Claude, Codex, `.agents`, Gemini with Antigravity, and Hermes. Editor extensions follow in M3. |
+| First agents | Claude, Codex, `.agents`, Gemini with Antigravity, and Hermes. Editor extensions since M3. |
 | Items marked `review` | Warn and ask on a Mac, fail in CI |
 | License | MIT |
 
@@ -305,7 +310,7 @@ The CLI covers installed items since M1 and remote repositories since M2.
 
 - How Antigravity, Gemini CLI and Hermes behave at run time. Those results come from documentation and source code.
 - Reports of real attacks on skill marketplaces. No web search on this was done; the threat list above comes from the references and general knowledge.
-- SkillSpector's detailed docs beyond its README. No SkillSpector scan was run.
+- SkillSpector with its language-model step. We only ran its rules, without network.
 
 ## References
 

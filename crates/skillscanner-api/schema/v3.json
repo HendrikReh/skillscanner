@@ -75,13 +75,21 @@
           "items": {
             "$ref": "#/$defs/Check"
           }
+        },
+        "rules": {
+          "description": "Everything that a finding can be about, sorted by ID.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Rule"
+          }
         }
       },
       "required": [
         "api_version",
         "engine_version",
         "checks",
-        "missing_checks"
+        "missing_checks",
+        "rules"
       ]
     },
     "Check": {
@@ -118,6 +126,48 @@
         }
       ]
     },
+    "Rule": {
+      "description": "Explains one kind of finding.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The [`Finding::rule`].",
+          "type": "string"
+        },
+        "severity": {
+          "description": "How serious it usually is. The facts can make one case more or less serious.",
+          "$ref": "#/$defs/Severity"
+        },
+        "title": {
+          "type": "string"
+        },
+        "explanation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "title",
+        "explanation"
+      ]
+    },
+    "Severity": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "review",
+            "block"
+          ]
+        },
+        {
+          "description": "Worth knowing. Does not change the decision.",
+          "type": "string",
+          "const": "info"
+        }
+      ]
+    },
     "InventoryQuery": {
       "type": "object",
       "properties": {
@@ -131,6 +181,11 @@
         },
         "all": {
           "description": "Also return disabled items, catalogues and copies.",
+          "type": "boolean",
+          "default": false
+        },
+        "everywhere": {
+          "description": "Also search the whole home folder for skills and plugins that no agent is known to load.\nNeeds a query for all agents. The system may ask the user for access to some folders.",
           "type": "boolean",
           "default": false
         }
@@ -153,6 +208,11 @@
           "description": "`~/.agents`, read by several agents.",
           "type": "string",
           "const": "shared"
+        },
+        {
+          "description": "Extensions of VS Code and of the editors built from it.",
+          "type": "string",
+          "const": "editor"
         }
       ]
     },
@@ -192,6 +252,13 @@
           "items": {
             "$ref": "#/$defs/MovedFolder"
           }
+        },
+        "not_searched": {
+          "description": "Folders that a search of the home folder left alone on purpose.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -199,7 +266,8 @@
         "items",
         "left_out",
         "problems",
-        "moved"
+        "moved",
+        "not_searched"
       ]
     },
     "Item": {
@@ -285,7 +353,7 @@
           ]
         },
         {
-          "description": "An MCP bundle installed in a desktop app.",
+          "description": "An MCP bundle installed in a desktop app, or an extension of an editor.",
           "type": "string",
           "const": "extension"
         },
@@ -800,6 +868,13 @@
             "$ref": "#/$defs/MovedFolder"
           }
         },
+        "not_searched": {
+          "description": "Folders that a search of the home folder left alone on purpose.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "commit": {
           "description": "The commit that was read, for a git repository.",
           "anyOf": [
@@ -818,6 +893,13 @@
             "$ref": "#/$defs/Pointer"
           }
         },
+        "policy": {
+          "description": "The user's policy file, if there is one. Findings that it changed say so.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cancelled": {
           "description": "The scan was stopped before every item was read.",
           "type": "boolean"
@@ -831,6 +913,7 @@
         "left_out",
         "problems",
         "moved",
+        "not_searched",
         "elsewhere",
         "cancelled"
       ]
@@ -863,6 +946,10 @@
         "content_hash": {
           "description": "Covers every path, file and link that was read. Equal hashes mean equal content.",
           "type": "string"
+        },
+        "acceptance_expired": {
+          "description": "The user accepted findings of this item, but its content has changed since.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -871,7 +958,8 @@
         "abilities",
         "findings",
         "coverage",
-        "content_hash"
+        "content_hash",
+        "acceptance_expired"
       ]
     },
     "Ability": {
@@ -908,6 +996,31 @@
           "description": "Declared, but switched off by default.",
           "type": "string",
           "const": "can_start"
+        },
+        {
+          "description": "A login, key or other private data.",
+          "type": "string",
+          "const": "reads"
+        },
+        {
+          "description": "Files outside the item.",
+          "type": "string",
+          "const": "changes"
+        },
+        {
+          "description": "Other programs.",
+          "type": "string",
+          "const": "runs"
+        },
+        {
+          "description": "Packages that it installs.",
+          "type": "string",
+          "const": "installs"
+        },
+        {
+          "description": "Tools, skills and similar that an extension gives to agents.",
+          "type": "string",
+          "const": "offers"
         }
       ]
     },
@@ -966,6 +1079,17 @@
         },
         "advice": {
           "type": "string"
+        },
+        "policy": {
+          "description": "Set if the user's policy changed the severity.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -979,28 +1103,31 @@
         "advice"
       ]
     },
-    "Severity": {
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "review",
-            "block"
-          ]
-        },
-        {
-          "description": "Worth knowing. Does not change the decision.",
-          "type": "string",
-          "const": "info"
-        }
-      ]
-    },
     "Confidence": {
       "type": "string",
       "enum": [
         "low",
         "medium",
         "high"
+      ]
+    },
+    "PolicyChange": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "description": "The severity without the policy.",
+          "$ref": "#/$defs/Severity"
+        },
+        "reason": {
+          "description": "Set if the user accepted the finding for exactly this content.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "severity"
       ]
     },
     "Coverage": {

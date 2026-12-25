@@ -23,7 +23,7 @@ fn load(home: &Path) -> Result<Locations, String> {
 }
 
 fn inventory(home: &Path, agents: Vec<Agent>) -> Inventory {
-    LocalEngine::new(load(home).unwrap()).inventory(&InventoryQuery { agents, all: false }).unwrap()
+    LocalEngine::new(load(home).unwrap()).inventory(&InventoryQuery { agents, ..InventoryQuery::default() }).unwrap()
 }
 
 fn names(inventory: &Inventory) -> Vec<&str> {
@@ -101,7 +101,7 @@ fn marketplaces_in_extra_folders_count() {
         }
     };
     let items: Vec<_> = report.items.iter().map(|item| (item.item.name.as_str(), item.decision)).collect();
-    assert_eq!(items, [("plain", Decision::Review), ("x", Decision::Incomplete)]);
+    assert_eq!(items, [("plain", Decision::Review), ("x", Decision::Pass)]);
 }
 
 #[test]

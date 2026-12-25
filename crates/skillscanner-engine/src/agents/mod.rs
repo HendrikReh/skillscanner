@@ -4,6 +4,7 @@
 
 mod claude;
 mod codex;
+mod editors;
 mod gemini;
 mod hermes;
 
@@ -12,15 +13,17 @@ use std::{
     env,
     ffi::OsStr,
     fmt, fs,
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use skillscanner_api::{Agent, InventoryQuery, Item, ItemKind, MovedFolder, Problem, Status, Upstream};
+use skillscanner_api::{Agent, Gap, InventoryQuery, Item, ItemKind, MovedFolder, Problem, Status, Upstream};
 
 use crate::{
-    components::{Components, Start, StartKind},
+    components::{Components, MANIFEST_FOLDERS, Start, StartKind},
     marketplace::{MARKETPLACES, Place, offers},
     mask::mask,
     parse,
@@ -34,6 +37,25 @@ const MAX_EXTRA_FOLDERS: usize = 100_000;
 /// Folders that never hold installed items but can be very large.
 const NOISE: [&str; 5] = [".git", "node_modules", "site-packages", "venv", ".venv"];
 
+/// A search of the home folder gives up here.
+const MAX_SEARCHED_FOLDERS: usize = 2_000_000;
+/// Private data of other programs, which the system protects as well. Of `~/Library`, only
+/// `Application Support` is searched.
+const PRIVATE: [&str; 9] = [
+    ".Trash",
+    "Library/Application Support/AddressBook",
+    "Library/Application Support/CallHistoryDB",
+    "Library/Application Support/CallHistoryTransactions",
+    "Library/Application Support/CloudDocs",
+    "Library/Application Support/FileProvider",
+    "Library/Application Support/Knowledge",
+    "Library/Application Support/MobileSync",
+    "Library/Application Support/com.apple.TCC",
+];
+/// Folders that are one document or program to the user.
+const PACKAGES: [&str; 7] =
+    ["app", "photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary", "fcpbundle", "sparsebundle"];
+
 /// Where the agents keep their files, and where else to look.
 #[derive(Clone, Debug)]
 pub struct Locations {
@@ -45,6 +67,8 @@ pub struct Locations {
     pub shared: PathBuf,
     pub gemini: PathBuf,
     pub hermes: PathBuf,
+    /// Holds the folders `.vscode`, `.cursor` and so on.
+    pub editors: PathBuf,
     /// Also searched for skills and plugins, whatever agent they are for.
     pub extra_folders: Vec<PathBuf>,
     moves: Vec<Move>,
@@ -88,6 +112,7 @@ impl Locations {
             shared: home.join(".agents"),
             gemini: home.join(".gemini"),
             hermes: home.join(".hermes"),
+            editors: home.to_owned(),
             extra_folders: Vec::new(),
             moves: Vec::new(),
         }
@@ -114,6 +139,7 @@ impl Locations {
             Agent::Shared => &mut self.shared,
             Agent::Gemini | Agent::Antigravity => &mut self.gemini,
             Agent::Hermes => &mut self.hermes,
+            Agent::Editor => &mut self.editors,
         }
     }
 
@@ -188,6 +214,8 @@ pub(crate) struct Found {
 pub(crate) enum Content {
     Dir(PathBuf),
     File(PathBuf),
+    /// Only these files and folders below it. The gap says what else there is.
+    Parts(PathBuf, Vec<String>, Option<Gap>),
     /// Only an entry in a settings file.
     None,
 }
@@ -198,10 +226,11 @@ pub(crate) struct Discovery {
     pub found: Vec<Found>,
     pub problems: Vec<Problem>,
     pub moved: Vec<MovedFolder>,
+    pub not_searched: Vec<String>,
     claimed: HashSet<PathBuf>,
 }
 
-pub(crate) fn discover(locations: &Locations, query: &InventoryQuery) -> Discovery {
+pub(crate) fn discover(locations: &Locations, query: &InventoryQuery, cancel: &AtomicBool) -> Discovery {
     let mut out = Discovery::default();
     let wanted = |agents: &[Agent]| query.agents.is_empty() || agents.iter().any(|a| query.agents.contains(a));
     if wanted(&[Agent::Claude]) {
@@ -222,10 +251,16 @@ pub(crate) fn discover(locations: &Locations, query: &InventoryQuery) -> Discove
     if wanted(&[Agent::Hermes]) {
         hermes::hermes(locations, &mut out);
     }
+    if wanted(&[Agent::Editor]) {
+        editors::editors(locations, &mut out);
+    }
     out.found.retain(|found| found.item.agent.is_some_and(|agent| wanted(&[agent])));
     // They belong to no agent, so a query for one agent leaves them out.
     if query.agents.is_empty() {
         out.extra_folders(&locations.extra_folders);
+        if query.everywhere {
+            out.everywhere(&locations.home, cancel);
+        }
     }
     locations.report_moves(wanted, &mut out);
     out.found.sort_by(|a, b| {
@@ -459,6 +494,76 @@ impl Discovery {
                     open.extend(below.filter(|dir| !is_noise(dir)).map(|dir| (dir, depth + 1)));
                 }
             }
+        }
+    }
+}
+
+impl Discovery {
+    /// Searches the home folder for skills and plugins that nothing else has found.
+    fn everywhere(&mut self, home: &Path, cancel: &AtomicBool) {
+        let known: HashSet<_> =
+            self.found.iter().filter_map(|found| Path::new(&found.item.path).canonicalize().ok()).collect();
+        let Ok(home) = home.canonicalize() else { return };
+        let device = fs::metadata(&home).map(|data| data.dev()).ok();
+        let library = home.join("Library");
+        let private = PRIVATE.map(|path| home.join(path));
+        if library.exists() {
+            self.not_searched.push(format!("{} except Application Support", library.display()));
+        }
+        self.not_searched.extend(private.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
+        self.not_searched.push(format!("folders named {}, and links to other folders", NOISE.join(", ")));
+
+        let mut open = vec![home];
+        let mut searched = 0;
+        while let Some(dir) = open.pop() {
+            searched += 1;
+            if searched > MAX_SEARCHED_FOLDERS || cancel.load(Ordering::Relaxed) {
+                return self.problem(&dir, "the search of your home folder ended here; the rest was not searched");
+            }
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    self.problem(&dir, format!("could not be opened: {error}"));
+                    continue;
+                }
+            };
+            let (mut below, mut names) = (Vec::new(), HashSet::new());
+            for entry in entries.flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => below.push(entry.path()),
+                    Ok(kind) if kind.is_file() => {
+                        names.insert(entry.file_name());
+                    }
+                    _ => {}
+                }
+            }
+            let has = |name: &str| names.contains(OsStr::new(name));
+            // Many programs have a `plugin.json`. Only the marks of agents count here.
+            let is_plugin = below.iter().any(|dir| {
+                let is_mark = MANIFEST_FOLDERS.iter().any(|mark| dir.ends_with(mark.trim_end_matches('/')));
+                is_mark && dir.join("plugin.json").is_file()
+            }) || has("gemini-extension.json")
+                || (has("plugin.yaml") && has("__init__.py"));
+            if is_plugin || has("SKILL.md") {
+                let kind = if is_plugin { ItemKind::Plugin } else { ItemKind::Skill };
+                let (status, reason) = (Status::Unknown, "found by the search of your home folder");
+                let name = name_of(&dir);
+                self.add(Entry { agent: None, kind, name: &name, path: &dir, status, reason, origin: None });
+                continue;
+            }
+            let is_library = dir == library;
+            open.extend(below.into_iter().filter(|dir| {
+                let is_package =
+                    dir.extension().and_then(OsStr::to_str).is_some_and(|extension| PACKAGES.contains(&extension));
+                let is_other_disk = || fs::symlink_metadata(dir).map(|data| data.dev()).ok() != device;
+                !(is_noise(dir)
+                    || is_package
+                    || is_library && !dir.ends_with("Application Support")
+                    || private.contains(dir)
+                    || known.contains(dir)
+                    || self.claimed.contains(dir)
+                    || is_other_disk())
+            }));
         }
     }
 }

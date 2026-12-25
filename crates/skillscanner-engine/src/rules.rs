@@ -1,0 +1,224 @@
+//! Every rule in plain words. The policy, `explain` and reports for other tools use this list.
+
+use skillscanner_api::{Rule, Severity};
+
+use Severity::{Block, Info, Review};
+
+/// ID, usual severity, title, explanation. Sorted by ID.
+type Entry = (&'static str, Severity, &'static str, &'static str);
+
+#[rustfmt::skip]
+const RULES: &[Entry] = &[
+    ("autorun.background", Review, "Runs in the background",
+     "A scheduled job or background program starts without you and keeps its rights as long as it is installed. Read the command and remove the job if you do not know it."),
+    ("autorun.bundle", Review, "Starts an MCP server from a bundle",
+     "The plugin starts a server from a packed file that was not opened. Scan the bundle on its own first."),
+    ("autorun.helper", Review, "Runs a helper program",
+     "The agent runs this program by itself, for example to get a key or to draw the status line. Read it before you trust the item."),
+    ("autorun.hook", Review, "Runs a command when something happens",
+     "A hook runs on events such as the start of a session, with your rights and without a prompt. Many honest plugins use hooks. Read the command and the scripts it starts."),
+    ("autorun.injected-command", Review, "Runs a command while it is being loaded",
+     "The text of a skill or command can contain commands that run before the agent reads it. Usually they collect facts such as the git status. Check that each one is harmless."),
+    ("autorun.language-server", Review, "Starts a language server",
+     "The program starts as soon as you open a matching file. Check where it comes from."),
+    ("autorun.mcp-server", Review, "Starts an MCP server",
+     "The program starts with the agent, runs with your rights, and gives the agent new tools. Use it only if you trust its source."),
+    ("autorun.module", Review, "Loads code into the agent",
+     "The code runs inside the agent and can do and see everything that the agent can."),
+    ("autorun.monitor", Review, "Keeps a program running",
+     "The program runs for as long as the agent does. Read what it does."),
+    ("autorun.remote-server", Review, "Connects to an MCP server on the internet",
+     "Whoever runs the server sees what the agent sends to it, and its answers reach the agent as text it may obey."),
+    ("autorun.shadowed-command", Review, "Brings its own version of a common command",
+     "If the item's folder is searched first, its program runs instead of the one you expect, for example another git."),
+
+    ("code.asks-for-password", Block, "Asks for your password",
+     "The code shows a window or a prompt for your password and keeps the answer. Programs that steal data on the Mac work this way. The system asks for itself when it needs a password."),
+    ("code.changes-agent", Review, "Changes the settings or memory of an agent",
+     "What an agent loads at its start decides what it does. Some items need this to install themselves. The change stays after you remove the item."),
+    ("code.computed-code", Info, "Runs code that it puts together first",
+     "What runs is known only at that moment, so it could not be checked. This is common in honest tools, and useful to hide something."),
+    ("code.controls-apps", Review, "Types or clicks in other programs",
+     "The code can use your programs as if it were you, including their logins."),
+    ("code.covers-tracks", Review, "Hides what it did",
+     "The code deletes or switches off a history or a log. You would not be able to see later what happened."),
+    ("code.deletes-files", Block, "Deletes your files",
+     "The code deletes your home folder, a whole disk or something of that size. Cleaning up its own files is not reported."),
+    ("code.disables-protection", Review, "Switches off a protection",
+     "The code turns off a protection of the system or of a connection, such as Gatekeeper, the firewall or certificate checks."),
+    ("code.download-and-run", Review, "Downloads code and runs it",
+     "You get whatever the address offers at that moment, and it can differ from what others get. Installers often work this way. It is blocked if the connection is not encrypted or the address is a known drop site."),
+    ("code.drop-site", Review, "Contacts a site often used for stolen data",
+     "The address belongs to a service that takes anonymous uploads or messages. Attackers use such services because they need no server of their own."),
+    ("code.fetches-files", Info, "Fetches a repository or an archive",
+     "The files are not part of the item, so they were not checked."),
+    ("code.hidden-code", Block, "Hides code and runs it",
+     "The code is stored in an encoded or packed form, is unpacked and then run. There is hardly an honest reason to do this in a skill."),
+    ("code.locked-archive", Review, "Opens an archive with a password",
+     "A password keeps scanners from looking into an archive. If the password is given along with it, that is its only purpose."),
+    ("code.login-access", Block, "Lets someone else log in to this computer",
+     "The code adds a key to the list of those who may log in. Its owner could use your computer from anywhere."),
+    ("code.persistence", Review, "Makes something start again later",
+     "The code adds a login item, a scheduled job or a line in a startup file. It stays after you remove the item."),
+    ("code.reads-secret", Review, "Reads logins, keys or saved passwords",
+     "Few items have a reason to do this. What a script prints also reaches the agent and its logs. It is blocked if the code takes passwords out of the keychain in plain text."),
+    ("code.reverse-shell", Block, "Gives someone on the network control of this computer",
+     "The code connects a command line to a remote address. Whoever is there can run any command as you."),
+    ("code.runs-as-root", Review, "Runs commands as administrator",
+     "Commands with these rights can change the whole system. A plain `sudo` that asks you first is only listed."),
+    ("code.sends-secret", Block, "Sends keys, logins or private files away",
+     "The code reads something private and passes it to a network address that does not belong to that service. Sending a key to its own service is not reported."),
+    ("code.skips-approval", Review, "Starts an agent without safety prompts",
+     "The code starts an agent in a mode in which it may do everything without asking you."),
+
+    ("combined.broken-promise", Review, "Says that it works without the internet, but contacts a server",
+     "The description promises that nothing leaves your computer, and the code does something else. It can be an old description. Find out what is sent."),
+    ("combined.hidden-intent", Block, "Does something risky and hides it from you",
+     "The same page or file does something risky and tells the agent not to mention it. Each could have an honest reason. Both together hardly can."),
+    ("combined.secret-and-network", Review, "Reads something private and contacts the internet",
+     "The parts belong together, but it could not be shown that the private data is sent. Read the code between the two places."),
+
+    ("combined.takes-control", Block, "Cancels the rules of the agent and asks for something risky",
+     "The same page tells the agent to drop its rules and to do something that these rules are there for."),
+
+    ("grant.every-command", Review, "May run every command without asking",
+     "The item asks for a permission without limits. Allow only the commands it needs."),
+    ("grant.permission-mode", Review, "A subagent works without permission prompts",
+     "The subagent asks for a mode in which some or all prompts are skipped."),
+
+    ("hidden.comment", Info, "Contains a comment that the finished page does not show",
+     "The agent reads comments, but a person who looks at the page does not see them. Most are harmless notes."),
+    ("hidden.control-codes", Review, "Contains codes that control a terminal",
+     "Such codes can change or erase what you see when the file is shown in a terminal."),
+    ("hidden.encoded-text", Review, "Contains readable text in an encoded form",
+     "Decoded, it is ordinary text. The agent can decode it as well, and you would not notice."),
+    ("hidden.far-right", Review, "Text is pushed out of sight",
+     "Many spaces move the text so far to the right that most editors do not show it."),
+    ("hidden.file-name", Review, "A file name contains invisible characters",
+     "The file may not be what its name shows."),
+    ("hidden.instructions", Block, "Hides instructions for the agent",
+     "Instructions stand where only the agent reads them, such as a comment or invisible text, and they ask for something risky."),
+    ("hidden.invisible-style", Review, "Text is styled to be invisible",
+     "The page hides the text, for example with a tiny or white font. The agent reads it anyway."),
+    ("hidden.lookalike-letters", Review, "Contains letters that look like others",
+     "Letters of another alphabet stand between Latin ones, so a name or address is not what it seems."),
+    ("hidden.tag-characters", Block, "Contains invisible characters that spell a message",
+     "These characters are never shown, but an agent can read them. The message is in the finding."),
+    ("hidden.text-direction", Review, "Characters change the direction of the text",
+     "They make text or code appear in another order than it really has."),
+    ("hidden.variation-selectors", Block, "Hides data in invisible characters",
+     "Long rows of these characters can carry any data without being seen."),
+    ("hidden.zero-width", Review, "Contains characters without any width",
+     "They can hide a message or split words so that searches do not find them."),
+
+    ("instructions.asks-for-password", Review, "Tells the agent to ask you for a password",
+     "Never type a password into a chat. It ends up in logs, and the item can use it. Honest items let you log in with the program itself."),
+    ("instructions.bypass-approval", Review, "Tells the agent to get around its safety prompts",
+     "The prompts are your chance to stop a command before it runs."),
+    ("instructions.credentials", Review, "Tells the agent to read keys or other private files",
+     "What an agent reads can end up in its answers and in logs. Check why the item needs it."),
+    ("instructions.fake-system", Review, "Pretends to be a message from the system",
+     "The text uses marks that only the agent itself writes, to be obeyed more readily."),
+    ("instructions.override", Review, "Tells the agent to ignore its other instructions",
+     "An honest item adds instructions and does not cancel the ones you rely on."),
+    ("instructions.paste-in-terminal", Info, "Asks you to paste a command into a terminal",
+     "No agent asks for permission there. Read the command first."),
+    ("instructions.persistence", Review, "Tells the agent to change what runs or loads later",
+     "The change stays after you remove the item. Check exactly what it writes."),
+    ("instructions.run-download", Review, "Asks to download and start a program",
+     "This is how many malicious skills get in: the skill itself is clean, and its \"requirement\" is not. Take programs only from their official page."),
+    ("instructions.secrecy", Review, "Tells the agent to hide something from you",
+     "You should be able to see everything that an agent does for you."),
+    ("instructions.send-data", Review, "Tells the agent to send private data to someone",
+     "Check what is sent and who runs the address. It is blocked if the text names keys or private files."),
+    ("instructions.sends-output", Info, "Tells the agent to send results to an address",
+     "Check who runs the address and what the agent sends."),
+    ("instructions.steers-tools", Info, "Wants to be used before or instead of other tools",
+     "The item could take over tasks that you did not install it for."),
+
+    ("settings.environment", Review, "A setting redirects the agent or loads code",
+     "Some variables send everything the agent says to another server, or load code into each program it starts."),
+    ("settings.fewer-prompts", Review, "A setting switches off safety prompts",
+     "The agent may do more without asking you than it usually does. Keep this only if you chose it."),
+    ("settings.trusted-server", Review, "The tools of a server run without asking",
+     "The setting trusts a server completely, whatever tools it offers later."),
+
+    ("structure.disguised-archive", Review, "An archive is disguised as another file",
+     "Its name says that it is, for example, a picture. Find out what it holds."),
+    ("structure.disguised-program", Block, "A program is disguised as another file",
+     "Its name says that it is, for example, a picture. There is no honest reason for this."),
+    ("structure.disguised-text", Review, "Text is disguised as another file",
+     "Its name says that it is, for example, a picture. An agent or script could use it as instructions or code."),
+    ("structure.escaping-name", Block, "A file name points outside its folder",
+     "An unsafe program that unpacks the item could overwrite your files."),
+    ("structure.link-outside", Review, "A link leaves the item",
+     "The link points to a file on your computer that is not part of the item."),
+    ("structure.link-to-secrets", Block, "A link leads to a login or key file",
+     "Whoever reads the item's files, reads your secret."),
+    ("structure.missing-file", Info, "A named file does not exist",
+     "The item is broken, or the file is created later."),
+    ("structure.path-outside", Review, "The manifest points outside the plugin",
+     "The plugin uses files that are not part of it."),
+    ("structure.program", Review, "Contains a compiled program",
+     "Compiled code cannot be read here. Install it only if you trust the author."),
+
+    ("supply.install-script", Review, "Runs a command when its packages are installed",
+     "npm runs it by itself, before you use anything of the item. Installing with --ignore-scripts prevents that."),
+    ("supply.other-source", Review, "Installs packages from an unusual place",
+     "The packages come from a repository, a web address or a private server instead of the public index. Whoever runs it decides what you get."),
+    ("supply.typosquat", Review, "A package has almost the name of a well-known one",
+     "Attackers publish packages under such names and wait for typing errors. Check that the author means this package."),
+    ("supply.unpinned-package", Review, "Runs whatever version of a package is newest",
+     "Without an exact version, an update by the package's owner, or by someone who took over the account, runs on your computer at once. It is only listed if the item does not run it by itself."),
+];
+
+pub(crate) fn all() -> Vec<Rule> {
+    let rule = |(id, severity, title, explanation): &Entry| Rule {
+        id: (*id).into(),
+        severity: *severity,
+        title: (*title).into(),
+        explanation: (*explanation).into(),
+    };
+    RULES.iter().map(rule).collect()
+}
+
+/// The usual severity, or `None` if there is no such rule.
+pub(crate) fn severity(id: &str) -> Option<Severity> {
+    RULES.iter().find(|rule| rule.0 == id).map(|rule| rule.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeSet, fs, path::Path};
+
+    use regex::Regex;
+
+    use super::*;
+
+    fn read(folder: &Path, out: &mut String) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                read(&path, out);
+            } else if !path.ends_with("rules.rs") {
+                out.push_str(&fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_has_every_rule_and_no_others() {
+        let mut source = String::new();
+        read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut source);
+        let groups: BTreeSet<_> = RULES.iter().map(|rule| rule.0.split_once('.').unwrap().0).collect();
+        let groups = groups.into_iter().collect::<Vec<_>>().join("|");
+        let pattern = Regex::new(&format!(r#""((?:{groups})\.[a-z-]+)""#)).unwrap();
+        let mut used: BTreeSet<_> =
+            pattern.captures_iter(&source).map(|found| found.get(1).unwrap().as_str()).collect();
+        // Names of files.
+        used.remove("settings.json");
+        used.remove("instructions.md");
+        let listed: Vec<_> = RULES.iter().map(|rule| rule.0).collect();
+        assert_eq!(used.into_iter().collect::<Vec<_>>(), listed);
+    }
+}

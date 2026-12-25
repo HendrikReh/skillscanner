@@ -1,26 +1,34 @@
 //! The checks. Each looks at the files in memory and never runs anything.
 
 mod autorun;
+mod behaviour;
+mod code;
 mod hidden;
+mod instructions;
 mod structure;
+mod supply;
+mod units;
 
 pub(crate) use autorun::words;
+pub(crate) use code::STACK;
 pub(crate) use structure::is_script;
 
 use std::{
     borrow::Cow,
     collections::{HashMap, hash_map::Entry},
+    sync::atomic::AtomicBool,
 };
 
 use skillscanner_api::{Ability, Check, Coverage, Finding, Gap, Severity};
 
 use crate::{
-    components::{Components, StartKind},
+    components::Components,
+    parse::line_at,
     tree::{File, Tree},
 };
 
-pub(crate) const CHECKS: [Check; 3] = [Check::Structure, Check::HiddenText, Check::AutoRun];
-pub(crate) const MISSING_CHECKS: [Check; 3] = [Check::Instructions, Check::Code, Check::SupplyChain];
+pub(crate) const CHECKS: [Check; 6] =
+    [Check::Structure, Check::HiddenText, Check::AutoRun, Check::Instructions, Check::Code, Check::SupplyChain];
 
 /// How many places a finding lists. The rest is only counted.
 const MAX_LOCATIONS: usize = 5;
@@ -32,12 +40,12 @@ pub(crate) struct Analysis {
 }
 
 /// `referenced`: the files are scripts that a settings entry calls, not files of the item itself.
-pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool) -> Analysis {
+pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool, cancel: &AtomicBool) -> Analysis {
     let mut findings = components.findings;
     let mut about_files = Vec::new();
     let gaps = tree.gaps.iter().chain(&tree.stopped).chain(&components.gaps).cloned().collect();
     let mut coverage = Coverage { gaps, ..Coverage::default() };
-    let mut missing = Vec::new();
+    let mut texts = Vec::new();
 
     about_files.extend(structure::links(tree, &mut coverage.gaps));
     for file in &tree.files {
@@ -53,11 +61,10 @@ pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool) -> 
                     coverage.gaps.push(Gap { path: file.path.clone(), reason: reason.into(), files: 0 });
                 }
                 findings.extend(hidden::text(&file.path, &text));
-                missing.extend(needed_checks(file, &text));
+                texts.push((file, text));
             }
             Kind::Media => coverage.identified += 1,
             Kind::Program(kind) => {
-                missing.push(Check::Code);
                 coverage.gaps.push(unread(file, format!("{kind}, contents not analysed")));
             }
             Kind::Archive(kind) => coverage.gaps.push(unread(file, format!("{kind}, not opened"))),
@@ -65,21 +72,67 @@ pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool) -> 
         }
     }
     findings.extend(grouped(about_files));
-    if !components.starts.is_empty() {
-        missing.push(Check::Code);
+    let followed = behaviour::follow(tree, &texts, &components.starts, cancel);
+    let mut about_text = Vec::new();
+    for (file, text) in &texts {
+        let role = units::role(&file.path, texts.len() == 1);
+        let code = followed.units.iter().find(|unit| unit.start.is_none() && unit.path == file.path);
+        let found = match (units::content(&file.path), code) {
+            (units::Content::Page, _) => instructions::page(&file.path, text, role),
+            (units::Content::Settings, _) => {
+                let settings = instructions::in_settings(text);
+                instructions::texts(&file.path, settings.iter().map(|(line, text)| (*line, text.as_str())), role)
+            }
+            (_, Some(unit)) => {
+                let texts = unit.out.texts.iter().map(|(line, text)| (*line, text.as_str()));
+                instructions::texts(&file.path, texts, role)
+            }
+            _ => continue,
+        };
+        about_text.push((file.path.as_str(), found.1));
+        findings.extend(found.0);
     }
-    if components.starts.iter().any(|start| start.kind == StartKind::Bundle || autorun::uses_runner(&start.command)) {
-        missing.push(Check::SupplyChain);
+    for (location, text) in &components.texts {
+        let line = location.line.unwrap_or(1);
+        for mut found in hidden::text(&location.path, text) {
+            found.locations = vec![location.clone()];
+            findings.push(found);
+        }
+        let (found, _) = instructions::texts(&location.path, [(line, text.as_str())], units::Role::Loaded);
+        findings.extend(found);
     }
-    let (starts, abilities) = autorun::check(tree, &components.starts, &components.grants);
+    let supply = supply::check(tree, &texts, &followed, &components.starts);
+    findings.extend(grouped(supply.findings));
+    coverage.gaps.extend(supply.gaps);
+    findings.extend(behaviour::broken_promise(&followed.units, description(&texts)));
+    findings.extend(behaviour::intent(&followed.units, &about_text));
+    let (starts, mut abilities) = autorun::check(&followed, &components.starts, &components.grants);
     findings.extend(starts);
+    findings.extend(grouped(followed.findings));
+    abilities.extend(components.abilities);
+    abilities.extend(followed.abilities);
+    abilities.extend(supply.abilities);
+    coverage.gaps.extend(followed.gaps);
 
-    missing.sort_unstable();
-    missing.dedup();
-    coverage.missing_checks = missing;
     coverage.files = coverage.analysed + coverage.identified + coverage.gaps.iter().map(|gap| gap.files).sum::<usize>();
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.confidence.cmp(&a.confidence)));
     Analysis { findings, abilities, coverage }
+}
+
+/// What the item says about itself: the `description` of its SKILL.md or manifest.
+fn description<'a>(texts: &'a [(&'a File, Cow<'a, str>)]) -> Option<(&'a str, u32, &'a str)> {
+    texts.iter().find_map(|(file, text)| {
+        let is_page = file.path == "SKILL.md" || file.path.ends_with("/SKILL.md");
+        let is_manifest = file.path.ends_with("plugin.json");
+        let rest = if is_page { text.strip_prefix("---")? } else { text };
+        let head = if is_page { rest.split("\n---").next()? } else { rest };
+        let start = head.find("description").filter(|_| is_page || is_manifest)?;
+        let offset = text.len() - rest.len() + start;
+        let found = &head[start..];
+        // A description can go on over several lines.
+        let end = found.char_indices().nth(1_500).map_or(found.len(), |(end, _)| end);
+        Some((file.path.as_str(), line_at(text, offset), &found[..end]))
+    })
 }
 
 pub(crate) enum Kind<'a> {
@@ -94,37 +147,6 @@ pub(crate) enum Kind<'a> {
 
 fn unread(file: &File, reason: String) -> Gap {
     Gap { path: file.path.clone(), reason, files: 1 }
-}
-
-/// Which of the missing checks this file would need.
-fn needed_checks(file: &File, text: &str) -> Option<Check> {
-    let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_lowercase();
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    const PACKAGES: [&str; 14] = [
-        "package.json",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "bun.lock",
-        "requirements.txt",
-        "pyproject.toml",
-        "uv.lock",
-        "poetry.lock",
-        "pipfile",
-        "cargo.toml",
-        "go.mod",
-        "gemfile",
-        "dockerfile",
-    ];
-    if PACKAGES.contains(&name.as_str()) {
-        Some(Check::SupplyChain)
-    } else if file.executable || text.starts_with("#!") || structure::is_script(extension) {
-        Some(Check::Code)
-    } else if matches!(extension, "md" | "mdx" | "mdc" | "txt" | "toml" | "") && !text.trim().is_empty() {
-        Some(Check::Instructions)
-    } else {
-        None
-    }
 }
 
 /// Merges equal findings about several files, so that they do not fill the report.
