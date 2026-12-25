@@ -72,9 +72,12 @@ impl Steps {
     }
 
     fn percent(&self) -> Option<f32> {
+        if self.total == 0 || self.fetching.is_some() {
+            return None;
+        }
         // Nobody has so many items that this matters.
         #[allow(clippy::cast_precision_loss)]
-        (self.total > 0 && self.fetching.is_none()).then(|| 100. * self.done as f32 / self.total as f32)
+        Some(100. * self.done as f32 / self.total as f32)
     }
 }
 
@@ -215,6 +218,12 @@ impl Render for Scan {
 #[cfg(test)]
 mod tests {
     use super::{Decision, EventKind, Steps};
+
+    #[test]
+    fn fetching_hides_progress_even_with_a_known_total() {
+        let steps = Steps { total: 4, done: 1, fetching: Some("https://git.example.com/a".into()), ..Steps::default() };
+        assert_eq!(steps.percent(), None);
+    }
 
     #[test]
     fn progress_follows_the_events() {

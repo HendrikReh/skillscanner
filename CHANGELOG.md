@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Fixed a Clippy 1.101 warning in the desktop app’s scan progress calculation.
+  The app still shows a loading indicator while fetching a repository or
+  waiting for the item count.
+
 ## [0.2.0](https://github.com/HendrikReh/skillscanner/releases/tag/v0.2.0) (2026-12-25)
 
 This release adds an Apple silicon app, disposable virtual machine trials and
