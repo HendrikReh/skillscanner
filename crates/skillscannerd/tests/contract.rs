@@ -14,8 +14,8 @@ use std::{
 
 use serde::Serialize;
 use skillscanner_api::{
-    API_VERSION, Agent, CompareRequest, CompareWith, Decision, Engine, Event, EventKind, InventoryQuery, JobId,
-    Outcome, RemoteSource, ScanRequest, Source,
+    API_VERSION, Action, ActionId, ActionRequest, Agent, CompareRequest, CompareWith, Decision, Engine, Event,
+    EventKind, InventoryQuery, JobId, Outcome, RemoteSource, ScanRequest, Source, data_folder,
 };
 use skillscanner_client::Service;
 use skillscanner_engine::{LocalEngine, Locations};
@@ -197,6 +197,72 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
         assert!(error.is_err());
         note("error", &error);
     }
+
+    let other = inventory.items.iter().find(|item| item.name == "other").unwrap().id.clone();
+    let install = |path: &str, item, agent| {
+        let source = Source::Local { paths: vec![world.path(path)] };
+        ActionRequest::Install { source, item, agent }
+    };
+    for request in [
+        ActionRequest::Quarantine { items: vec![other.clone()] },
+        ActionRequest::Undo { action: ActionId(1) },
+        ActionRequest::Disable { items: vec![plugin.id.clone()] },
+        ActionRequest::Undo { action: ActionId(2) },
+        install("folder/good", None, Agent::Codex),
+        ActionRequest::Undo { action: ActionId(3) },
+        install("folder/bad", None, Agent::Claude),
+        install("folder", None, Agent::Claude),
+        ActionRequest::Undo { action: ActionId(4) },
+        ActionRequest::Install {
+            source: Source::Remote(RemoteSource { url: world.url(), ..Default::default() }),
+            item: Some("0".into()),
+            agent: Agent::Claude,
+        },
+        ActionRequest::Approve { item: other, reason: "x".into() },
+        ActionRequest::Undo { action: ActionId(9) },
+    ] {
+        let job = engine.start_action(request).unwrap();
+        note("events", &finish(engine, job));
+        note("plan", &engine.plan(job));
+        let action = engine.apply(job).map(|action| Action { time: 0, ..action });
+        note("action", &action);
+        note("twice", &engine.apply(job).map(|_| ()));
+        note("not a report", &engine.report(job));
+    }
+    let mut history = engine.history().unwrap();
+    assert_eq!(history.actions.len(), 4);
+    history.actions.iter_mut().for_each(|action| action.time = 0);
+    note("history", &history);
+
+    let skill = |agent| Source::Skill { agent, name: "p:a".into(), project: Some(world.path("folder")) };
+    note("another agent", &engine.start_scan(ScanRequest { source: skill(Agent::Codex) }));
+    for source in [skill(Agent::Claude), Source::Items { ids: vec![plugin.id.clone(), "0".into()] }] {
+        let job = engine.start_scan(ScanRequest { source }).unwrap();
+        finish(engine, job);
+        let report = engine.report(job).unwrap();
+        assert_eq!(report.items.len(), 1);
+        note("report", &report);
+    }
+
+    let watch = engine.start_watch().unwrap();
+    let mut seen = 0;
+    let mut wait = |wanted: &dyn Fn(&EventKind) -> bool| {
+        loop {
+            for event in engine.events(watch, seen, LONG).unwrap() {
+                seen = event.seq;
+                if wanted(&event.kind) {
+                    return event.kind;
+                }
+            }
+        }
+    };
+    note("watching", &wait(&|kind| matches!(kind, EventKind::Watching { .. })));
+    world.write(&[("home/.claude/skills/late/SKILL.md", "---\nname: late\ndescription: c\n---\n")]);
+    note("changed", &wait(&|kind| matches!(kind, EventKind::Changed(_))));
+    engine.cancel(watch).unwrap();
+    wait(&|kind| *kind == EventKind::Finished);
+    fs::remove_dir_all(world.root.path().join("home/.claude/skills/late")).unwrap();
+    fs::remove_dir_all(data_folder(&world.root.path().join("home"))).unwrap();
 
     assert_eq!(engine.include_folder(&world.path("folder")), Ok(()));
     note("with the folder", &engine.inventory(&InventoryQuery::default()));

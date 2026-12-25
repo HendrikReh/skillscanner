@@ -146,6 +146,7 @@ mod tests {
             enabled: true,
             location: at("hooks.json", Some(1)),
             index: (0, 0),
+            place: Vec::new(),
         };
         let starts = [start("A", "x"), start("B", "x"), start("C", "y"), start("D", "x"), start("E", "x")];
         let (findings, abilities) = check(&Followed::default(), &starts, &[]);

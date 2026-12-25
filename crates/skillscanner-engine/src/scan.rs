@@ -14,6 +14,7 @@ use crate::{
     agents::{Content, Found, name_of},
     analyse::{self, words},
     components::Components,
+    install,
     split::Part,
     tree::{Tree, hex},
 };
@@ -86,6 +87,8 @@ pub(crate) fn describe(part: &Part, root: &str, commit: Option<&ResolvedSource>)
         linked_to: None,
         origin: commit.map(|commit| format!("{} @ {}", commit.url, commit.commit)),
         upstream: None,
+        actions: Vec::new(),
+        install_for: install::agents(part.kind, &part.tree),
     }
 }
 
@@ -98,12 +101,7 @@ pub(crate) fn report(
 ) -> ItemReport {
     let mut hash = Sha256::new();
     hash.update(tree.hash());
-    for start in &components.starts {
-        hash.update(format!("{:?}\0{}\0{}\0", start.kind, start.name, start.command));
-    }
-    for (_, text) in &components.texts {
-        hash.update(format!("{text}\0"));
-    }
+    components.hash(&mut hash);
     let analysis = analyse::analyse(tree, components, referenced, cancel);
     ItemReport {
         decision: decide(&analysis.findings, &analysis.coverage),
@@ -132,7 +130,7 @@ fn resolve(path: &Path) -> PathBuf {
 
 /// Scripts that a command in the user's own settings names by full path. Other files, such as a key
 /// passed as an argument, are left alone.
-fn called_scripts(command: &str) -> Vec<(PathBuf, String)> {
+pub(crate) fn called_scripts(command: &str) -> Vec<(PathBuf, String)> {
     let home = std::env::home_dir().unwrap_or_default();
     words(command)
         .filter_map(|word| {

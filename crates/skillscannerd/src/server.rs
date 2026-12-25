@@ -173,5 +173,10 @@ fn answer(engine: &dyn Host, request: Request) -> Result<Answer, Error> {
         }
         Request::Report(job) => Answer::Report(Box::new(engine.report(job)?)),
         Request::Comparison(job) => Answer::Comparison(Box::new(engine.comparison(job)?)),
+        Request::StartAction(request) => Answer::Job(engine.start_action(request)?),
+        Request::Plan(job) => Answer::Plan(Box::new(engine.plan(job)?)),
+        Request::Apply(job) => Answer::Action(Box::new(engine.apply(job)?)),
+        Request::History => Answer::History(engine.history()?),
+        Request::StartWatch => Answer::Job(engine.start_watch()?),
     })
 }

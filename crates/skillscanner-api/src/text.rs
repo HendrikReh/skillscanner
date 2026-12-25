@@ -26,9 +26,35 @@ pub fn visible(text: &str) -> String {
     out
 }
 
+/// How long ago this was. Both are seconds since 1970.
+pub fn ago(time: u64, now: u64) -> String {
+    let seconds = now.saturating_sub(time);
+    let (number, unit) = match seconds {
+        0..60 => return "just now".into(),
+        60..3_600 => (seconds / 60, "minute"),
+        3_600..86_400 => (seconds / 3_600, "hour"),
+        _ => (seconds / 86_400, "day"),
+    };
+    format!("{number} {unit}{} ago", if number == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::visible;
+    use super::{ago, visible};
+
+    #[test]
+    fn times() {
+        for (seconds, text) in [
+            (0, "just now"),
+            (60, "1 minute ago"),
+            (7_300, "2 hours ago"),
+            (90_000, "1 day ago"),
+            (864_000, "10 days ago"),
+        ] {
+            assert_eq!(ago(1_000, 1_000 + seconds), text);
+        }
+        assert_eq!(ago(5, 1), "just now");
+    }
 
     #[test]
     fn invisible_characters_are_written_out() {

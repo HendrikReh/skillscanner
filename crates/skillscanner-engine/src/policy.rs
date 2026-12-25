@@ -3,6 +3,8 @@
 //! A hostile item could edit this file. So it can never hide anything: every change is part of the
 //! report, a block is only accepted for exactly one content, and nothing makes up for parts that
 //! were not checked. A policy inside a scanned item has no effect.
+//!
+//! What the user approves in a client is kept in the [`Store`], with the same limits.
 
 use std::{
     collections::BTreeMap,
@@ -12,7 +14,7 @@ use std::{
 use serde::Deserialize;
 use skillscanner_api::{ItemReport, PolicyChange, Severity};
 
-use crate::{agents::Locations, config, rules, scan::decide};
+use crate::{agents::Locations, config, rules, scan::decide, store::Store};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Policy {
@@ -48,15 +50,23 @@ impl Policy {
     pub fn read(locations: &Locations, path: Option<&Path>) -> Result<Self, String> {
         let file = path.map_or_else(|| locations.config_file().with_file_name("policy.yaml"), Path::to_owned);
         let explain = |error: String| format!("the policy {}: {error}", file.display());
-        let Some(text) = config::read_file::<Text>(&file, path.is_some()).map_err(explain)? else {
-            return Ok(Self::default());
-        };
-        let policy = Self {
-            rules: text.rules.unwrap_or_default(),
-            accept: text.accept.unwrap_or_default(),
-            file: Some(file.clone()),
-        };
-        policy.check().map_err(explain)?;
+        let text = config::read_file::<Text>(&file, path.is_some()).map_err(explain)?;
+        let mut policy = Self { file: text.is_some().then(|| file.clone()), ..Self::default() };
+        if let Some(text) = text {
+            policy.rules = text.rules.unwrap_or_default();
+            policy.accept = text.accept.unwrap_or_default();
+            policy.check().map_err(explain)?;
+        }
+        // A file that the user names is the whole policy, so that it gives the same result anywhere.
+        if path.is_none() {
+            let approved = Store::at(&locations.data).accepted().into_iter();
+            policy.accept.extend(approved.map(|(item, content, rules, reason)| Accepted {
+                item,
+                content,
+                rules,
+                reason,
+            }));
+        }
         Ok(policy)
     }
 

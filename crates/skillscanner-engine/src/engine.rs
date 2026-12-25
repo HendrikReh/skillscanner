@@ -13,13 +13,14 @@ use std::{
 };
 
 use skillscanner_api::{
-    API_VERSION, Agent, Capabilities, CompareRequest, CompareWith, Comparison, Contents, Decision, Engine, Error,
-    Event, EventKind, Inventory, InventoryQuery, Item, ItemReport, JobId, Pointer, Problem, RemoteSource, Report,
-    ResolvedSource, ScanRequest, Source, Status, Version,
+    API_VERSION, Action, ActionPlan, ActionRequest, Agent, Capabilities, CompareRequest, CompareWith, Comparison,
+    Contents, Decision, Engine, Error, Event, EventKind, History, Inventory, InventoryQuery, Item, ItemKind,
+    ItemReport, JobId, Pointer, Problem, RemoteSource, Report, ResolvedSource, ScanRequest, Source, Status, Version,
 };
 
 use crate::{
-    agents::{Content, Discovery, Found, Locations, discover, name_of},
+    actions::{self, Prepared},
+    agents::{Content, Discovery, Found, Locations, claude, discover, name_of},
     analyse::{CHECKS, STACK},
     compare::{Side, compare},
     components::Components,
@@ -30,6 +31,8 @@ use crate::{
     rules,
     scan::{describe, read, read_local, report, scan},
     split::{Part, Split, has_manifest, part, split, tree_offers},
+    store::Store,
+    watch::watch,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -40,11 +43,27 @@ const MAX_WORKERS: usize = 6;
 
 /// Reads the config file and the policy again for every request, so that a change counts at once.
 pub struct LocalEngine {
+    files: Files,
+    is_offline: bool,
+    jobs: Mutex<Jobs>,
+}
+
+/// What the user can change while the engine is running.
+#[derive(Clone)]
+pub(crate) struct Files {
     locations: Locations,
     config: Option<PathBuf>,
     policy: Option<PathBuf>,
-    is_offline: bool,
-    jobs: Mutex<Jobs>,
+}
+
+impl Files {
+    pub fn locations(&self) -> Result<Locations, Error> {
+        self.locations.clone().with_config(self.config.as_deref()).map_err(Error::InvalidRequest)
+    }
+
+    pub fn policy(&self, locations: &Locations) -> Result<Policy, Error> {
+        Policy::read(locations, self.policy.as_deref()).map_err(Error::InvalidRequest)
+    }
 }
 
 struct Jobs {
@@ -53,23 +72,36 @@ struct Jobs {
 }
 
 #[derive(Default)]
-struct Job {
+pub(crate) struct Job {
     state: Mutex<State>,
     changed: Condvar,
-    cancel: AtomicBool,
+    pub cancel: AtomicBool,
     policy: Policy,
+    /// It goes on until nobody is interested any more.
+    is_watch: bool,
 }
 
 #[derive(Default)]
 struct State {
     events: Vec<Event>,
     result: Option<Result<Done, Error>>,
+    /// The number of events that the client has, and when it last asked for more.
+    seen: u64,
+    asked: Option<Instant>,
 }
 
 #[derive(Clone)]
 enum Done {
     Scan(Box<Report>),
     Compare(Box<Comparison>),
+    Action(Arc<Planned>),
+    Watch,
+}
+
+struct Planned {
+    plan: ActionPlan,
+    /// `None` once it was carried out.
+    prepared: Mutex<Option<Prepared>>,
 }
 
 impl LocalEngine {
@@ -79,13 +111,13 @@ impl LocalEngine {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let last = u64::try_from(now.as_millis()).unwrap_or_default();
         let jobs = Mutex::new(Jobs { last, known: BTreeMap::new() });
-        Self { locations, config: None, policy: None, is_offline: false, jobs }
+        Self { files: Files { locations, config: None, policy: None }, is_offline: false, jobs }
     }
 
     /// Reads these files instead of the usual ones. Unlike those, they must exist.
     #[must_use]
     pub fn with_files(self, config: Option<PathBuf>, policy: Option<PathBuf>) -> Self {
-        Self { config, policy, ..self }
+        Self { files: Files { config, policy, ..self.files }, ..self }
     }
 
     /// Refuses every request that would need the network.
@@ -95,7 +127,7 @@ impl LocalEngine {
     }
 
     pub fn is_busy(&self) -> bool {
-        lock(&self.jobs).known.values().any(|job| !job.is_finished())
+        lock(&self.jobs).known.values().any(|job| !job.is_finished() && !job.is_watch)
     }
 
     /// Cancels all jobs and waits for them, so that no temporary folder is left behind.
@@ -109,10 +141,6 @@ impl LocalEngine {
         }
     }
 
-    fn locations(&self) -> Result<Locations, Error> {
-        self.locations.clone().with_config(self.config.as_deref()).map_err(Error::InvalidRequest)
-    }
-
     fn check_online(&self) -> Result<(), Error> {
         if self.is_offline {
             return Err(Error::InvalidRequest("This needs the network, but offline mode is on.".into()));
@@ -124,14 +152,22 @@ impl LocalEngine {
         &self,
         work: impl FnOnce(&Job, &Locations) -> Result<Done, Error> + Send + 'static,
     ) -> Result<JobId, Error> {
-        let locations = self.locations()?;
-        let policy = Policy::read(&locations, self.policy.as_deref()).map_err(Error::InvalidRequest)?;
-        let job = Arc::new(Job { policy, ..Job::default() });
+        let locations = self.files.locations()?;
+        let policy = self.files.policy(&locations)?;
+        self.start_job(Job { policy, ..Job::default() }, move |job| work(job, &locations))
+    }
+
+    fn start_job(
+        &self,
+        job: Job,
+        work: impl FnOnce(&Job) -> Result<Done, Error> + Send + 'static,
+    ) -> Result<JobId, Error> {
+        let job = Arc::new(job);
         let id = lock(&self.jobs).add(job.clone());
         let running = job.clone();
         let run = move || {
             let job = running;
-            let result = catch_unwind(AssertUnwindSafe(|| work(&job, &locations)))
+            let result = catch_unwind(AssertUnwindSafe(|| work(&job)))
                 .unwrap_or_else(|_| Err(Error::Internal("the scan crashed".into())));
             lock(&job.state).result = Some(result);
             job.send(EventKind::Finished);
@@ -146,6 +182,13 @@ impl LocalEngine {
 
     fn job(&self, id: JobId) -> Result<Arc<Job>, Error> {
         lock(&self.jobs).known.get(&id).cloned().ok_or(Error::UnknownJob)
+    }
+
+    fn planned(&self, id: JobId) -> Result<Arc<Planned>, Error> {
+        match lock(&self.job(id)?.state).result.clone().unwrap_or(Err(Error::NotFinished))? {
+            Done::Action(planned) => Ok(planned),
+            _ => Err(Error::InvalidRequest("This job is not an action.".into())),
+        }
     }
 }
 
@@ -173,7 +216,7 @@ impl Engine for LocalEngine {
     }
 
     fn inventory(&self, query: &InventoryQuery) -> Result<Inventory, Error> {
-        let mut discovery = discover(&self.locations()?, query, &AtomicBool::new(false));
+        let mut discovery = discover(&self.files.locations()?, query, &AtomicBool::new(false));
         let left_out = select(&mut discovery, query);
         let Discovery { found, problems, moved, not_searched, .. } = discovery;
         let items = found.into_iter().map(|found| found.item).collect();
@@ -186,15 +229,21 @@ impl Engine for LocalEngine {
     }
 
     fn include_folder(&self, path: &str) -> Result<(), Error> {
-        let file = self.config.clone().unwrap_or_else(|| self.locations.config_file());
-        config::include(&self.locations.home, &file, Path::new(path)).map_err(Error::InvalidRequest)
+        let Files { locations, config, .. } = &self.files;
+        let file = config.clone().unwrap_or_else(|| locations.config_file());
+        config::include(&locations.home, &file, Path::new(path)).map_err(Error::InvalidRequest)
     }
 
     fn start_scan(&self, request: ScanRequest) -> Result<JobId, Error> {
         match &request.source {
             Source::Local { paths } => check_paths(paths)?,
             Source::Remote(_) => self.check_online()?,
-            Source::Installed(_) => {}
+            Source::Installed(_) | Source::Items { .. } => {}
+            Source::Skill { agent: Agent::Claude, .. } => {}
+            Source::Skill { agent, .. } => {
+                let message = format!("It is not known what {} loads for the name of a skill.", agent.label());
+                return Err(Error::InvalidRequest(message));
+            }
         }
         self.start(|job, locations| Ok(Done::Scan(Box::new(job.scan(locations, request.source)?))))
     }
@@ -213,7 +262,9 @@ impl Engine for LocalEngine {
         let job = self.job(id)?;
         let seen = usize::try_from(after).unwrap_or(usize::MAX);
         let nothing_new = |state: &mut State| state.events.len() <= seen && state.result.is_none();
-        let state = lock(&job.state);
+        let mut state = lock(&job.state);
+        state.asked = Some(Instant::now());
+        state.seen = state.seen.max(after);
         let (state, _) =
             job.changed.wait_timeout_while(state, wait, nothing_new).unwrap_or_else(PoisonError::into_inner);
         Ok(state.events.get(seen..).unwrap_or_default().to_vec())
@@ -227,24 +278,68 @@ impl Engine for LocalEngine {
     fn report(&self, id: JobId) -> Result<Report, Error> {
         match lock(&self.job(id)?.state).result.clone().unwrap_or(Err(Error::NotFinished))? {
             Done::Scan(report) => Ok(*report),
-            Done::Compare(_) => Err(Error::InvalidRequest("This job is a comparison.".into())),
+            _ => Err(Error::InvalidRequest("This job is not a scan.".into())),
         }
     }
 
     fn comparison(&self, id: JobId) -> Result<Comparison, Error> {
         match lock(&self.job(id)?.state).result.clone().unwrap_or(Err(Error::NotFinished))? {
             Done::Compare(comparison) => Ok(*comparison),
-            Done::Scan(_) => Err(Error::InvalidRequest("This job is a scan.".into())),
+            _ => Err(Error::InvalidRequest("This job is not a comparison.".into())),
         }
+    }
+
+    fn start_action(&self, request: ActionRequest) -> Result<JobId, Error> {
+        if let ActionRequest::Install { source, .. } = &request {
+            match source {
+                Source::Remote(_) => self.check_online()?,
+                Source::Local { paths } if paths.len() == 1 => check_paths(paths)?,
+                _ => return Err(Error::InvalidRequest("Name one repository, folder or file to install from.".into())),
+            }
+        }
+        self.start(|job, locations| {
+            let prepared = job.prepare(locations, request)?;
+            Ok(Done::Action(Arc::new(Planned { plan: prepared.plan.clone(), prepared: Mutex::new(Some(prepared)) })))
+        })
+    }
+
+    fn plan(&self, id: JobId) -> Result<ActionPlan, Error> {
+        Ok(self.planned(id)?.plan.clone())
+    }
+
+    fn apply(&self, id: JobId) -> Result<Action, Error> {
+        let prepared = lock(&self.planned(id)?.prepared).take();
+        let prepared = prepared.ok_or(Error::InvalidRequest("This was done already, or it has failed.".into()))?;
+        let record = prepared.apply(&self.files.locations()?).map_err(Error::InvalidRequest)?;
+        Ok(Action::from(&record))
+    }
+
+    fn history(&self) -> Result<History, Error> {
+        Ok(Store::at(&self.files.locations.data).history())
+    }
+
+    fn start_watch(&self) -> Result<JobId, Error> {
+        // Later mistakes in the user's files are temporary, but the first one should be seen.
+        self.files.policy(&self.files.locations()?)?;
+        let files = self.files.clone();
+        self.start_job(Job { is_watch: true, ..Job::default() }, move |job| watch(job, &files).map(|()| Done::Watch))
     }
 }
 
 impl Job {
-    fn send(&self, kind: EventKind) {
+    /// Returns the number of the event.
+    pub fn send(&self, kind: EventKind) -> u64 {
         let mut state = lock(&self.state);
         let seq = state.events.len() as u64 + 1;
         state.events.push(Event { seq, kind });
         self.changed.notify_all();
+        seq
+    }
+
+    /// How many events the client has received, and how long ago it asked for more.
+    pub fn attention(&self) -> (u64, Option<Duration>) {
+        let state = lock(&self.state);
+        (state.seen, state.asked.map(|asked| asked.elapsed()))
     }
 
     fn scan(&self, locations: &Locations, source: Source) -> Result<Report, Error> {
@@ -253,8 +348,20 @@ impl Job {
                 let mut discovery = discover(locations, &query, &self.cancel);
                 let left_out = select(&mut discovery, &query);
                 let Discovery { found, problems, moved, not_searched, .. } = discovery;
-                let items = self.scan_all(found);
+                let items = self.scan_all(found, &self.policy);
                 Ok(Report { left_out, problems, moved, not_searched, ..self.finish(items) })
+            }
+            Source::Items { ids } => {
+                let mut found = actions::installed(locations);
+                found.retain(|found| ids.contains(&found.item.id));
+                Ok(self.finish(self.scan_all(found, &self.policy)))
+            }
+            Source::Skill { name, project, .. } => {
+                let project = project.map(PathBuf::from);
+                let Discovery { found, problems, not_searched, .. } =
+                    claude::used(locations, &name, project, &self.cancel);
+                let items = self.scan_all(found, &self.policy);
+                Ok(Report { problems, not_searched, ..self.finish(items) })
             }
             Source::Local { paths } => self.scan_local(&paths),
             Source::Remote(source) => self.scan_remote(&source),
@@ -289,10 +396,18 @@ impl Job {
     }
 
     fn scan_remote(&self, source: &RemoteSource) -> Result<Report, Error> {
-        let repository = match self.fetch(source) {
+        let (split, commit) = match self.split_remote(source) {
             Err(_) if self.is_cancelled() => return Ok(self.finish(Vec::new())),
-            repository => repository?,
+            result => result?,
         };
+        let mut items = Vec::new();
+        let mut elsewhere = Vec::new();
+        self.scan_parts(split, &commit.url, Some(&commit), &mut items, &mut elsewhere);
+        Ok(Report { elsewhere, commit: Some(commit), ..self.finish(items) })
+    }
+
+    fn split_remote(&self, source: &RemoteSource) -> Result<(Split, ResolvedSource), Error> {
+        let repository = self.fetch(source)?;
         let commit = &repository.source;
         let only = commit.path.as_ref().map(|path| format!("{path}/")).unwrap_or_default();
         let folders: Vec<&str> = match &commit.path {
@@ -304,11 +419,83 @@ impl Job {
         if !tree.has_folder(&only) && tree.stopped.is_none() {
             return Err(no_folder(commit));
         }
-        let mut items = Vec::new();
-        let mut elsewhere = Vec::new();
-        let split = split(&tree, &repository_name(&commit.url), &only);
-        self.scan_parts(split, &commit.url, Some(commit), &mut items, &mut elsewhere);
-        Ok(Report { elsewhere, commit: Some(commit.clone()), ..self.finish(items) })
+        Ok((split(&tree, &repository_name(&commit.url), &only), commit.clone()))
+    }
+
+    fn prepare(&self, locations: &Locations, request: ActionRequest) -> Result<Prepared, Error> {
+        match request {
+            ActionRequest::Quarantine { items } => actions::quarantine(locations, &items),
+            ActionRequest::Disable { items } => actions::disable(locations, &items),
+            ActionRequest::Guard { agent, program, arguments } => {
+                actions::guard(locations, agent, &program, &arguments)
+            }
+            ActionRequest::Undo { action } => actions::undo(locations, action),
+            ActionRequest::Approve { item, reason } => {
+                let mut found = actions::installed(locations);
+                found.retain(|found| found.item.id == item);
+                let report = self.scan_all(found, &self.policy).pop();
+                let report = report.ok_or_else(|| format!("No installed item has the ID {item}."));
+                report.and_then(|report| actions::approve(report, &reason))
+            }
+            ActionRequest::Install { source, item, agent } => {
+                return self.prepare_install(locations, source, item, agent);
+            }
+        }
+        .map_err(Error::InvalidRequest)
+    }
+
+    fn prepare_install(
+        &self,
+        locations: &Locations,
+        source: Source,
+        wanted: Option<String>,
+        agent: Agent,
+    ) -> Result<Prepared, Error> {
+        let invalid = |message: &str| Err(Error::InvalidRequest(message.into()));
+        let (split, root, commit) = match source {
+            Source::Remote(source) => {
+                let (split, commit) = self.split_remote(&source)?;
+                (split, commit.url.clone(), Some(commit))
+            }
+            Source::Local { paths } => {
+                let Some(path) = distinct(&paths).pop() else { return invalid("Name a folder or file.") };
+                let root = path.to_string_lossy().into_owned();
+                let tree = read_local(&path, &self.cancel)
+                    .map_err(|error| Error::InvalidRequest(format!("{root} could not be opened: {error}")))?;
+                (split(&tree, &name_of(&path), ""), root, None)
+            }
+            _ => return invalid("Only new items can be installed."),
+        };
+        let mut parts = split.parts;
+        match &wanted {
+            Some(id) => parts.retain(|part| &describe(part, &root, commit.as_ref()).id == id),
+            // Loose files around a single skill are no reason to ask.
+            None => parts.retain(|part| part.kind != ItemKind::Folder),
+        }
+        let count = parts.len();
+        let (Some(part), 1) = (parts.pop(), count) else {
+            return invalid(match (wanted, count) {
+                (Some(_), _) => "It is no longer there. Scan the source again.",
+                (None, 0) => "There is no skill or plugin in it.",
+                (None, _) => "There are several skills or plugins in it. Name one.",
+            });
+        };
+        let is_added = |path: &str| MARKETPLACES.iter().any(|name| path.ends_with(name));
+        let leaves_out = part.components.starts.iter().any(|start| is_added(&start.location.path));
+        // Without what only counts in the marketplace, or while someone works in the folder.
+        let components = Components::of_tree(&part.tree, false, &[]);
+        let part = Part { components, ..part };
+        let item = describe(&part, &root, commit.as_ref());
+        self.send(EventKind::Started { items: 1 });
+        self.send(EventKind::ItemStarted { index: 0, id: item.id.clone(), name: item.name.clone() });
+        let mut checked = report(item, &part.tree, part.components, false, &self.cancel);
+        self.policy.apply(&mut checked);
+        self.send(EventKind::ItemFinished { index: 0, decision: checked.decision });
+        if self.is_cancelled() {
+            return invalid("It was stopped.");
+        }
+        actions::install(locations, &part.name, part.kind, part.tree, checked, agent, leaves_out)
+            .map_err(Error::InvalidRequest)
     }
 
     fn fetch(&self, source: &RemoteSource) -> Result<Repository, Error> {
@@ -482,11 +669,12 @@ impl Job {
         lock(&self.state).result.is_some()
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn scan_all(&self, found: Vec<Found>) -> Vec<ItemReport> {
+    /// In the order of `found`. If the job is cancelled, some are missing.
+    pub fn scan_all(&self, found: Vec<Found>, policy: &Policy) -> Vec<ItemReport> {
         self.send(EventKind::Started { items: found.len() });
         // The same folder is often installed in several agents. Read it once.
         let mut groups: Vec<Vec<(usize, Found)>> = Vec::new();
@@ -517,7 +705,7 @@ impl Job {
                         Some(first) => ItemReport { item: found.item, ..first.clone() },
                         None => scan(found, &self.cancel),
                     };
-                    self.policy.apply(&mut report);
+                    policy.apply(&mut report);
                     self.send(EventKind::ItemFinished { index, decision: report.decision });
                     lock(&reports).insert(index, report.clone());
                     first.get_or_insert(report);

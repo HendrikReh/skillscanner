@@ -15,6 +15,8 @@ use gpui_kit::{
 use skillscanner_api::{Error, visible};
 
 use crate::{
+    actions::{ActionDialog, Done, Start},
+    activity::{Activity, Ask, CheckInstalled, Noticed},
     compare::{Compare, PickItem},
     engine::Shared,
     folders::{FolderDialog, FolderIncluded, ScanFolders},
@@ -33,7 +35,18 @@ const ICON: &[u8] = include_bytes!("../../branding/skillscanner-app-icon.svg");
 
 actions!(
     skillscanner,
-    [Quit, CloseWindow, CheckAgain, OpenFolders, Find, ShowInstalled, ShowRemote, ShowFolders, ShowCompare]
+    [
+        Quit,
+        CloseWindow,
+        CheckAgain,
+        OpenFolders,
+        Find,
+        ShowInstalled,
+        ShowRemote,
+        ShowFolders,
+        ShowCompare,
+        ShowActivity
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -47,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-2", ShowRemote, None),
         KeyBinding::new("cmd-3", ShowFolders, None),
         KeyBinding::new("cmd-4", ShowCompare, None),
+        KeyBinding::new("cmd-5", ShowActivity, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus([
@@ -62,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
             MenuItem::action("Remote", ShowRemote),
             MenuItem::action("Folders", ShowFolders),
             MenuItem::action("Compare", ShowCompare),
+            MenuItem::action("Activity", ShowActivity),
             MenuItem::separator(),
             MenuItem::action("Search the List", Find),
         ]),
@@ -74,14 +89,16 @@ enum View {
     Remote,
     Folders,
     Compare,
+    Activity,
 }
 
 impl View {
-    const ALL: [(Self, &'static str); 4] = [
+    const ALL: [(Self, &'static str); 5] = [
         (Self::Installed, "Installed"),
         (Self::Remote, "Remote"),
         (Self::Folders, "Folders"),
         (Self::Compare, "Compare"),
+        (Self::Activity, "Activity"),
     ];
 }
 
@@ -102,7 +119,7 @@ pub struct MainWindow {
 enum State {
     Starting(#[allow(dead_code)] Task<()>),
     Failed(SharedString),
-    Ready(Views),
+    Ready(Box<Views>),
 }
 
 struct Views {
@@ -111,7 +128,9 @@ struct Views {
     remote: Entity<Remote>,
     folders: Entity<Folders>,
     compare: Entity<Compare>,
+    activity: Entity<Activity>,
     dialog: Entity<FolderDialog>,
+    actions: Entity<ActionDialog>,
     _events: Vec<Subscription>,
 }
 
@@ -162,6 +181,7 @@ impl MainWindow {
         on(window, cx, |this, _: &ShowRemote, _, cx| this.show(View::Remote, cx));
         on(window, cx, |this, _: &ShowFolders, _, cx| this.show(View::Folders, cx));
         on(window, cx, |this, _: &ShowCompare, _, cx| this.show(View::Compare, cx));
+        on(window, cx, |this, _: &ShowActivity, _, cx| this.show(View::Activity, cx));
         this
     }
 
@@ -171,7 +191,7 @@ impl MainWindow {
             let engine = cx.background_spawn(async move { connect() }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.state = match engine {
-                    Ok(engine) => State::Ready(Views::new(&engine, &this.paths, window, cx)),
+                    Ok(engine) => State::Ready(Box::new(Views::new(&engine, &this.paths, window, cx))),
                     Err(error) => State::Failed(visible(&error.to_string()).into()),
                 };
                 if !this.given.is_empty() && this.views().is_some() {
@@ -192,8 +212,22 @@ impl MainWindow {
     }
 
     fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        let is_activity = [self.view, view].contains(&View::Activity);
+        if let Some(views) = self.views().filter(|_| is_activity) {
+            views.activity.clone().update(cx, |activity, cx| {
+                activity.mark_seen();
+                activity.load(cx);
+            });
+        }
         self.view = view;
         cx.notify();
+    }
+
+    /// Shows what would change. The user decides whether to do it.
+    fn ask(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(views) = self.views() {
+            ActionDialog::open(&views.actions.clone(), start, window, cx);
+        }
     }
 
     fn pick_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -227,9 +261,13 @@ impl MainWindow {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let entry = |id: SharedString, label: &'static str| {
-            Button::new(id).ghost().w_full().accessibility_label(label).child(div().w_full().child(label))
+        let entry = |id: SharedString, label: SharedString| {
+            Button::new(id).ghost().w_full().accessibility_label(label.clone()).child(div().w_full().child(label))
         };
+        let unseen = self.views().map_or(0, |views| views.activity.read(cx).unseen());
+        let is_news = unseen > 0 && self.view != View::Activity;
+        let activity: SharedString =
+            if is_news { format!("Activity · {unseen} new").into() } else { "Activity".into() };
         let name = h_flex()
             .gap_2()
             .pb_4()
@@ -246,13 +284,14 @@ impl MainWindow {
             .border_color(cx.theme().sidebar_border)
             .child(name)
             .children(View::ALL.map(|(view, label)| {
-                entry(format!("view-{label}").into(), label)
+                let name = if view == View::Activity { activity.clone() } else { label.into() };
+                entry(format!("view-{label}").into(), name)
                     .selected(self.view == view)
                     .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
             }))
             .child(div().flex_1())
             .children(self.views().map(|views| ui::note(views.version.clone(), cx).px_3().text_xs()))
-            .child(entry("theme".into(), "Switch theme").on_click(|_, window, cx| {
+            .child(entry("theme".into(), "Switch theme".into()).on_click(|_, window, cx| {
                 let next = if cx.theme().is_dark() { ThemeMode::Light } else { ThemeMode::Dark };
                 Theme::change(next, Some(window), cx);
             }))
@@ -268,7 +307,9 @@ impl Views {
         let remote = cx.new(|cx| Remote::new(e(), r(), p(), window, cx));
         let folders = cx.new(|cx| Folders::new(e(), r(), p(), window, cx));
         let compare = cx.new(|cx| Compare::new(e(), p(), window, cx));
+        let activity = cx.new(|cx| Activity::new(e(), p(), cx));
         let dialog = cx.new(|_| FolderDialog::new(e(), p()));
+        let actions = cx.new(|cx| ActionDialog::new(e(), p(), window, cx));
         let mut events = vec![
             cx.subscribe_in(&installed, window, |this, _, _: &PickFolders, window, cx| this.pick_folders(window, cx)),
             cx.subscribe_in(&folders, window, |this, _, _: &PickFolders, window, cx| this.pick_folders(window, cx)),
@@ -284,6 +325,22 @@ impl Views {
                     views.installed.clone().update(cx, |installed, cx| installed.check(cx));
                 }
             }),
+            cx.subscribe(&activity, |this, _, noticed: &Noticed, cx| {
+                if let Some(views) = this.views() {
+                    let change = noticed.0.clone();
+                    views.installed.clone().update(cx, |installed, cx| installed.notice(change, cx));
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&activity, |this, _, _: &CheckInstalled, cx| this.check_again(cx)),
+            cx.subscribe_in(&activity, window, |this, _, ask: &Ask, window, cx| this.ask(ask.0.clone(), window, cx)),
+            cx.subscribe(&actions, |this, _, _: &Done, cx| {
+                if let Some(views) = this.views() {
+                    let (installed, activity) = (views.installed.clone(), views.activity.clone());
+                    installed.update(cx, |installed, cx| installed.check(cx));
+                    activity.update(cx, |activity, cx| activity.done(cx));
+                }
+            }),
         ];
         let scans =
             [installed.read(cx).scan().clone(), remote.read(cx).scan().clone(), folders.read(cx).scan().clone()];
@@ -296,6 +353,12 @@ impl Views {
                     this.show(View::Remote, cx);
                 }
             }));
+            events.push(cx.subscribe_in(&pane, window, move |this, _, act: &report::Act, window, cx| {
+                let source = act.1.first().and_then(|item| scan.read(cx).source_of(item, cx));
+                if let Some(start) = Start::new(act.0, &act.1, source) {
+                    this.ask(start, window, cx);
+                }
+            }));
             events.push(cx.subscribe_in(&pane, window, |this, _, event: &report::Compare, window, cx| {
                 if let Some(views) = this.views() {
                     views.compare.clone().update(cx, |compare, cx| compare.show(event.0.clone(), window, cx));
@@ -304,7 +367,7 @@ impl Views {
             }));
         }
         let version = format!("Version {}", visible(&capabilities.engine_version)).into();
-        Self { version, installed, remote, folders, compare, dialog, _events: events }
+        Self { version, installed, remote, folders, compare, activity, dialog, actions, _events: events }
     }
 
     fn scan(&self, view: View, cx: &App) -> Option<Entity<Scan>> {
@@ -312,7 +375,7 @@ impl Views {
             View::Installed => Some(self.installed.read(cx).scan().clone()),
             View::Remote => Some(self.remote.read(cx).scan().clone()),
             View::Folders => Some(self.folders.read(cx).scan().clone()),
-            View::Compare => None,
+            View::Compare | View::Activity => None,
         }
     }
 }
@@ -332,6 +395,7 @@ impl Render for MainWindow {
                 View::Remote => views.remote.clone().into_any_element(),
                 View::Folders => views.folders.clone().into_any_element(),
                 View::Compare => views.compare.clone().into_any_element(),
+                View::Activity => views.activity.clone().into_any_element(),
             },
         };
         h_flex()

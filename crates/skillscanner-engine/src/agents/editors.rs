@@ -25,9 +25,13 @@ const EDITORS: [(&str, &str); 7] = [
     (".antigravity-ide", "Antigravity IDE"),
 ];
 
+/// The folders for the extensions of each editor.
+pub(super) fn roots(locations: &Locations) -> impl Iterator<Item = (PathBuf, &'static str)> {
+    EDITORS.into_iter().map(|(folder, editor)| (locations.editors.join(folder).join("extensions"), editor))
+}
+
 pub(super) fn editors(locations: &Locations, out: &mut Discovery) {
-    for (folder, editor) in EDITORS {
-        let root = locations.editors.join(folder).join("extensions");
+    for (root, editor) in roots(locations) {
         let all = folders(&root, true);
         if all.is_empty() {
             continue;

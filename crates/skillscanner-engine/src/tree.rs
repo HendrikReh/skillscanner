@@ -6,7 +6,7 @@
 use std::{
     collections::HashSet,
     fs::{self, OpenOptions},
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Write as _},
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Component, Path, PathBuf},
     sync::{
@@ -60,7 +60,7 @@ impl Tree {
         let mut tree = Self::default();
         match root.canonicalize() {
             Ok(root) => tree.walk(&root, &root, 0, cancel),
-            Err(error) => tree.gap(".", format!("the folder could not be opened: {error}"), 0),
+            Err(error) => tree.gap(".", format!("the folder could not be opened: {error}"), 1),
         }
         tree.sorted()
     }
@@ -69,15 +69,15 @@ impl Tree {
     pub fn from_parts(root: &Path, parts: &[String], cancel: &AtomicBool) -> Self {
         let mut tree = Self::default();
         let Ok(root) = root.canonicalize() else {
-            tree.gap(".", "the folder could not be opened".into(), 0);
+            tree.gap(".", "the folder could not be opened".into(), 1);
             return tree;
         };
         for part in parts {
             match root.join(part).canonicalize() {
-                Ok(path) if !path.starts_with(&root) => tree.gap(part, "leads to another folder; not read".into(), 0),
+                Ok(path) if !path.starts_with(&root) => tree.gap(part, "leads to another folder; not read".into(), 1),
                 Ok(path) if path.is_dir() => tree.walk(&root, &path, 0, cancel),
                 Ok(path) => tree.add(relative(&root, &path), &path),
-                Err(error) => tree.gap(part, format!("could not be opened: {error}"), 0),
+                Err(error) => tree.gap(part, format!("could not be opened: {error}"), 1),
             }
         }
         tree.sorted()
@@ -132,9 +132,10 @@ impl Tree {
         Ok(tree.sorted())
     }
 
-    /// Lookups rely on the order.
+    /// Lookups rely on the order, and equal contents must have equal hashes.
     pub fn sorted(mut self) -> Self {
         self.files.sort_by(|a, b| a.path.cmp(&b.path));
+        self.links.sort_by(|a, b| a.path.cmp(&b.path));
         self
     }
 
@@ -147,11 +148,11 @@ impl Tree {
     fn walk(&mut self, root: &Path, dir: &Path, depth: usize, cancel: &AtomicBool) {
         let name = relative(root, dir);
         if depth > MAX_DEPTH {
-            return self.gap(&name, "folders are nested too deeply".into(), 0);
+            return self.gap(&name, "folders are nested too deeply".into(), 1);
         }
         let mut entries = match fs::read_dir(dir).and_then(|dir| dir.collect::<Result<Vec<_>, _>>()) {
             Ok(entries) => entries,
-            Err(error) => return self.gap(&name, format!("could not be opened: {error}"), 0),
+            Err(error) => return self.gap(&name, format!("could not be opened: {error}"), 1),
         };
         entries.sort_by_key(fs::DirEntry::file_name);
         for entry in entries {
@@ -186,7 +187,7 @@ impl Tree {
 
     /// Records why the reading ended early. Only the first reason counts.
     pub fn stop(&mut self, name: &str, reason: &str) {
-        self.stopped.get_or_insert_with(|| Gap { path: name.to_owned(), reason: reason.to_owned(), files: 0 });
+        self.stopped.get_or_insert_with(|| Gap { path: name.to_owned(), reason: reason.to_owned(), files: 1 });
     }
 
     /// Checks a name from an archive or repository. Returns false if it is already taken.
@@ -270,6 +271,57 @@ impl Tree {
         self.below(path).first().filter(|file| file.path == path)
     }
 
+    /// Whether all of it can be written to a folder.
+    ///
+    /// # Errors
+    /// If anything is missing, or would end up outside the folder.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(gap) = self.gaps.iter().chain(&self.stopped).next() {
+            return Err(format!("{} was not read: {}.", gap.path, gap.reason));
+        }
+        // Links are written as they are, so one with a full path would still lead to the source.
+        let outside = self.links.iter().find(|link| link.outside.is_some() || leaves(&link.path, &link.target));
+        let outside = outside.map(|link| &link.path);
+        if let Some(path) = outside.or(self.escaping_names.first()) {
+            return Err(format!("{path} leads outside the folder."));
+        }
+        Ok(())
+    }
+
+    /// Writes everything into a new folder, and reads it again to be sure.
+    pub fn write(&self, root: &Path) -> Result<(), String> {
+        self.check()?;
+        fs::create_dir_all(root).map_err(|error| format!("{}: {error}.", root.display()))?;
+        // An archive can hold a link and also files behind it.
+        let place = |path: &str| {
+            let mut full = root.to_owned();
+            for part in Path::new(path).components() {
+                if full != root && fs::symlink_metadata(&full).map_or(true, |found| !found.is_dir()) {
+                    fs::create_dir(&full)?;
+                }
+                let Component::Normal(name) = part else { return Err(io::Error::other("not a valid name")) };
+                full.push(name);
+            }
+            if full == root { Err(io::Error::other("not a valid name")) } else { Ok(full) }
+        };
+        for File { path, data, executable } in &self.files {
+            let write = || -> io::Result<()> {
+                let mode = if *executable { 0o755 } else { 0o644 };
+                let file = OpenOptions::new().write(true).create_new(true).mode(mode).open(place(path)?);
+                file?.write_all(data)
+            };
+            write().map_err(|error| format!("{path} could not be written: {error}."))?;
+        }
+        for Link { path, target, .. } in &self.links {
+            let link = || std::os::unix::fs::symlink(target, place(path)?);
+            link().map_err(|error| format!("{path} could not be written: {error}."))?;
+        }
+        if Self::from_dir(root, &AtomicBool::new(false)).hash() != self.hash() {
+            return Err("What was written is not what was checked.".into());
+        }
+        Ok(())
+    }
+
     pub fn hash(&self) -> String {
         let mut hash = Sha256::new();
         let mut field = |bytes: &[u8]| {
@@ -336,7 +388,12 @@ pub(crate) fn normalise(path: &Path) -> PathBuf {
 /// Whether a link leaves the root, judged by names alone.
 fn leaves(path: &str, target: &str) -> bool {
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-    target.starts_with('/') || depth_below_root(&Path::new(folder).join(target)) < 0
+    target.starts_with('/') || turns_back(target) || depth_below_root(&Path::new(folder).join(target)) < 0
+}
+
+/// `a/..` is only the present folder if `a` is not a link itself.
+fn turns_back(target: &str) -> bool {
+    target.split('/').skip_while(|part| ["..", ".", ""].contains(part)).any(|part| part == "..")
 }
 
 /// Negative if the path climbs above its root on the way.

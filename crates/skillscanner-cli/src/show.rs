@@ -7,18 +7,21 @@ use std::{
     fmt::Write as _,
     io::{self, IsTerminal as _},
     path::PathBuf,
+    time::SystemTime,
 };
 
 use serde::Serialize;
 use skillscanner_api::{
-    ChangeKind, Comparison, Decision, FileChange, Finding, Inventory, Item, ItemReport, Location, MovedFolder, Outcome,
-    Pointer, Problem, Report, ResolvedSource, Rule, Severity, Status, is_invisible, visible,
+    Action, ActionKind, ActionPlan, ActionState, ChangeKind, Comparison, Decision, FileChange, Finding, History,
+    Inventory, Item, ItemChange, ItemReport, Location, MovedFolder, Outcome, Pointer, Problem, Report, ResolvedSource,
+    Rule, Severity, Status, StepKind, ago, is_invisible, visible,
 };
 
 const FINDINGS_WITHOUT_DETAILS: usize = 3;
 const POINTERS_WITHOUT_DETAILS: usize = 10;
 const FILES_WITHOUT_DETAILS: usize = 20;
 const FILES_IN_A_GROUP: usize = 4;
+const MISSING: &str = "Items may be missing from this list:";
 
 pub struct Style {
     home: PathBuf,
@@ -66,8 +69,16 @@ impl Style {
 
 /// JSON in which no character is invisible, so that it is safe to show as well.
 pub fn json(value: &impl Serialize) -> serde_json::Result<String> {
+    Ok(escaped(&serde_json::to_string_pretty(value)?))
+}
+
+pub fn json_line(value: &impl Serialize) -> serde_json::Result<String> {
+    Ok(escaped(&serde_json::to_string(value)?))
+}
+
+fn escaped(json: &str) -> String {
     let mut out = String::new();
-    for c in serde_json::to_string_pretty(value)?.chars() {
+    for c in json.chars() {
         // Line breaks inside strings are escaped already.
         if is_invisible(c) && c != '\n' {
             for unit in c.encode_utf16(&mut [0; 2]) {
@@ -78,7 +89,85 @@ pub fn json(value: &impl Serialize) -> serde_json::Result<String> {
         }
     }
     out.push('\n');
-    Ok(out)
+    out
+}
+
+/// What an action would do.
+pub fn plan(style: &Style, plan: &ActionPlan) -> String {
+    let mut out = String::new();
+    if let Some(report) = &plan.report {
+        item(style, &mut out, report, false);
+    }
+    let title = match plan.kind {
+        ActionKind::Undo => format!("Undo: {}", visible(&plan.name)),
+        kind => format!("This would {} {}:", kind.label(), visible(&plan.name)),
+    };
+    let _ = writeln!(out, "{}", style.bold(&title));
+    for step in &plan.steps {
+        let color = if step.kind == StepKind::Accept { Color::Yellow } else { Color::Blue };
+        let label = style.paint(color, &format!("{:<16}", step.kind.label()));
+        let _ = writeln!(out, "  {label}  {}", style.path(&step.path));
+        patch(style, &mut out, &step.detail, "      ");
+    }
+    for note in &plan.notes {
+        let home = format!("{}/", style.home.display());
+        let _ = writeln!(out, "Note: {}", visible(&note.replace(&home, "~/")));
+    }
+    if let Some(refusal) = &plan.refusal {
+        let _ = writeln!(out, "{}", style.paint(Color::Red, &visible(refusal)));
+    }
+    out
+}
+
+pub fn done(action: &Action) -> String {
+    let (name, id) = (visible(&action.name), action.id.0);
+    if action.state == ActionState::Undone {
+        return format!("Done. {name} is no longer {}.\n", action.kind.past());
+    }
+    format!("Done. {name} is {}. To take it back: skillscanner undo {id}\n", action.kind.past())
+}
+
+pub fn history(style: &Style, history: &History) -> String {
+    let mut out = String::new();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    for action in &history.actions {
+        let (color, state) = match action.state {
+            ActionState::Done => (Color::Green, ""),
+            ActionState::Undone => (Color::Grey, ", then undone"),
+            ActionState::Unfinished => (Color::Red, ", interrupted. Undo it, and try again"),
+        };
+        let what = style.paint(color, &format!("{}{state}", action.kind.past()));
+        let agents: Vec<_> = action.agents.iter().map(|agent| agent.label()).collect();
+        let agents = if agents.is_empty() { String::new() } else { format!(" ({})", agents.join(", ")) };
+        let when = style.paint(Color::Grey, &ago(action.time, now));
+        let _ = writeln!(out, "{:>4}  {}{agents}  {what}  {when}", action.id.0, style.bold(&visible(&action.name)));
+        for step in &action.steps {
+            let _ = writeln!(out, "      {}: {}", step.kind.label(), style.path(&step.path));
+        }
+        if let Some(reason) = &action.reason {
+            let _ = writeln!(out, "      Reason: {}", visible(reason));
+        }
+    }
+    if history.actions.is_empty() {
+        out.push_str("Nothing was changed so far.\n");
+    }
+    problems(style, &mut out, &history.problems, "These records cannot be read:");
+    out
+}
+
+/// Something that a watch noticed.
+pub fn change(style: &Style, change: &ItemChange) -> String {
+    let ItemChange { kind, item, decision, before, .. } = change;
+    let color = decision.map_or(Color::Grey, decision_color);
+    let word = match (decision, before.filter(|before| Some(*before) != *decision)) {
+        (Some(decision), Some(before)) => format!("{}, was {}", decision.label(), before.label()),
+        (Some(decision), None) => decision.label().to_owned(),
+        (None, _) => "no longer in use".to_owned(),
+    };
+    let owner = item.agent.map_or(String::new(), |agent| format!(", {}", agent.label()));
+    let (label, name) = (format!("{:<8}", kind.label()), style.bold(&visible(&item.name)));
+    let place = style.paint(Color::Grey, &style.path(&item.path));
+    format!("{label}{name}  {}{owner}  {}\n        {place}\n", item.kind.label(), style.paint(color, &word))
 }
 
 pub fn inventory(style: &Style, inventory: &Inventory) -> String {
@@ -99,7 +188,7 @@ pub fn inventory(style: &Style, inventory: &Inventory) -> String {
     left_out(&mut out, &inventory.left_out);
     moved(style, &mut out, &inventory.moved);
     not_searched(style, &mut out, &inventory.not_searched);
-    problems(style, &mut out, &inventory.problems);
+    problems(style, &mut out, &inventory.problems, MISSING);
     out
 }
 
@@ -144,7 +233,7 @@ pub fn report(style: &Style, report: &Report, details: bool) -> String {
     moved(style, &mut out, &report.moved);
     not_searched(style, &mut out, &report.not_searched);
     policy(style, &mut out, report);
-    problems(style, &mut out, &report.problems);
+    problems(style, &mut out, &report.problems, MISSING);
     let missing: Vec<_> = report.items.iter().flat_map(|item| &item.coverage.missing_checks).collect();
     if !missing.is_empty() {
         let names: std::collections::BTreeSet<_> = missing.iter().map(|check| check.label()).collect();
@@ -337,13 +426,8 @@ pub fn comparison(style: &Style, comparison: &Comparison, details: bool) -> Stri
             let _ = write!(out, "  +{} -{}", file.added, file.removed);
         }
         out.push('\n');
-        for line in file.patch.lines().filter(|_| details) {
-            let color = match line.chars().next() {
-                Some('+') => Color::Green,
-                Some('-') => Color::Red,
-                _ => Color::Grey,
-            };
-            let _ = writeln!(out, "      {}", style.paint(color, &visible(line)));
+        if details {
+            patch(style, &mut out, &file.patch, "      ");
         }
     }
     if files.len() > limit {
@@ -370,6 +454,17 @@ pub fn comparison(style: &Style, comparison: &Comparison, details: bool) -> Stri
         Outcome::Different => writeln!(out, "\nAdd --details to see the changed lines."),
     };
     out
+}
+
+fn patch(style: &Style, out: &mut String, patch: &str, indent: &str) {
+    for line in patch.lines() {
+        let color = match line.chars().next() {
+            Some('+') => Color::Green,
+            Some('-') => Color::Red,
+            _ => Color::Grey,
+        };
+        let _ = writeln!(out, "{indent}{}", style.paint(color, &visible(line)));
+    }
 }
 
 /// Changed files first. Unless all details are wanted, many files that only one side has count as
@@ -419,9 +514,9 @@ fn not_searched(style: &Style, out: &mut String, places: &[String]) {
     }
 }
 
-fn problems(style: &Style, out: &mut String, problems: &[Problem]) {
+fn problems(style: &Style, out: &mut String, problems: &[Problem], title: &str) {
     if !problems.is_empty() {
-        let _ = writeln!(out, "\n{}", style.paint(Color::Yellow, "Items may be missing from this list:"));
+        let _ = writeln!(out, "\n{}", style.paint(Color::Yellow, title));
         for problem in problems {
             let _ = writeln!(out, "  {}: {}", style.path(&problem.path), visible(&problem.message));
         }

@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use skillscanner_api::{Finding, Item, ItemKind, ItemReport, Report, Rule, Severity, visible};
+use skillscanner_api::{ActionKind, Decision, Finding, Item, ItemKind, ItemReport, Report, Rule, Severity, visible};
 
 use crate::{
     model::{Paths, agent_label, count},
@@ -42,7 +42,11 @@ struct Shown {
 /// The user wants to compare this item with its repository.
 pub struct Compare(pub Item);
 
+/// The user wants to do this with these items, which are the same folder for each of their agents.
+pub struct Act(pub ActionKind, pub Vec<Item>);
+
 impl EventEmitter<Compare> for ReportPane {}
+impl EventEmitter<Act> for ReportPane {}
 
 impl ReportPane {
     pub fn new(rules: Rc<Vec<Rule>>, paths: Paths) -> Self {
@@ -120,6 +124,33 @@ impl ReportPane {
         }))
     }
 
+    /// What can be done with it.
+    fn buttons(items: &[&Item], decision: Decision, cx: &mut Context<Self>) -> Vec<Button> {
+        let button = |id: &'static str, label, kind: ActionKind, chosen: Vec<Item>, cx: &mut Context<Self>| {
+            let button = Button::new(id).small().outline().label(label);
+            (!chosen.is_empty())
+                .then(|| button.on_click(cx.listener(move |_, _, _, cx| cx.emit(Act(kind, chosen.clone())))))
+        };
+        let with = |kind| {
+            let chosen = items.iter().filter(|item| item.actions.contains(&kind));
+            chosen.map(|item| Item::clone(item)).collect::<Vec<_>>()
+        };
+        let mut approved = with(ActionKind::Approve);
+        approved.retain(|_| decision >= Decision::Review);
+        let mut new: Vec<_> = items.iter().map(|item| Item::clone(item)).collect();
+        // The engine would refuse it.
+        new.retain(|item| !item.install_for.is_empty() && decision != Decision::Block);
+        [
+            button("install", "Install…", ActionKind::Install, new, cx),
+            button("quarantine", "Quarantine…", ActionKind::Quarantine, with(ActionKind::Quarantine), cx),
+            button("disable", "Switch off…", ActionKind::Disable, with(ActionKind::Disable), cx),
+            button("approve", "Approve…", ActionKind::Approve, approved, cx),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     fn coverage(&self, report: &ItemReport, cx: &mut Context<Self>) -> Div {
         let coverage = &report.coverage;
         let unread = coverage.files - coverage.analysed - coverage.identified;
@@ -173,6 +204,18 @@ impl Render for ReportPane {
             .child(ui::decision_tag(report.decision, cx));
         let origin = item.origin.as_ref().map(|origin| format!("From {}", visible(origin)));
         let compare = item.clone();
+        let mut buttons = Self::buttons(&places, report.decision, cx);
+        if can_compare {
+            let label = "Compare with its repository…";
+            buttons.push(
+                Button::new("compare")
+                    .small()
+                    .outline()
+                    .label(label)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Compare(compare.clone())))),
+            );
+        }
+        let is_refused = report.decision == Decision::Block && !item.install_for.is_empty();
         v_flex()
             .gap_3()
             .child(heading)
@@ -183,16 +226,9 @@ impl Render for ReportPane {
                 let text = "You accepted an earlier version of this item. Its content has changed since.";
                 this.child(ui::warning(text, cx))
             })
-            .when(can_compare, |this| {
-                this.child(
-                    h_flex().child(
-                        Button::new("compare")
-                            .small()
-                            .outline()
-                            .label("Compare with its repository…")
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Compare(compare.clone())))),
-                    ),
-                )
+            .when(!buttons.is_empty(), |this| this.child(h_flex().gap_2().flex_wrap().children(buttons)))
+            .when(is_refused, |this| {
+                this.child(ui::note("Skillscanner does not install items with strong evidence of harm.", cx))
             })
             .child(ui::panel(cx).child(ui::section("What it can do")).map(|this| {
                 if abilities.is_empty() {

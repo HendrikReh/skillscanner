@@ -14,7 +14,9 @@ use std::{
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window, WindowOptions, test::TestWindowExt as _,
 };
-use skillscanner_api::{Decision, Engine, Error, EventKind, InventoryQuery, Report, ScanRequest, Source};
+use skillscanner_api::{
+    ActionKind, ActionState, Decision, Engine, Error, EventKind, InventoryQuery, Report, ScanRequest, Source,
+};
 use skillscanner_engine::{LocalEngine, Locations};
 use tempfile::TempDir;
 
@@ -205,6 +207,123 @@ fn picked_folders_are_scanned_and_can_be_kept(cx: &mut TestAppContext) {
     let report = test.report(View::Folders);
     assert_eq!(*report, direct(home.path(), Source::Local { paths: vec![path] }));
     assert_eq!(report.decision(), Decision::Review);
+}
+
+/// The row of an item, by its position among the names in the list.
+fn select(test: &mut Test, view: View, name: &str) {
+    let find = |views: &Views, cx: &App| views.scan(view, cx).unwrap().read(cx).list().read(cx).row_of(name, cx);
+    let row = test.read(find).expect("the item is in the list");
+    test.act(|window, cx| window.click(("row", row), cx));
+}
+
+fn is_there(test: &mut Test, button: &'static str) -> bool {
+    test.act(|window, _| window.try_find(button).is_some())
+}
+
+#[gpui_kit::test]
+fn a_quarantined_skill_can_come_back(cx: &mut TestAppContext) {
+    let home = home();
+    let skill = home.path().join(".claude/skills/hidden");
+    let mut test = Test::with_home(cx, home.path());
+    select(&mut test, View::Installed, "hidden");
+    test.act(|window, cx| window.click("quarantine", cx));
+    // So far, this is only a plan.
+    assert!(skill.is_dir());
+    test.act(|window, cx| window.click("close-action", cx));
+    assert!(skill.is_dir());
+
+    test.act(|window, cx| window.click("quarantine", cx));
+    test.act(|window, cx| window.click("go-on", cx));
+    assert!(!skill.exists());
+    // The list is up to date at once.
+    assert_eq!(test.report(View::Installed).items.len(), 1);
+    test.act(|window, cx| window.click("close-action", cx));
+
+    test.act(|window, cx| window.press("cmd-5", cx));
+    test.act(|window, cx| window.click(("undo", 1u64), cx));
+    assert!(!skill.exists());
+    test.act(|window, cx| window.click("go-on", cx));
+    assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), HIDDEN);
+    assert_eq!(test.report(View::Installed).items.len(), 2);
+    let history = engine(home.path()).history().unwrap();
+    let done: Vec<_> = history.actions.iter().map(|action| (action.kind, action.state)).collect();
+    assert_eq!(done, [(ActionKind::Quarantine, ActionState::Undone)]);
+    test.act(|window, cx| window.click("close-action", cx));
+    test.act(|window, _| assert!(window.try_find(("undo", 1u64)).is_none(), "it was undone already"));
+}
+
+#[gpui_kit::test]
+fn approving_needs_a_reason(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::with_home(cx, home.path());
+    select(&mut test, View::Installed, "notes");
+    assert!(!is_there(&mut test, "approve"), "there is nothing to approve");
+    select(&mut test, View::Installed, "hidden");
+    test.act(|window, cx| window.click("approve", cx));
+    test.act(|window, cx| window.click("go-on", cx));
+    let history = engine(home.path()).history().unwrap();
+    assert!(history.actions.is_empty());
+    let actions = test.read(|views, _| views.actions.clone());
+    test.act(|window, cx| actions.update(cx, |actions, cx| actions.say("I wrote it.", window, cx)));
+    // First to see the plan, then to agree. The Enter key must not do both.
+    test.act(|window, cx| window.press("enter", cx));
+    assert!(engine(home.path()).history().unwrap().actions.is_empty());
+    test.act(|window, cx| window.click("go-on", cx));
+    assert_eq!(engine(home.path()).history().unwrap().actions[0].reason.as_deref(), Some("I wrote it."));
+    assert_eq!(test.report(View::Installed).decision(), Decision::Pass);
+}
+
+#[gpui_kit::test]
+fn a_scanned_skill_can_be_installed(cx: &mut TestAppContext) {
+    let home = home();
+    put(home.path(), &[("picked/fresh/SKILL.md", &HARMLESS.replace("notes", "fresh")), (".codex/config.toml", "")]);
+    let mut test = Test::with_home(cx, home.path());
+    let picked = home.path().join("picked");
+    let view = test.view.clone();
+    test.act(|window, cx| view.update(cx, |view, cx| view.ask_about(&[picked], window, cx)));
+    test.act(|window, cx| window.click("scan-folders", cx));
+    select(&mut test, View::Folders, "tool");
+    assert!(!is_there(&mut test, "quarantine"), "it is not installed");
+    select(&mut test, View::Folders, "fresh");
+    test.act(|window, cx| window.click("install", cx));
+    // For Claude Code, which is the first choice.
+    test.act(|window, cx| window.click("go-on", cx));
+    let place = home.path().join(".claude/skills/fresh/SKILL.md");
+    assert!(!place.exists());
+    test.act(|window, cx| window.click("go-on", cx));
+    assert_eq!(fs::read_to_string(place).unwrap(), HARMLESS.replace("notes", "fresh"));
+    assert_eq!(test.report(View::Installed).items.len(), 3);
+}
+
+#[gpui_kit::test]
+fn changes_by_others_are_noticed(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::with_home(cx, home.path());
+    let unseen = |test: &mut Test| test.read(|views, cx| views.activity.read(cx).unseen());
+    // The watch works in real time, but the window asks by the clock of the test.
+    let until = |test: &mut Test, is_so: &dyn Fn(&mut Test) -> bool| {
+        for _ in 0..300 {
+            test.cx.executor().advance_clock(Duration::from_secs(2));
+            test.wait();
+            if is_so(test) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("nothing was noticed");
+    };
+    until(&mut test, &|test| test.read(|views, cx| views.activity.read(cx).is_watching()));
+    assert_eq!(unseen(&mut test), 0);
+    let is_old = |test: &mut Test| test.read(|views, cx| !views.installed.read(cx).outdated(cx).is_empty());
+    assert!(!is_old(&mut test));
+
+    put(home.path(), &[(".claude/skills/notes/SKILL.md", &format!("{HARMLESS}\nAnd more.\n"))]);
+    until(&mut test, &|test| unseen(test) == 1);
+    assert!(is_old(&mut test));
+    test.act(|window, cx| window.press("cmd-r", cx));
+    assert!(!is_old(&mut test), "the new report is about the new content");
+    test.act(|window, cx| window.press("cmd-5", cx));
+    assert_eq!(unseen(&mut test), 0);
 }
 
 #[gpui_kit::test]

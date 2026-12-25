@@ -4,7 +4,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+        Disableable as _, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         scroll::ScrollableElement as _,
@@ -14,13 +14,13 @@ use gpui_kit::{
     *,
 };
 use skillscanner_api::{
-    Ability, CompareRequest, CompareWith, Comparison, Decision, Error, EventKind, FileChange, Finding, Item, Outcome,
+    Ability, CompareRequest, CompareWith, Comparison, Error, EventKind, FileChange, Finding, Item, Outcome,
     RemoteSource, Severity, visible,
 };
 
 use crate::{
     engine::{Running, Shared},
-    model::{Paths, agent_label, commit, count, lines},
+    model::{Paths, agent_label, commit, count},
     scan::{failure, progress},
     ui,
     views::{Address, heading},
@@ -260,21 +260,7 @@ impl Compare {
             .child(div().flex_1().min_w_0().text_sm().child(visible(&file.path)))
             .children(numbers.map(|text| ui::note(text, cx).flex_none()))
             .when(!file.patch.is_empty(), |this| this.child(toggle));
-        v_flex().gap_1().child(row).when(is_open, |this| {
-            let (plus, minus) = (ui::decision_color(Decision::Pass, cx), ui::decision_color(Decision::Block, cx));
-            let (lines, hidden) = lines(&file.patch, LINES);
-            let lines = lines.into_iter().map(|line| {
-                let color = match line.as_bytes().first() {
-                    Some(b'+') => plus,
-                    Some(b'-') => minus,
-                    _ => cx.theme().muted_foreground,
-                };
-                div().text_color(color).child(line)
-            });
-            let code = v_flex().p_2().rounded_md().bg(cx.theme().muted).font_family(ui::MONO).text_xs();
-            this.child(code.children(lines))
-                .when(hidden > 0, |this| this.child(ui::note(format!("+ {}", count(hidden, "more line")), cx)))
-        })
+        v_flex().gap_1().child(row).when(is_open, |this| this.child(ui::patch(&file.patch, LINES, cx)))
     }
 }
 

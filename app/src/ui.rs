@@ -6,7 +6,7 @@ use gpui_kit::{
 };
 use skillscanner_api::{Ability, AbilityKind, Decision, Finding, Severity, visible};
 
-use crate::model::Paths;
+use crate::model::{Paths, count, lines};
 
 pub const MONO: &str = "Menlo";
 
@@ -79,6 +79,31 @@ pub fn panel(cx: &App) -> Div {
 pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
     let color = decision_color(Decision::Review, cx);
     div().px_3().py_2().rounded_md().text_sm().bg(color.opacity(0.12)).text_color(color).child(text.into())
+}
+
+/// Something did not work, or will not be done.
+pub fn error(text: impl Into<SharedString>, cx: &App) -> Div {
+    let color = decision_color(Decision::Block, cx);
+    div().px_3().py_2().rounded_md().text_sm().bg(color.opacity(0.12)).text_color(color).child(text.into())
+}
+
+/// Changed lines of a file.
+pub fn patch(text: &str, most: usize, cx: &App) -> Div {
+    let (plus, minus) = (decision_color(Decision::Pass, cx), decision_color(Decision::Block, cx));
+    let (lines, hidden) = lines(text, most);
+    let lines = lines.into_iter().map(|line| {
+        let color = match line.as_bytes().first() {
+            Some(b'+') => plus,
+            Some(b'-') => minus,
+            _ => cx.theme().muted_foreground,
+        };
+        div().text_color(color).child(line)
+    });
+    let code = v_flex().p_2().rounded_md().bg(cx.theme().muted).font_family(MONO).text_xs();
+    v_flex()
+        .gap_1()
+        .child(code.children(lines))
+        .children((hidden > 0).then(|| note(format!("+ {}", count(hidden, "more line")), cx)))
 }
 
 pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {

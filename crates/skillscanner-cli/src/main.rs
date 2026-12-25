@@ -6,11 +6,11 @@ mod show;
 use std::{
     collections::HashSet,
     fmt,
-    io::{self, IsTerminal as _, Write as _},
+    io::{self, IsTerminal as _, Read as _, Write as _},
     path::PathBuf,
     process::ExitCode,
     sync::{
-        Arc,
+        OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -19,15 +19,16 @@ use std::{
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use skillscanner_api::{
-    Agent, CompareRequest, CompareWith, Decision, Engine, EventKind, InventoryQuery, Item, JobId, Outcome,
-    RemoteSource, ScanRequest, Source, visible,
+    ActionId, ActionKind, ActionRequest, ActionState, Agent, CompareRequest, CompareWith, Decision, Engine, Error,
+    EventKind, InventoryQuery, Item, JobId, Outcome, RemoteSource, ScanRequest, Source, visible,
 };
 use skillscanner_client::{Service, socket_file};
 use skillscanner_engine::{LocalEngine, Locations};
 
 /// Checks AI agent skills and plugins before they run on your computer.
 ///
-/// Nothing that is checked is ever run. Only `scan` with a web address and `compare` use the network.
+/// Nothing that is checked is ever run. Only `scan` and `install` with a web address, and `compare`,
+/// use the network. Whatever you change here can be undone.
 #[derive(Parser)]
 #[command(name = "skillscanner", version, max_term_width = 100)]
 struct Cli {
@@ -104,6 +105,87 @@ enum Command {
         #[arg(long, value_enum, default_value_t)]
         format: Format,
     },
+    /// Check a skill or plugin, and install exactly the files that were checked
+    ///
+    /// Anything that is there already is kept, so that `undo` can bring it back. What is blocked is
+    /// not installed. For this and all other changes, the exit code is 0 if it was done, 1 if you or
+    /// Skillscanner refused, and 2 if it failed.
+    Install {
+        /// A folder, .md file or archive, or an https:// address
+        source: String,
+        #[command(flatten)]
+        place: Place,
+        /// Install it for this agent
+        #[arg(long, value_name = "AGENT", value_parser = agent)]
+        agent: Agent,
+        /// Which one, if there are several: its name, or its ID from `scan --format json`
+        #[arg(long, value_name = "NAME")]
+        item: Option<String>,
+        #[command(flatten)]
+        consent: Consent,
+    },
+    /// Take items away from your agents, and keep them in a safe place
+    Quarantine {
+        #[command(flatten)]
+        which: Which,
+        #[command(flatten)]
+        consent: Consent,
+    },
+    /// Switch items off in the settings of your agents
+    Disable {
+        #[command(flatten)]
+        which: Which,
+        #[command(flatten)]
+        consent: Consent,
+    },
+    /// Accept the findings of an item, for exactly its present content
+    ///
+    /// Always asks, so that a program or an agent cannot approve something by mistake.
+    Approve {
+        #[command(flatten)]
+        which: Which,
+        /// Why it is fine. Reports show it
+        #[arg(long, value_name = "TEXT")]
+        reason: String,
+    },
+    /// List what was changed with Skillscanner
+    History {
+        #[arg(long, value_enum, default_value_t)]
+        format: Format,
+    },
+    /// Take back a change
+    #[command(visible_alias = "restore")]
+    Undo {
+        /// The number of the change from `history`, or the name of what it was about
+        change: String,
+        #[command(flatten)]
+        consent: Consent,
+    },
+    /// Report when something new is installed, or something installed changes
+    ///
+    /// The first time, it only takes note of what is there. Later, it also reports what has changed
+    /// since the last time. Stop it with Ctrl-C.
+    Watch {
+        /// `json` prints one line for each change
+        #[arg(long, value_enum, default_value_t)]
+        format: Format,
+    },
+    /// Make Claude Code ask Skillscanner before it uses a skill
+    ///
+    /// Adds two hooks to the settings of Claude Code. Needs version 2.1.295 of it or later.
+    Guard {
+        /// Only `claude` can ask
+        #[arg(value_name = "AGENT", value_parser = agent)]
+        agent: Agent,
+        #[command(flatten)]
+        consent: Consent,
+    },
+    /// Answers an agent that asks before it uses a skill
+    #[command(hide = true)]
+    Hook {
+        #[arg(value_name = "AGENT", value_parser = agent)]
+        agent: Agent,
+    },
     /// Explain a rule that a report names, or list all rules
     Explain {
         /// For example `hidden.comment`, or only `hidden`
@@ -132,6 +214,23 @@ impl Place {
     fn of(self, url: String) -> RemoteSource {
         RemoteSource { url, reference: self.reference, path: self.path }
     }
+}
+
+#[derive(Args)]
+struct Consent {
+    /// Do it without asking
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Args)]
+struct Which {
+    /// The names of the items, or their IDs from `list --format json`
+    #[arg(required = true, value_name = "ITEM")]
+    items: Vec<String>,
+    /// Only look for them in this agent
+    #[arg(long, value_name = "AGENT", value_parser = agent)]
+    agent: Option<Agent>,
 }
 
 #[derive(Args)]
@@ -232,7 +331,7 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
                 _ => Source::Local { paths },
             };
             let job = engine.start_scan(ScanRequest { source })?;
-            wait(engine, job)?;
+            wait(engine, job, interrupted()?)?;
             let report = engine.report(job)?;
             match format {
                 ReportFormat::Text => write(&show::report(&style, &report, details))?,
@@ -260,7 +359,7 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
             };
             let item = find(engine, &item, agent)?;
             let job = engine.start_compare(CompareRequest { item, with })?;
-            wait(engine, job)?;
+            wait(engine, job, interrupted()?)?;
             let comparison = engine.comparison(job)?;
             print(format, &comparison, || show::comparison(&style, &comparison, details))?;
             Ok(ExitCode::from(match comparison.outcome() {
@@ -268,6 +367,55 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
                 Outcome::Different => 1,
                 Outcome::Incomplete => 3,
             }))
+        }
+        Command::Install { source, place, agent, item, consent } => {
+            if !is_remote(&source) && !place.is_empty() {
+                return Err(Failure("--ref and --path only work with an https:// address.".into()));
+            }
+            let (source, item) = choose(engine, source, place, item)?;
+            act(engine, &style, ActionRequest::Install { source, item, agent }, consent.yes)
+        }
+        Command::Quarantine { which, consent } => {
+            let mut items = Vec::new();
+            for name in &which.items {
+                items.push(find(engine, name, which.agent)?);
+            }
+            act(engine, &style, ActionRequest::Quarantine { items }, consent.yes)
+        }
+        Command::Disable { which, consent } => {
+            let mut items = Vec::new();
+            for name in &which.items {
+                items.extend(find_switches(engine, name, which.agent)?);
+            }
+            act(engine, &style, ActionRequest::Disable { items }, consent.yes)
+        }
+        Command::Approve { which, reason } => {
+            let [name] = &which.items[..] else { return Err(Failure("Approve one item at a time.".into())) };
+            let item = find(engine, name, which.agent)?;
+            act(engine, &style, ActionRequest::Approve { item, reason }, false)
+        }
+        Command::History { format } => {
+            let history = engine.history()?;
+            print(format, &history, || show::history(&style, &history))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Undo { change, consent } => {
+            let action = find_action(engine, &change)?;
+            act(engine, &style, ActionRequest::Undo { action }, consent.yes)
+        }
+        Command::Watch { format } => watch(engine, &style, format),
+        Command::Guard { agent, consent } => {
+            let program = std::env::current_exe()?.to_string_lossy().into_owned();
+            let arguments = vec!["hook".into(), "claude".into()];
+            act(engine, &style, ActionRequest::Guard { agent, program, arguments }, consent.yes)
+        }
+        Command::Hook { .. } => {
+            let mut input = String::new();
+            io::stdin().read_to_string(&mut input)?;
+            if let Some(answer) = skillscanner_client::answer(engine, &input) {
+                write(&format!("{answer}\n"))?;
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::Explain { rule, format } => {
             let mut rules = engine.capabilities().rules;
@@ -281,6 +429,127 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// Shows what would happen, asks, and does it.
+fn act(engine: &dyn Engine, style: &show::Style, request: ActionRequest, is_agreed: bool) -> Result<ExitCode, Failure> {
+    let is_approval = matches!(request, ActionRequest::Approve { .. });
+    let is_interrupted = interrupted()?;
+    let job = engine.start_action(request)?;
+    wait(engine, job, is_interrupted)?;
+    if is_interrupted.load(Ordering::Relaxed) {
+        write("Nothing was changed.\n")?;
+        return Ok(ExitCode::from(130));
+    }
+    let plan = engine.plan(job)?;
+    write(&show::plan(style, &plan))?;
+    if plan.refusal.is_some() {
+        return Ok(ExitCode::from(1));
+    }
+    if !is_agreed {
+        if !io::stdin().is_terminal() {
+            let way = if is_approval { "Do this in a terminal." } else { "Add --yes to do this without a terminal." };
+            return Err(Failure(format!("Nothing was changed, because nobody can be asked. {way}")));
+        }
+        write("Go on? [y/N] ")?;
+        io::stdout().flush()?;
+        // Until there is an answer, Ctrl-C ends the program at once.
+        is_interrupted.store(true, Ordering::Relaxed);
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        is_interrupted.store(false, Ordering::Relaxed);
+        if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
+            write("Nothing was changed.\n")?;
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let action = engine.apply(job)?;
+    write(&show::done(&action))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What to install. A name is looked up in a scan, and the commit stays the same afterwards.
+fn choose(
+    engine: &dyn Engine,
+    source: String,
+    place: Place,
+    item: Option<String>,
+) -> Result<(Source, Option<String>), Failure> {
+    let source =
+        if is_remote(&source) { Source::Remote(place.of(source)) } else { Source::Local { paths: vec![source] } };
+    let Some(name) = item else { return Ok((source, None)) };
+    let job = engine.start_scan(ScanRequest { source: source.clone() })?;
+    wait(engine, job, interrupted()?)?;
+    let report = engine.report(job)?;
+    let source = match (source, report.commit) {
+        (Source::Remote(source), Some(commit)) => {
+            Source::Remote(RemoteSource { url: commit.url, reference: Some(commit.commit), path: source.path })
+        }
+        (source, _) => source,
+    };
+    let mut items: Vec<_> = report.items.into_iter().map(|report| report.item).collect();
+    items.retain(|item| item.id == name || item.name == name && !item.install_for.is_empty());
+    match &items[..] {
+        [] => Err(Failure(format!("there is nothing named {name} in it that can be installed."))),
+        [item] => Ok((source, Some(item.id.clone()))),
+        items => Err(Failure(format!("several items are named {name}. Use the ID of one of them:{}", lines(items)))),
+    }
+}
+
+/// Prints changes until the user stops it.
+fn watch(engine: &dyn Engine, style: &show::Style, format: Format) -> Result<ExitCode, Failure> {
+    let is_interrupted = interrupted()?;
+    let job = engine.start_watch()?;
+    let mut seen = 0;
+    loop {
+        if is_interrupted.load(Ordering::Relaxed) {
+            engine.cancel(job)?;
+        }
+        for event in engine.events(job, seen, Duration::from_millis(500))? {
+            seen = event.seq;
+            match (event.kind, format) {
+                (EventKind::Changed(change), Format::Text) => write(&show::change(style, &change))?,
+                (EventKind::Changed(change), Format::Json) => write(&show::json_line(&change)?)?,
+                (EventKind::Watching { items }, Format::Text) => {
+                    eprintln!("Watching {items} items. Stop with Ctrl-C.");
+                }
+                (EventKind::Finished, _) => {
+                    // Says why, if it could not go on.
+                    return match engine.report(job) {
+                        Err(Error::InvalidRequest(_)) | Ok(_) => Ok(ExitCode::SUCCESS),
+                        Err(error) => Err(error.into()),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The latest change that can still be undone, by its number or by what it was about.
+fn find_action(engine: &dyn Engine, change: &str) -> Result<ActionId, Failure> {
+    if let Ok(id) = change.parse() {
+        return Ok(ActionId(id));
+    }
+    let actions = engine.history()?.actions;
+    let found = actions.iter().find(|action| action.name == change && action.state != ActionState::Undone);
+    found.map(|action| action.id).ok_or_else(|| {
+        Failure(format!("there is nothing to undo for {change}. Run `skillscanner history` to see all changes."))
+    })
+}
+
+/// Every agent that uses the item has its own switch.
+fn find_switches(engine: &dyn Engine, name: &str, agent: Option<Agent>) -> Result<Vec<String>, Failure> {
+    let first = find(engine, name, agent)?;
+    let query = InventoryQuery { agents: agent.into_iter().collect(), all: true, everywhere: false };
+    let items = engine.inventory(&query)?.items;
+    let place = |item: &Item| item.linked_to.clone().unwrap_or_else(|| item.path.clone());
+    let Some(known) = items.iter().find(|item| item.id == first) else { return Ok(vec![first]) };
+    let is_same = |item: &&Item| item.kind == known.kind && item.name == known.name && place(item) == place(known);
+    let same = items.iter().filter(is_same).filter(|item| item.actions.contains(&ActionKind::Disable));
+    let ids: Vec<_> = same.map(|item| item.id.clone()).collect();
+    // Then the engine says why it is not possible.
+    Ok(if name == first || ids.is_empty() { vec![first] } else { ids })
 }
 
 /// Finds the ID of an installed item by its name.
@@ -303,27 +572,38 @@ fn find(engine: &dyn Engine, name: &str, agent: Option<Agent>) -> Result<String,
         [] => Err(Failure(format!("nothing named {name} is installed. Run `skillscanner list` to see the names."))),
         [item] => Ok(item.id.clone()),
         _ => {
-            let line = |item: &&Item| format!("\n  {}  {}, {}", item.id, item.kind.label(), item.path);
-            let lines: String = found.iter().map(line).collect();
+            let lines = lines(found.iter().copied());
             Err(Failure(format!("several items are named {name}. Add --agent, or use the ID of one of them:{lines}")))
         }
     }
+}
+
+fn lines<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
+    let line = |item: &Item| format!("\n  {}  {}, {}", item.id, item.kind.label(), item.path);
+    items.into_iter().map(line).collect()
 }
 
 fn is_remote(path: &str) -> bool {
     path.contains("://") || path.starts_with("git@") || path.starts_with("github.com/")
 }
 
+/// Becomes true when the user presses Ctrl-C. If it is true already, the program ends.
+fn interrupted() -> Result<&'static AtomicBool, Failure> {
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    static HANDLER: OnceLock<()> = OnceLock::new();
+    if HANDLER.set(()).is_ok() {
+        ctrlc::set_handler(|| {
+            if FLAG.swap(true, Ordering::Relaxed) {
+                std::process::exit(130);
+            }
+        })?;
+    }
+    Ok(&FLAG)
+}
+
 /// Shows progress until the job is done. Ctrl-C stops the job, not the program, so that nothing is
 /// left behind and what is done so far is still shown.
-fn wait(engine: &dyn Engine, job: JobId) -> Result<(), Failure> {
-    let is_interrupted = Arc::new(AtomicBool::new(false));
-    let flag = is_interrupted.clone();
-    ctrlc::set_handler(move || {
-        if flag.swap(true, Ordering::Relaxed) {
-            std::process::exit(130);
-        }
-    })?;
+fn wait(engine: &dyn Engine, job: JobId, is_interrupted: &AtomicBool) -> Result<(), Failure> {
     let show_progress = io::stderr().is_terminal();
     let (mut seen, mut total, mut done) = (0, 0, 0);
     let progress = |text: &str| {
@@ -343,6 +623,7 @@ fn wait(engine: &dyn Engine, job: JobId) -> Result<(), Failure> {
                 EventKind::Started { items } => total = items,
                 EventKind::ItemStarted { name, .. } => progress(&format!("{}/{total} {}", done + 1, short(&name))),
                 EventKind::ItemFinished { .. } => done += 1,
+                EventKind::Watching { .. } | EventKind::Changed(_) => {}
                 EventKind::Finished => {
                     progress("");
                     return Ok(());

@@ -1,10 +1,10 @@
-# Milestone 0 experiments
+# Experiments
 
-Not product code. They answer one question each and are kept so the answers can be checked again.
+From milestone 0, with cases added for milestone 5. Not product code. They answer one question each and are kept so the answers can be checked again.
 
 | Folder | Question |
 | --- | --- |
-| `autorun/claude_autorun.py` | What does Claude Code run by itself, and can a hook gate a skill? |
+| `autorun/claude_autorun.py` | What does Claude Code run by itself, can a hook gate a skill, and what switches items off, and which names does a skill have? |
 | `autorun/codex_autorun.py` | The same for Codex |
 | `gpui-window/` | Does gpui-kit 1.1 handle a large table, background events and hostile text? |
 

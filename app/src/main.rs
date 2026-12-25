@@ -1,8 +1,11 @@
 //! The desktop app. It draws what the engine reports and decides nothing itself.
 //!
 //! The engine runs in a background service, which is this same program started with `--service`.
-//! Any other arguments are folders or files that the user wants to scan.
+//! It can also answer Claude Code, with `hook claude`; see `Activity`. Any other arguments are folders
+//! or files that the user wants to scan.
 
+mod actions;
+mod activity;
 mod compare;
 mod engine;
 mod folders;
@@ -17,6 +20,7 @@ mod window;
 use std::{
     env,
     ffi::OsString,
+    io::Read as _,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
@@ -25,6 +29,7 @@ use std::{
 use gpui_kit::{assets::Assets, *};
 use skillscanner_api::Error;
 use skillscanner_client::{Service, socket_file};
+use skillscanner_engine::{LocalEngine, Locations};
 
 use crate::{
     engine::Shared,
@@ -41,7 +46,28 @@ fn main() -> ExitCode {
     if arguments.next_if(|first| first == SERVICE).is_some() {
         return skillscannerd::main([program].into_iter().chain(arguments));
     }
-    run(arguments.map(PathBuf::from).collect())
+    let arguments: Vec<_> = arguments.collect();
+    if arguments == ["hook", "claude"] {
+        return hook();
+    }
+    run(arguments.into_iter().map(PathBuf::from).collect())
+}
+
+/// Says whether Claude Code may use a skill. With the exit code 2, it may not.
+fn hook() -> ExitCode {
+    let mut input = String::new();
+    if let Err(error) = std::io::stdin().read_to_string(&mut input) {
+        eprintln!("Skillscanner could not read the question: {error}");
+        return ExitCode::from(2);
+    }
+    let Some(locations) = Locations::from_env() else {
+        eprintln!("Skillscanner could not find your home folder.");
+        return ExitCode::from(2);
+    };
+    if let Some(answer) = skillscanner_client::answer(&LocalEngine::new(locations), &input) {
+        println!("{answer}");
+    }
+    ExitCode::SUCCESS
 }
 
 /// Uses the running service, or starts one that ends by itself after the app.

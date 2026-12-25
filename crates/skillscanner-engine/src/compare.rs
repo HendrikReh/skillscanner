@@ -114,7 +114,7 @@ fn text(content: Option<Content>) -> Option<String> {
 }
 
 /// The numbers of added and removed lines, and the lines themselves.
-fn lines(old: &str, new: &str, room: usize) -> (usize, usize, String) {
+pub(crate) fn lines(old: &str, new: &str, room: usize) -> (usize, usize, String) {
     let diff = TextDiff::configure().timeout(MAX_TIME_PER_FILE).diff_lines(old, new);
     let count = |tag| diff.iter_all_changes().filter(|change| change.tag() == tag).count();
     let mut patch = String::new();
@@ -140,6 +140,17 @@ fn lines(old: &str, new: &str, room: usize) -> (usize, usize, String) {
         }
     }
     (count(ChangeTag::Insert), count(ChangeTag::Delete), patch)
+}
+
+/// Whether a line is gone in one place and back in another.
+pub(crate) fn moves_lines(old: &str, new: &str) -> bool {
+    let diff = TextDiff::configure().timeout(MAX_TIME_PER_FILE).diff_lines(old, new);
+    let changed = |tag| {
+        let lines = diff.iter_all_changes().filter(move |change| change.tag() == tag);
+        lines.map(|change| change.value().trim()).filter(|line| !line.is_empty())
+    };
+    let gone: HashSet<_> = changed(ChangeTag::Delete).collect();
+    changed(ChangeTag::Insert).any(|line| gone.contains(line))
 }
 
 #[cfg(test)]

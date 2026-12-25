@@ -2,14 +2,16 @@
 
 use std::{cmp::Ordering, path::Path};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use skillscanner_api::{Agent, ItemKind, RemoteSource, Status, Upstream, Version};
 
 use super::{
-    Content, Discovery, Entry, Locations, Origin, Settings, at_commit, files, folders, name_of, nested_skills,
+    Content, Discovery, Entry, Locations, Origin, Settings, Switch, at_commit, files, folders, is_same, name_of,
+    nested_skills,
 };
 use crate::{
     components::{Components, Start, StartKind},
+    edit::{Change, Key},
     finding::at,
     git::checked,
     parse::line_of,
@@ -53,15 +55,7 @@ pub(super) fn codex(locations: &Locations, out: &mut Discovery) {
 
 /// Codex skips a hook until the user has approved it, and records approvals by position.
 fn hook_status(settings: &Settings, config: &Value, start: &Start) -> (Status, String) {
-    let mut event = String::new();
-    for c in start.name.chars() {
-        if c.is_uppercase() && !event.is_empty() {
-            event.push('_');
-        }
-        event.extend(c.to_lowercase());
-    }
-    let key = format!("{}:{event}:{}:{}", settings.path.display(), start.index.0, start.index.1);
-    let state = &config["hooks"]["state"][&key];
+    let state = &config["hooks"]["state"][&hook_key(settings, start)];
     if state["enabled"] == Value::Bool(false) {
         (Status::Disabled, "switched off".into())
     } else if state["trusted_hash"].is_string() {
@@ -69,6 +63,27 @@ fn hook_status(settings: &Settings, config: &Value, start: &Start) -> (Status, S
     } else {
         (Status::Unknown, "Codex runs it only after you approve it; no approval was found".into())
     }
+}
+
+fn hook_key(settings: &Settings, start: &Start) -> String {
+    let mut event = String::new();
+    for c in start.name.chars() {
+        if c.is_uppercase() && !event.is_empty() {
+            event.push('_');
+        }
+        event.extend(c.to_lowercase());
+    }
+    format!("{}:{event}:{}:{}", settings.path.display(), start.index.0, start.index.1)
+}
+
+/// Taking a hook out would move the others, and Codex would no longer know that they are approved.
+pub(super) fn hook_switch(settings: &Settings, starts: &[Start]) -> Switch {
+    let set = |start: &Start| {
+        let key = hook_key(settings, start);
+        let path = ["hooks", "state", &key, "enabled"].map(Key::from).to_vec();
+        Change::Set { path, value: false.into() }
+    };
+    Switch { file: settings.path.with_file_name("config.toml"), changes: starts.iter().map(set).collect() }
 }
 
 fn skills(root: &Path, config: &Value, out: &mut Discovery) {
@@ -85,14 +100,18 @@ fn skills(root: &Path, config: &Value, out: &mut Discovery) {
             (Status::Active, "in your skills folder")
         };
         let kind = ItemKind::Skill;
-        out.add(Entry { agent: AGENT, kind, name: &name, path: &dir, status, reason, origin: None });
+        let found = out.add(Entry { agent: AGENT, kind, name: &name, path: &dir, status, reason, origin: None });
+        let path = vec!["skills".into(), "config".into(), Key::Index(usize::MAX)];
+        let value = json!({ "path": dir.join("SKILL.md").to_string_lossy(), "enabled": false });
+        found.switch = Some(Switch { file: root.join("config.toml"), changes: vec![Change::Insert { path, value }] });
     }
 }
 
 fn is_switched_off(config: &Value, name: &str, dir: &Path) -> bool {
     config["skills"]["config"].as_array().into_iter().flatten().any(|entry| {
-        let path = entry["path"].as_str().map(Path::new);
-        let same = path.is_some_and(|path| path == dir || path.parent() == Some(dir));
+        // Tested: Codex ignores an entry that names the folder and not the file in it.
+        let path = entry["path"].as_str().map(Path::new).filter(|path| path.ends_with("SKILL.md"));
+        let same = path.and_then(Path::parent).is_some_and(|path| is_same(path, dir));
         entry["enabled"] == Value::Bool(false) && (same || entry["name"] == name)
     })
 }
@@ -130,7 +149,12 @@ fn plugins(root: &Path, config: &Value, out: &mut Discovery) {
                 upstream: upstream(url, source["ref"].as_str(), revision, None, Some(&name)),
             });
             let kind = ItemKind::Plugin;
-            out.add(Entry { agent: AGENT, kind, name: &name, path, status, reason, origin });
+            let found = out.add(Entry { agent: AGENT, kind, name: &name, path, status, reason, origin });
+            if !entry.is_null() {
+                let key = format!("{name}@{marketplace}");
+                found.switch = Switch::set(root.join("config.toml"), &["plugins", &key, "enabled"], false);
+            }
+            found.comes_back = true;
         }
     }
 }
@@ -174,6 +198,7 @@ fn automation(path: &Path, out: &mut Discovery) {
         enabled: true,
         location: at(&name_of(path), line_of(&settings.text, "rrule")),
         index: (0, 0),
+        place: Vec::new(),
     };
     let entry = Entry { agent: AGENT, kind: ItemKind::Background, name: &name, path, status, reason, origin: None };
     let components = Components { starts: vec![start], ..Components::default() };

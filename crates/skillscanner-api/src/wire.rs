@@ -8,8 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Capabilities, CompareRequest, Comparison, Contents, Error, Event, Inventory, InventoryQuery, JobId, RemoteSource,
-    Report, ResolvedSource, ScanRequest,
+    Action, ActionPlan, ActionRequest, Capabilities, CompareRequest, Comparison, Contents, Error, Event, History,
+    Inventory, InventoryQuery, JobId, RemoteSource, Report, ResolvedSource, ScanRequest,
 };
 
 /// Every call of the [`Engine`](crate::Engine).
@@ -35,6 +35,11 @@ pub enum Request {
     Cancel(JobId),
     Report(JobId),
     Comparison(JobId),
+    StartAction(ActionRequest),
+    Plan(JobId),
+    Apply(JobId),
+    History,
+    StartWatch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -48,6 +53,9 @@ pub enum Answer {
     Events(Vec<Event>),
     Report(Box<Report>),
     Comparison(Box<Comparison>),
+    Plan(Box<ActionPlan>),
+    Action(Box<Action>),
+    History(History),
     /// The call worked and has no result.
     Done,
     Error(Error),

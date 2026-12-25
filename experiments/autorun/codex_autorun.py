@@ -122,5 +122,28 @@ def many_events(home, project):
 
 session("07 three events, hook trust bypassed", many_events, args=BYPASS)
 session("08 three events, no bypass", many_events)
+# Milestone 5: do the switches that Skillscanner sets work?
+def switches():
+    if ONLY and "09" not in ONLY: return
+    home, project, env, config = world("09")
+    skills, real = home / ".codex/skills", home / "elsewhere"
+    forms = {"control": "", "off-by-folder": f"path = {json.dumps(str(skills / 't-off-by-folder'))}",
+             "off-by-file": f"path = {json.dumps(str(skills / 't-off-by-file/SKILL.md'))}",
+             "off-by-name": 'name = "t-off-by-name"',
+             "linked-off-by-link": f"path = {json.dumps(str(skills / 't-linked-off-by-link/SKILL.md'))}",
+             "linked-off-by-target": f"path = {json.dumps(str(real / 't-linked-off-by-target/SKILL.md'))}"}
+    for name, entry in forms.items():
+        skill(real if "linked" in name else skills, "t-" + name)
+        if "linked" in name: (skills / f"t-{name}").symlink_to(real / f"t-{name}")
+        if entry: config += f"\n[[skills.config]]\n{entry}\nenabled = false\n"
+    write(home / ".codex/config.toml", config)
+    code, out, err = call(["debug", "prompt-input", "hi"], project, env)
+    print(f"\n## 09 skills switched off in config.toml  (exit {code})")
+    for name in forms: print(f"  {'loaded    ' if 't-' + name in out else 'not loaded'} {name}")
+    if code: print(err[:400])
+
+
+switches()
+session("10 MCP server switched off", lambda h, p: mcp("off_mcp") + "enabled = false\n")
 server.shutdown()
 shutil.rmtree(ROOT, ignore_errors=True)

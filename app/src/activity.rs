@@ -1,0 +1,291 @@
+//! What was changed: by the user, and by anyone else.
+
+use std::{
+    env,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use gpui_kit::{
+    component::{Sizable as _, button::Button, h_flex, scroll::ScrollableElement as _, v_flex},
+    prelude::FluentBuilder as _,
+    *,
+};
+use skillscanner_api::{
+    Action, ActionKind, ActionRequest, ActionState, Agent, EventKind, History, ItemChange, ItemChangeKind, ago, visible,
+};
+
+use crate::{
+    actions::Start,
+    engine::{self, Shared},
+    model::{Paths, agent_label, count},
+    ui,
+    views::heading,
+};
+
+const MOST: usize = 100;
+/// Seconds until the watch has noticed a change for sure.
+const OWN_TIME: u64 = 8;
+
+pub struct Activity {
+    engine: Shared,
+    paths: Paths,
+    history: History,
+    error: Option<SharedString>,
+    /// Since the app was started, with the time. The latest is the last one.
+    noticed: Vec<(u64, ItemChange)>,
+    /// The user has not looked at so many of them.
+    unseen: usize,
+    /// When the user changed something here. The watch notices that, too, but it is no news.
+    own: u64,
+    /// How many items are watched.
+    watching: Option<usize>,
+    watch_error: Option<SharedString>,
+    _watch: Task<()>,
+    _load: Option<Task<()>>,
+}
+
+/// An installed item is different.
+pub struct Noticed(pub ItemChange);
+/// The user wants to change something.
+pub struct Ask(pub Start);
+/// The user wants to scan again.
+pub struct CheckInstalled;
+
+impl EventEmitter<Noticed> for Activity {}
+impl EventEmitter<Ask> for Activity {}
+impl EventEmitter<CheckInstalled> for Activity {}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+impl Activity {
+    pub fn new(engine: Shared, paths: Paths, cx: &mut Context<Self>) -> Self {
+        let watch = engine::watch(&engine, cx, |this: &mut Self, news, cx| {
+            this.watch_error = None;
+            match news {
+                Ok(events) => events.into_iter().for_each(|event| this.notice(event, cx)),
+                Err(error) => this.watch_error = Some(visible(&error.to_string()).into()),
+            }
+        });
+        let mut this = Self {
+            engine,
+            paths,
+            history: History::default(),
+            error: None,
+            noticed: Vec::new(),
+            unseen: 0,
+            own: 0,
+            watching: None,
+            watch_error: None,
+            _watch: watch,
+            _load: None,
+        };
+        this.load(cx);
+        this
+    }
+
+    fn notice(&mut self, event: EventKind, cx: &mut Context<Self>) {
+        match event {
+            EventKind::Watching { items } => self.watching = Some(items),
+            EventKind::Changed(change) => {
+                self.watching = self.watching.map(|items| match change.kind {
+                    ItemChangeKind::New => items + 1,
+                    ItemChangeKind::Changed => items,
+                    ItemChangeKind::Gone => items.saturating_sub(1),
+                });
+                self.noticed.push((now(), (*change).clone()));
+                if self.noticed.len() > MOST {
+                    self.noticed.remove(0);
+                }
+                self.unseen += usize::from(now().saturating_sub(self.own) > OWN_TIME);
+                cx.emit(Noticed(*change));
+            }
+            _ => {}
+        }
+    }
+
+    /// Reads what was done. The command-line tool can have done something, too.
+    pub fn load(&mut self, cx: &mut Context<Self>) {
+        self._load = Some(engine::call(
+            &self.engine,
+            cx,
+            |engine| engine.history(),
+            |this, result, _| {
+                this.error = None;
+                match result {
+                    Ok(history) => this.history = history,
+                    Err(error) => this.error = Some(visible(&error.to_string()).into()),
+                }
+            },
+        ));
+    }
+
+    #[cfg(test)]
+    pub fn is_watching(&self) -> bool {
+        self.watching.is_some()
+    }
+
+    /// The user has changed something here.
+    pub fn done(&mut self, cx: &mut Context<Self>) {
+        self.own = now();
+        self.load(cx);
+    }
+
+    pub fn unseen(&self) -> usize {
+        self.unseen
+    }
+
+    pub fn mark_seen(&mut self) {
+        self.unseen = 0;
+    }
+
+    fn watch_state(&self, cx: &App) -> Div {
+        if let Some(error) = &self.watch_error {
+            return ui::warning(format!("Changes are not noticed at the moment. {error}"), cx);
+        }
+        let text = match self.watching {
+            Some(items) => {
+                format!("✓ Watching {} while this window is open.", count(items, "installed item"))
+            }
+            None => "Looking at the installed items…".into(),
+        };
+        ui::note(text, cx)
+    }
+
+    fn change(&self, now: u64, time: u64, change: &ItemChange, cx: &App) -> Div {
+        let ItemChange { kind, item, decision, before, .. } = change;
+        let word = match kind {
+            ItemChangeKind::New => "New",
+            ItemChangeKind::Changed => "Changed",
+            ItemChangeKind::Gone => "Gone",
+        };
+        let mut text = format!("{} · {}", item.kind.label(), agent_label(item.agent));
+        if let Some(before) = before.filter(|before| decision.is_some_and(|decision| decision != *before)) {
+            text += &format!(" · was “{}” before", before.label());
+        }
+        text += &format!(" · {}", ago(time, now));
+        h_flex()
+            .items_start()
+            .gap_2()
+            .child(ui::note(word, cx).w(px(70.)).flex_none())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(visible(&item.name)))
+                    .child(ui::note(text, cx).text_xs())
+                    .child(ui::note(self.paths.short(&item.path), cx).text_xs()),
+            )
+            .children(decision.map(|decision| ui::decision_tag(decision, cx).text_sm()))
+    }
+
+    fn guard(&self, cx: &mut Context<Self>) -> Div {
+        let is_on = |action: &&Action| action.kind == ActionKind::Guard && action.state == ActionState::Done;
+        let panel = ui::panel(cx).child(ui::section("Ask before Claude Code uses a skill"));
+        if self.history.actions.iter().any(|action| is_on(&action)) {
+            let text = "✓ You have set this up. To stop it, undo it below.";
+            return panel.child(ui::note(text, cx));
+        }
+        let text = "Claude Code can ask Skillscanner each time before it uses a skill. Skills with strong evidence of \
+                    harm are refused, and you are asked about those that you should look at first. This needs Claude \
+                    Code 2.1.295 or later.";
+        let set_up = Button::new("guard").small().outline().label("Set it up…").on_click(cx.listener(|_, _, _, cx| {
+            // This same program also answers Claude Code; see `main`.
+            let Ok(program) = env::current_exe() else { return };
+            let request = ActionRequest::Guard {
+                agent: Agent::Claude,
+                program: program.to_string_lossy().into_owned(),
+                arguments: vec!["hook".into(), "claude".into()],
+            };
+            cx.emit(Ask(Start::Plan { title: "Ask before Claude Code uses a skill".into(), request }));
+        }));
+        panel.child(ui::note(text, cx)).child(h_flex().child(set_up))
+    }
+
+    fn action(&self, now: u64, action: &Action, cx: &mut Context<Self>) -> Div {
+        let is_undone = action.state == ActionState::Undone;
+        let mut text = action.kind.past().to_owned();
+        if !action.agents.is_empty() {
+            let agents: Vec<_> = action.agents.iter().map(|agent| agent.label()).collect();
+            text += &format!(" · {}", agents.join(", "));
+        }
+        text += &format!(" · {}", ago(action.time, now));
+        if is_undone {
+            text += " · undone";
+        }
+        let steps = action
+            .steps
+            .iter()
+            .take(MOST)
+            .map(|step| ui::note(format!("{}: {}", step.kind.label(), self.paths.short(&step.path)), cx).text_xs());
+        let undo = (!is_undone).then(|| {
+            let start = Start::undo(action);
+            Button::new(("undo", action.id.0))
+                .small()
+                .outline()
+                .label("Undo…")
+                .accessibility_label(format!("Undo: {} was {}", visible(&action.name), action.kind.past()))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask(start.clone()))))
+        });
+        let name = div().font_weight(FontWeight::SEMIBOLD).child(visible(&action.name));
+        ui::panel(cx)
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(v_flex().flex_1().min_w_0().child(name).child(ui::note(text, cx)).children(steps))
+                    .children(undo),
+            )
+            .when(action.state == ActionState::Unfinished, |this| {
+                this.child(ui::warning("This was interrupted. Undo it, and then do it again.", cx))
+            })
+            .children(action.reason.as_ref().map(|reason| ui::note(format!("Reason: {}", visible(reason)), cx)))
+    }
+}
+
+impl Render for Activity {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = now();
+        let noticed: Vec<_> =
+            self.noticed.iter().rev().map(|(time, change)| self.change(now, *time, change, cx)).collect();
+        let check = Button::new("check-installed")
+            .small()
+            .outline()
+            .label("Check installed items again")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(CheckInstalled)));
+        let noticed = ui::panel(cx)
+            .child(ui::section("Noticed"))
+            .child(self.watch_state(cx))
+            .when(noticed.is_empty(), |this| this.child(ui::note("Nothing is new or different so far.", cx)))
+            .when(!noticed.is_empty(), |this| this.children(noticed).child(h_flex().child(check)));
+        let actions = self.history.actions.clone();
+        let more = actions.len().saturating_sub(MOST);
+        let actions: Vec<_> = actions.iter().take(MOST).map(|action| self.action(now, action, cx)).collect();
+        let problems = &self.history.problems;
+        let problems = (!problems.is_empty()).then(|| {
+            let line = |problem: &skillscanner_api::Problem| {
+                ui::warning(format!("{}: {}", self.paths.short(&problem.path), visible(&problem.message)), cx)
+            };
+            v_flex().gap_2().child(ui::section("Records that cannot be read")).children(problems.iter().map(line))
+        });
+        let body = v_flex()
+            .gap_3()
+            .child(heading("Activity", "What has changed, and what you did with Skillscanner.", cx))
+            .child(noticed)
+            .child(self.guard(cx))
+            .child(ui::section("Done by you"))
+            .children(self.error.clone().map(|error| ui::error(error, cx)))
+            .when(actions.is_empty() && self.error.is_none(), |this| {
+                let text = "Nothing so far. You can quarantine, switch off or approve an item in its report, and \
+                            install one that you have scanned under Remote or Folders.";
+                this.child(ui::note(text, cx))
+            })
+            .children(actions)
+            .when(more > 0, |this| {
+                this.child(ui::note(format!("+ {more} more. The command-line tool shows everything."), cx))
+            })
+            .children(problems);
+        div().id("activity").size_full().overflow_y_scrollbar().child(body.pr_3().pb_4())
+    }
+}

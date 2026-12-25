@@ -3,7 +3,9 @@
 use serde_json::Value;
 use skillscanner_api::{Agent, ItemKind, Status};
 
-use super::{Content, Discovery, Entry, Locations, files, folders, is_plugin, manifest_flag, name_of, nested_skills};
+use super::{
+    Content, Discovery, Entry, Locations, Switch, files, folders, is_plugin, manifest_flag, name_of, nested_skills,
+};
 
 const AGENT: Option<Agent> = Some(Agent::Antigravity);
 
@@ -56,7 +58,8 @@ pub(super) fn gemini(locations: &Locations, out: &mut Discovery) {
             let (status, reason) =
                 if enabled == Some(false) { (Status::Disabled, "switched off") } else { (on, reason) };
             let kind = ItemKind::Plugin;
-            out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
+            let found = out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
+            found.switch = Switch::set(personal.join("config.json"), &["plugins", &name, "enabled"], false);
         }
     }
     for path in folders(&personal.join("sidecars"), true) {
@@ -68,7 +71,8 @@ pub(super) fn gemini(locations: &Locations, out: &mut Discovery) {
                 (Status::Disabled, "not switched on")
             };
             let kind = ItemKind::Background;
-            out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
+            let found = out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
+            found.switch = Switch::set(personal.join("config.json"), &["sidecars", &name, "enabled"], false);
         }
     }
     // Past conversations. They are private, large and not a place to install items.

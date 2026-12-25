@@ -48,6 +48,25 @@ Milestone 3 added two about code editors:
 12. **Antigravity IDE installs whole plugins from extensions.** Version 2.9.0 knows the entry `antigravityPlugins`, next
     to tools and MCP servers. It does not know `chatSkills`. (S, read in the installed app)
 
+Milestone 5 needed to know how to switch things off:
+
+13. **Taking a marketplace plugin's folder away is not enough.** Claude Code fetched the folder again and ran the
+    plugin's startup hook. It stays away only if the plugin is switched off as well. (T)
+14. **Codex wants the file, not the folder.** An entry in `[[skills.config]]` switches a skill off if its `path` leads
+    to `SKILL.md`. With the path of the folder, Codex ignores the entry and keeps the skill. (T)
+
+And it needed to know which files belong to the name that Claude Code passes to a gate:
+
+15. **One skill has several names.** Claude Code finds a skill by its folder and by the `name` in its header. For a
+    plugin, the prefix is the name in its manifest, not the one in the marketplace, and the `name` in the header works
+    without any prefix. Commands need the path of their folder, as in `folder:command`. Spaces around a name and one
+    slash before it are ignored, but upper case is not. (T)
+16. **Reading a file can bring new skills.** Once Claude Code had read a file in a folder of the project, it knew the
+    skills in `.claude/skills` there. So the gate searches every folder of the project, also hidden ones, and follows
+    links. Commands and plugins further below were not found. (T)
+17. **The user's own skill wins.** If a skill further below has the same name, it gets its folder as a prefix, as in
+    `web:deploy`. (T)
+
 ## Where skills load from
 
 | Folder | Claude Code | Codex | Gemini CLI | Antigravity | Hermes |
@@ -82,13 +101,36 @@ that is not enabled in `~/.codex/plugins/cache` (T), and `~/.hermes/skills/.arch
 
 `PreToolUse` in Claude Code passes `tool_name: "Skill"` and `tool_input: {"skill": "<name>"}`. (T)
 
+Skillscanner's own gate sits in both places in Claude Code. In a throwaway home, a harmless skill reached the model and
+one with a hidden instruction did not, whether the model chose it or the user typed it. With the scanner's program
+missing, every skill was refused. It looks for a skill under all the names above, and asks if a name belongs to a plugin
+that it cannot find. It does not search the whole home folder: in a session there, it asks about every skill it does not
+find at once. The answer `ask` also stops a skill in print mode, where nobody can be asked. The
+setting `onFailure` needs version 2.1.295 or later (D). (T unless noted)
+
+## Switching things off
+
+| Agent | Item | Setting |
+| --- | --- | --- |
+| Claude Code | Plugin | `enabledPlugins["name@marketplace"] = false`; for a plugin in the skills folder, `name@skills-dir` (T) |
+| Claude Code | Skill | `skillOverrides` with the value `off` (T) |
+| Codex | Skill | `[[skills.config]]` with the path of `SKILL.md` and `enabled = false` (T) |
+| Codex | MCP server | `mcp_servers.<name>.enabled = false` (T) |
+| Codex | Plugin | `plugins."name@marketplace".enabled = false` (S) |
+| Codex | Hook | `enabled = false` in its entry under `hooks.state` (S) |
+| Antigravity | Plugin, sidecar | `enabled: false` in its entry in `~/.gemini/config/config.json` (D) |
+
+Hermes keeps its settings in YAML, which Skillscanner does not edit. Items there can only be moved away.
+
 ## What this changes in the design
 
 - Every folder is checked for every component. The word "skill" in its path means nothing.
 - Status comes from each agent's own rules: `active`, `disabled`, `bundled`, `catalogue`, `copy` or `unknown`.
 - A project is scanned as a source of its own, because opening it can be enough to run code.
 - Installing through Skillscanner stays the only reliable check before anything can run. Hook gates are a second layer.
-- Approvals are tied to the content of all files, including scripts that a hook calls.
+- After switching an item off, the scanner looks again. If an agent would still use the item, it puts everything back.
+- Approvals are tied to the content of all files, including scripts that a hook calls, and to the whole entry in the
+  settings.
 
 ## Not established
 

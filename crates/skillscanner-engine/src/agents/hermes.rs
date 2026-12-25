@@ -5,7 +5,7 @@ use std::{collections::HashSet, path::Path};
 use serde_json::Value;
 use skillscanner_api::{Agent, ItemKind, Status};
 
-use super::{Content, Discovery, Entry, Locations, Settings, folders, is_plugin, name_of, nested_skills};
+use super::{Content, Discovery, Entry, Locations, Removal, Settings, folders, is_plugin, name_of, nested_skills};
 use crate::{
     components::{Components, Start, StartKind},
     finding::at,
@@ -157,10 +157,12 @@ fn scheduled_jobs(settings: &Settings, out: &mut Discovery) {
             enabled: true,
             location: at("jobs.json", line_of(&settings.text, name)),
             index: (0, 0),
+            place: Vec::new(),
         };
         let kind = ItemKind::Background;
         let entry = Entry { agent: AGENT, kind, name, path: &settings.path, status, reason, origin: None };
         let components = Components { starts: vec![start], ..Components::default() };
-        out.push(entry, Content::File(settings.path.clone()), components, &index.to_string());
+        let found = out.push(entry, Content::File(settings.path.clone()), components, &index.to_string());
+        found.removal = Removal::No("Remove the job in Hermes.".into());
     }
 }

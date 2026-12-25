@@ -2,11 +2,12 @@
 
 use std::{
     fs,
-    io::Write as _,
+    io::{BufRead as _, BufReader, Write as _},
     os::unix::net::{UnixListener, UnixStream},
-    process::{Command, Output},
+    process::{Child, Command, Output, Stdio},
     sync::Arc,
     thread,
+    time::{Duration, Instant},
 };
 
 use skillscanner_client::socket_file;
@@ -208,4 +209,153 @@ fn the_service_gives_the_same_answers() {
     }
     (&stopper).write_all(&[1]).unwrap();
     server.join().unwrap().unwrap();
+}
+
+const GOOD: &str = "---\nname: good\ndescription: b\n---\nText\n";
+
+#[test]
+fn changes_can_be_undone() {
+    let home = home();
+    fs::create_dir_all(home.path().join("new/good")).unwrap();
+    fs::write(home.path().join("new/good/SKILL.md"), GOOD).unwrap();
+    fs::write(home.path().join("new/bad.md"), format!("{GOOD}\u{e0041}\u{e0042}")).unwrap();
+    let place = home.path().join(".claude/skills/good/SKILL.md");
+    let check = |args: &[&str], code: i32, text: &str| {
+        let (found, stdout, stderr) = run(&home, args);
+        assert_eq!(found, Some(code), "{args:?}: {stdout}{stderr}");
+        assert!(format!("{stdout}{stderr}").contains(text), "{args:?}: {stdout}{stderr}");
+    };
+    check(&["history"], 0, "Nothing was changed so far");
+    // Nobody can be asked here.
+    check(&["install", "new/good", "--agent", "claude"], 2, "Add --yes");
+    assert!(!place.exists());
+    check(&["install", "new", "--item", "good", "--agent", "claude", "--yes"], 0, "undo 1");
+    assert_eq!(fs::read_to_string(&place).unwrap(), GOOD);
+    check(&["install", "new", "--item", "missing", "--agent", "claude", "--yes"], 2, "nothing named missing");
+    check(&["install", "new/bad.md", "--agent", "claude", "--yes"], 2, "no skill or plugin");
+    check(&["disable", "good", "--yes"], 0, "good is switched off");
+    check(&["list", "--all"], 0, "disabled");
+    check(&["quarantine", "good", "--yes"], 0, "good is quarantined");
+    assert!(!place.exists());
+    check(&["undo", "good", "--yes"], 0, "no longer quarantined");
+    check(&["restore", "2", "--yes"], 0, "no longer switched off");
+    check(&["undo", "2", "--yes"], 2, "undone already");
+    check(&["undo", "nothing", "--yes"], 2, "nothing to undo");
+    assert_eq!(fs::read_to_string(&place).unwrap(), GOOD);
+    check(&["history"], 0, "then undone");
+    // An agent must not be able to approve something by accident.
+    check(&["approve", "a\u{202e}b", "--reason", "x", "--yes"], 2, "unexpected argument");
+    check(&["approve", "a\u{202e}b", "--reason", "x"], 2, "in a terminal");
+}
+
+#[test]
+fn blocked_items_are_not_installed() {
+    let home = home();
+    fs::create_dir_all(home.path().join("bad")).unwrap();
+    fs::write(home.path().join("bad/SKILL.md"), format!("{GOOD}\u{e0041}\u{e0042}")).unwrap();
+    let (code, stdout, stderr) = run(&home, &["install", "bad", "--agent", "claude", "--yes"]);
+    assert_eq!((code, stderr.as_str()), (Some(1), ""), "{stdout}");
+    assert!(stdout.contains("BLOCK") && stdout.contains("strong evidence of harm"), "{stdout}");
+    assert!(!home.path().join(".claude/skills/bad").exists());
+}
+
+#[test]
+fn claude_code_gets_an_answer() {
+    let home = home();
+    let skills = home.path().join(".claude/skills");
+    for (name, text) in
+        [("good", ""), ("bad", "\u{e0041}\u{e0042}"), ("large", ""), ("package", "Run `npm install left-pad`.\n")]
+    {
+        fs::create_dir_all(skills.join(name)).unwrap();
+        fs::write(skills.join(name).join("SKILL.md"), GOOD.replace("good", name) + text).unwrap();
+    }
+    fs::write(skills.join("large/data.txt"), vec![b'x'; (8 << 20) + 1]).unwrap();
+    let deep = home.path().join("work/sub/.claude/skills/deep");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("SKILL.md"), GOOD.replace("good", "deep") + "\u{e0041}\u{e0042}").unwrap();
+    let cwd = home.path().join("work");
+    let used = |name: &str| {
+        format!(r#"{{"hook_event_name":"PreToolUse","tool_input":{{"skill":"{name}"}},"cwd":"{}"}}"#, cwd.display())
+    };
+    let typed = |name: &str| {
+        format!(r#"{{"hook_event_name":"UserPromptExpansion","command_name":"{name}","cwd":"{}"}}"#, cwd.display())
+    };
+    let at_home = |input: String| input.replace(cwd.to_str().unwrap(), home.path().to_str().unwrap());
+    for (input, expected) in [
+        (used("good"), ""),
+        (typed("good"), ""),
+        (used("bad"), r#""permissionDecision":"deny""#),
+        (typed("bad"), r#"{"decision":"block""#),
+        // Claude Code finds the skill in spite of these.
+        (used("\u{a0}/bad\\n"), r#""permissionDecision":"deny""#),
+        (used("\u{feff}bad"), r#""permissionDecision":"deny""#),
+        (used("deep"), r#""permissionDecision":"deny""#),
+        (used("sub:deep"), r#""permissionDecision":"deny""#),
+        (used("large"), r#""permissionDecision":"ask""#),
+        (typed("large"), r#"{"systemMessage":"Skillscanner could not check all"#),
+        (used("package"), r#"{"systemMessage":"Skillscanner could not check all"#),
+        (used("init"), r#"{"systemMessage":"Skillscanner found no files for init"#),
+        (used("../../x"), r#"{"systemMessage":"Skillscanner found no files"#),
+        // What Claude Code brings along has no prefix, and the home folder is not searched.
+        (used("other:good"), r#""permissionDecision":"ask""#),
+        (at_home(used("deep")), r#""permissionDecision":"ask""#),
+        (at_home(typed("deep")), r#"{"systemMessage":"Skillscanner found no files"#),
+        (at_home(used("good")), ""),
+        ("{".into(), r#""permissionDecision":"ask""#),
+        (String::new(), r#""permissionDecision":"ask""#),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_skillscanner"))
+            .args(["hook", "claude"])
+            .env_clear()
+            .env("HOME", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let Output { status, stdout, .. } = child.wait_with_output().unwrap();
+        let answer = String::from_utf8(stdout).unwrap();
+        assert!(status.success());
+        assert!(answer.contains(expected) && answer.is_empty() == expected.is_empty(), "{input}: {answer}");
+    }
+    let (code, stdout, _) = run(&home, &["guard", "claude", "--yes"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    let settings = fs::read_to_string(home.path().join(".claude/settings.json")).unwrap();
+    assert!(settings.contains(env!("CARGO_BIN_EXE_skillscanner")), "{settings}");
+    assert_eq!(run(&home, &["guard", "codex", "--yes"]).0, Some(2));
+}
+
+#[test]
+fn a_watch_reports_what_has_changed() {
+    let home = home();
+    let watch = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_skillscanner"))
+            .args(["watch", "--format", "json"])
+            .env_clear()
+            .env("HOME", home.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        (child, lines)
+    };
+    let end = |mut child: Child| {
+        let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
+        assert!(child.wait().unwrap().success());
+    };
+    let baseline = skillscanner_api::data_folder(home.path()).join("watched.json");
+    let (child, _) = watch();
+    let start = Instant::now();
+    while !baseline.exists() {
+        assert!(start.elapsed() < Duration::from_secs(30), "there is no baseline");
+        thread::sleep(Duration::from_millis(50));
+    }
+    end(child);
+    fs::create_dir_all(home.path().join(".claude/skills/good")).unwrap();
+    fs::write(home.path().join(".claude/skills/good/SKILL.md"), GOOD).unwrap();
+    let (child, mut lines) = watch();
+    let line = lines.next().unwrap().unwrap();
+    assert!(line.starts_with(r#"{"kind":"new""#) && line.contains(r#""name":"good""#), "{line}");
+    end(child);
 }

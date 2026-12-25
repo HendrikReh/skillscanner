@@ -461,3 +461,99 @@ fn a_search_finds_what_no_agent_is_known_to_load() {
         assert!(found.not_searched.iter().any(|skipped| skipped.contains(place)), "{place}: {:?}", found.not_searched);
     }
 }
+
+/// What Claude Code may load for a name, as `kind path`.
+fn used(home: &Path, name: &str, project: Option<&str>) -> Vec<String> {
+    let engine = LocalEngine::new(Locations::under(home));
+    let project = project.map(|path| home.join(path).to_string_lossy().into_owned());
+    let source = Source::Skill { agent: Agent::Claude, name: name.into(), project };
+    let job = engine.start_scan(ScanRequest { source }).unwrap();
+    let report = loop {
+        match engine.report(job) {
+            Err(Error::NotFinished) => std::thread::sleep(Duration::from_millis(5)),
+            report => break report.unwrap(),
+        }
+    };
+    let place = |path: &str| {
+        let path = Path::new(path).canonicalize().unwrap();
+        path.strip_prefix(home).unwrap().to_string_lossy().into_owned()
+    };
+    let mut out: Vec<_> =
+        report.items.iter().map(|r| format!("{} {}", r.item.kind.label(), place(&r.item.path))).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn what_claude_code_loads_for_a_name() {
+    let home = home(&[
+        (".claude/skills/mine/SKILL.md", SKILL),
+        (".claude/skills/folder/SKILL.md", "---\nname: other-name\ndescription: y\n---\n"),
+        (".claude/skills/whole/.claude-plugin/plugin.json", "{}"),
+        (".claude/skills/whole/skills/inner/SKILL.md", SKILL),
+        (".claude/commands/deploy.md", "x"),
+        ("work/.claude/skills/mine/SKILL.md", SKILL),
+        ("work/.claude/commands/build.md", "x"),
+        ("work/sub/.claude/skills/deep/SKILL.md", SKILL),
+        (
+            ".claude/settings.json",
+            r#"{"enabledPlugins": {"on@m": true, "off@m": false}, "skillOverrides": {"off-skill": "off"}}"#,
+        ),
+        (".claude/skills/off-skill/SKILL.md", SKILL),
+        ("other/x/.claude/skills/off-skill/SKILL.md", SKILL),
+        ("other/store/skills/stored/SKILL.md", SKILL),
+        ("other/linked/file.txt", "x"),
+        (
+            ".claude/plugins/installed_plugins.json",
+            r#"{"plugins": {"on@m": [{"scope": "user", "installPath": "$HOME/cache/on"}],
+                "off@m": [{"scope": "user", "installPath": "$HOME/cache/off"}],
+                "named@m": [{"scope": "user", "installPath": "$HOME/cache/named"}]}}"#,
+        ),
+        ("cache/on/.claude-plugin/plugin.json", "{}"),
+        ("cache/off/.claude-plugin/plugin.json", "{}"),
+        ("cache/named/.claude-plugin/plugin.json", r#"{"name": "tools"}"#),
+        ("cache/named/skills/mine/SKILL.md", "---\nname: fancy\ndescription: y: z\n---\n"),
+        (".claude/commands/group/nested.md", "x"),
+        ("work/node_modules/web/.claude/skills/below/SKILL.md", "---\nname: header\ndescription: y\n---\n"),
+        ("other/below/.claude/skills/mine/SKILL.md", SKILL),
+        ("odd/.claude/skills/long/SKILL.md", &format!("---\n{}---\n", "other: x\n".repeat(10_000))),
+    ]);
+    let home = home.path().canonicalize().unwrap();
+    let used = |name: &str, project: Option<&str>| used(&home, name, project);
+    assert_eq!(used("mine", None), ["skill .claude/skills/mine"]);
+    // It is not known which one it takes, so both count.
+    assert_eq!(used("mine", Some("work/sub")), ["skill .claude/skills/mine", "skill work/.claude/skills/mine"]);
+    assert_eq!(used("deep", Some("work/sub")), ["skill work/sub/.claude/skills/deep"]);
+    assert_eq!(used("build", Some("work")), ["command work/.claude/commands/build.md"]);
+    assert_eq!(used("deploy", None), ["command .claude/commands/deploy.md"]);
+    assert_eq!(used("other-name", None), ["skill .claude/skills/folder"]);
+    assert_eq!(used("whole:inner", None), ["plugin .claude/skills/whole"]);
+    assert_eq!(used("on:anything", None), ["plugin cache/on"]);
+    // The manifest has another name than the marketplace. The own skill of the user is another one.
+    assert_eq!(used("tools:mine", None), ["plugin cache/named"]);
+    assert_eq!(used("fancy", None), ["plugin cache/named"]);
+    assert_eq!(used("nothing:mine", None), [] as [&str; 0]);
+    assert_eq!(used("group:nested", None), ["command .claude/commands/group/nested.md"]);
+    assert_eq!(used("nested", None), [] as [&str; 0]);
+    // A project knows the skills below it, too, but those of the user come first.
+    for name in ["below", "packages/web:below", "header"] {
+        assert_eq!(used(name, Some("work")), ["skill work/node_modules/web/.claude/skills/below"], "{name}");
+    }
+    assert_eq!(used("deep", Some("work")), ["skill work/sub/.claude/skills/deep"]);
+    assert_eq!(used("mine", Some("other")), ["skill .claude/skills/mine"]);
+    assert_eq!(used("other/below:mine", Some("other")), ["skill other/below/.claude/skills/mine"]);
+    // Links lead there as well, and a skill that is switched off does not hide another one.
+    symlink("../store", home.join("other/linked/.claude")).unwrap();
+    assert_eq!(used("stored", Some("other")), ["skill other/store/skills/stored"]);
+    assert_eq!(
+        used("off-skill", Some("other")),
+        ["skill .claude/skills/off-skill", "skill other/x/.claude/skills/off-skill"]
+    );
+    // Nobody searches the whole home folder for one answer, but the client has to know.
+    assert_eq!(used("deep", Some("")), [] as [&str; 0]);
+    // The header is too long to be read, so this may be any skill.
+    assert_eq!(used("anything", Some("odd")), ["skill odd/.claude/skills/long"]);
+    // A plugin that is switched off is loaded with a switch on the command line at most.
+    assert_eq!(used("off:anything", None), ["plugin cache/off"]);
+    assert_eq!(used("unknown", Some("work")), [] as [&str; 0]);
+}

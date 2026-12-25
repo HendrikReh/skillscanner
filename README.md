@@ -59,6 +59,19 @@ skillscanner compare my-plugin       # show what an update of an installed plugi
 skillscanner explain autorun.hook    # say what a rule means
 ```
 
+It can also change what is installed. Each command shows its plan and asks first, and each change can be undone:
+
+```bash
+skillscanner install https://github.com/owner/repo --agent claude --item my-skill
+skillscanner quarantine my-plugin    # take it away from its agent and keep it
+skillscanner disable my-skill        # switch it off in the agent's settings
+skillscanner approve my-skill --reason "I wrote it"
+skillscanner history                 # what was done
+skillscanner undo my-plugin          # take it back
+skillscanner watch                   # say when an installed item changes
+skillscanner guard claude            # make Claude Code ask before it uses a skill
+```
+
 A harmless sample plugin with a startup hook and a hidden message gives:
 
 ```
@@ -74,8 +87,8 @@ BLOCK  release-notes  plugin
           → Read the script or command first. It runs with your permissions.
 ```
 
-It never runs what it checks and changes none of your files. Only `scan` with a web address and `compare` use the
-network, and `--offline` refuses both. Add `--details` for everything it saw, `--format json` for scripts, or
+It never runs what it checks, and `scan` changes none of your files. Only `scan` and `install` with a web address and
+`compare` use the network, and `--offline` refuses all three. Add `--details` for everything it saw, `--format json` for scripts, or
 `--format sarif` for code hosts and editors. The
 [user guide](https://hendrikreh.github.io/skillscanner/guide.html) explains the results and exit codes.
 
@@ -102,8 +115,10 @@ for an item that you checked. The [guide](https://hendrikreh.github.io/skillscan
 2. **X-ray.** Check the whole plugin without running any of it: files, hidden text, hooks and servers, instructions,
    code in shell, Python and JavaScript, and the packages it asks for.
 3. **Decide.** Show what it can do and why it needs attention: `pass`, `review`, `block` or `incomplete`. Never "safe".
+4. **Act.** Install exactly the files that were checked, or take an item away. Every step is written down first, so that
+   it can be undone.
 
-One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v4.json). The command-line tool and
+One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v5.json). The command-line tool and
 the desktop app are both clients of it, so they give the same answer.
 
 ## Use the app
@@ -116,8 +131,15 @@ skillscanner-app
 ```
 
 The first build takes a few minutes. The app checks your installed items when it opens. It can also check a repository
-address, folders that you pick or drop on it, and what an update would change. It only shows results: installing and
-removing items comes with the next milestone.
+address, folders that you pick or drop on it, and what an update would change. Buttons in each report install,
+quarantine, switch off or approve an item. While the app is open, it tells you when an installed item changes.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/screens/quarantine-dark.png">
+  <img alt="A dialog named Quarantine release-notes. It shows the line that it adds to the settings and the folder that it takes away, with the buttons Cancel and Quarantine." src="site/assets/screens/quarantine-light.png">
+</picture>
+
+*Nothing changes before you have seen the plan and agreed.*
 
 The engine runs in a small background service, which the app brings along. It has no network port, answers only programs
 of your own user, and ends a minute after you close the app.
@@ -131,7 +153,8 @@ of your own user, and ends a minute after you close the app.
 | M2 Remote git repositories and comparison | Done |
 | M3 Instructions, code and packages; editor extensions; policy; SARIF | Done |
 | M4 Desktop app and background service | Done |
-| M5 Safe installation, quarantine and watching for changes | Next |
+| M5 Safe installation, quarantine, undo, watching for changes, hook for Claude Code | Done |
+| M6 Evaluation: quality and overlap of skills | Next |
 
 The [plan](PLAN.md) has the threat model, architecture and later milestones. [How well it detects](docs/detection.md)
 says what we measured and what still gets past it.

@@ -13,8 +13,9 @@ use std::{
 };
 
 use skillscanner_api::{
-    API_VERSION, Answer, Capabilities, CompareRequest, Comparison, Contents, Engine, Error, Event, Inventory,
-    InventoryQuery, JobId, RemoteSource, Report, Request, ResolvedSource, ScanRequest, Source, visible,
+    API_VERSION, Action, ActionPlan, ActionRequest, Answer, Capabilities, CompareRequest, Comparison, Contents, Engine,
+    Error, Event, History, Inventory, InventoryQuery, JobId, RemoteSource, Report, Request, ResolvedSource,
+    ScanRequest, Source, visible,
 };
 
 use crate::Connection;
@@ -142,7 +143,12 @@ impl Service {
             // about a job of the old one.
             let is_about_job = matches!(
                 request,
-                Request::Events { .. } | Request::Cancel(_) | Request::Report(_) | Request::Comparison(_)
+                Request::Events { .. }
+                    | Request::Cancel(_)
+                    | Request::Report(_)
+                    | Request::Comparison(_)
+                    | Request::Plan(_)
+                    | Request::Apply(_)
             );
             if !is_old || is_about_job {
                 let why = error.map(|error| format!(" ({error})")).unwrap_or_default();
@@ -197,6 +203,14 @@ fn full(path: &str) -> String {
     std::path::absolute(path).map_or_else(|_| path.to_owned(), |path| path.to_string_lossy().into_owned())
 }
 
+fn make_full(source: &mut Source) {
+    match source {
+        Source::Local { paths } => paths.iter_mut().for_each(|path| *path = full(path)),
+        Source::Skill { project: Some(path), .. } => *path = full(path),
+        _ => {}
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -233,9 +247,7 @@ impl Engine for Service {
     }
 
     fn start_scan(&self, mut request: ScanRequest) -> Result<JobId, Error> {
-        if let Source::Local { paths } = &mut request.source {
-            paths.iter_mut().for_each(|path| *path = full(path));
-        }
+        make_full(&mut request.source);
         expect!(self.call(&Request::StartScan(request)), Answer::Job(job) => job)
     }
 
@@ -258,5 +270,28 @@ impl Engine for Service {
 
     fn comparison(&self, job: JobId) -> Result<Comparison, Error> {
         expect!(self.call(&Request::Comparison(job)), Answer::Comparison(comparison) => *comparison)
+    }
+
+    fn start_action(&self, mut request: ActionRequest) -> Result<JobId, Error> {
+        if let ActionRequest::Install { source, .. } = &mut request {
+            make_full(source);
+        }
+        expect!(self.call(&Request::StartAction(request)), Answer::Job(job) => job)
+    }
+
+    fn plan(&self, job: JobId) -> Result<ActionPlan, Error> {
+        expect!(self.call(&Request::Plan(job)), Answer::Plan(plan) => *plan)
+    }
+
+    fn apply(&self, job: JobId) -> Result<Action, Error> {
+        expect!(self.call(&Request::Apply(job)), Answer::Action(action) => *action)
+    }
+
+    fn history(&self) -> Result<History, Error> {
+        expect!(self.call(&Request::History), Answer::History(history) => history)
+    }
+
+    fn start_watch(&self) -> Result<JobId, Error> {
+        expect!(self.call(&Request::StartWatch), Answer::Job(job) => job)
     }
 }

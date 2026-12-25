@@ -12,7 +12,7 @@ use skillscanner_api::{Decision, Error, EventKind, Item, Report, Rule, ScanReque
 use crate::{
     engine::{self, Running, Shared},
     items::ItemList,
-    model::Paths,
+    model::{self, Paths},
     ui,
 };
 
@@ -51,7 +51,7 @@ impl Steps {
                     self.done += 1;
                     decisions.extend(self.ids.get(&index).map(|id| (id.clone(), decision)));
                 }
-                EventKind::Finished => {}
+                EventKind::Finished | EventKind::Watching { .. } | EventKind::Changed(_) => {}
             }
         }
         decisions
@@ -91,6 +91,12 @@ impl Scan {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Exactly what was scanned, for an installation. `None` while a scan is running.
+    pub fn source_of(&self, item: &Item, cx: &App) -> Option<Source> {
+        let report = self.list.read(cx).report()?;
+        model::source_of(self.source.as_ref()?, &report, item)
     }
 
     /// Nothing was scanned yet.

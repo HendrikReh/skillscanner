@@ -2,19 +2,39 @@
 //!
 //! This crate holds types and the [`Engine`] trait. It reads no files and makes no decisions.
 
+mod action;
 mod text;
 mod wire;
 
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use text::{is_invisible, visible};
+pub use action::{
+    Action, ActionId, ActionKind, ActionPlan, ActionRequest, ActionState, History, ItemChange, ItemChangeKind, Step,
+    StepKind,
+};
+pub use text::{ago, is_invisible, visible};
 pub use wire::{Answer, Request};
 
 /// Raised whenever a change could break an existing client.
-pub const API_VERSION: u32 = 4;
+pub const API_VERSION: u32 = 5;
+
+/// Where Skillscanner keeps its own files. Only the user can open it.
+pub fn data_folder(home: &Path) -> PathBuf {
+    let folder = if cfg!(target_os = "macos") {
+        "Library/Application Support/Skillscanner"
+    } else {
+        ".local/state/skillscanner"
+    };
+    home.join(folder)
+}
 
 /// Everything a client can ask for. All calls block; run them off the UI thread.
 pub trait Engine: Send + Sync {
@@ -51,6 +71,23 @@ pub trait Engine: Send + Sync {
 
     /// Returns the result of a finished comparison.
     fn comparison(&self, job: JobId) -> Result<Comparison, Error>;
+
+    /// Starts working out what an action would do. Changes nothing. Only installing from a git
+    /// repository uses the network.
+    fn start_action(&self, request: ActionRequest) -> Result<JobId, Error>;
+
+    /// Returns what the action would do, for the user to agree to.
+    fn plan(&self, job: JobId) -> Result<ActionPlan, Error>;
+
+    /// Does what the plan of this job says, or nothing at all. Works once.
+    fn apply(&self, job: JobId) -> Result<Action, Error>;
+
+    /// Lists what was done so far.
+    fn history(&self) -> Result<History, Error>;
+
+    /// Starts watching the installed items. The events say what is new or has changed, also since
+    /// the last time. The job ends when it is cancelled, or when nobody asks for its events.
+    fn start_watch(&self) -> Result<JobId, Error>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
@@ -244,6 +281,10 @@ pub struct Item {
     pub origin: Option<String>,
     /// Set if the record is good enough for [`Engine::start_compare`].
     pub upstream: Option<Upstream>,
+    /// What can be done with an installed item.
+    pub actions: Vec<ActionKind>,
+    /// Agents that it can be installed for, if it is not installed.
+    pub install_for: Vec<Agent>,
 }
 
 /// Where an installed item comes from.
@@ -330,6 +371,18 @@ pub struct ScanRequest {
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Source {
     Installed(InventoryQuery),
+    /// Installed items, by their [`Item::id`]. Those that are gone are left out.
+    Items {
+        ids: Vec<String>,
+    },
+    /// Everything that an agent may load when someone uses this skill or command. No items means
+    /// that nothing is known under this name.
+    Skill {
+        agent: Agent,
+        name: String,
+        /// The folder that the agent works in, because a project can bring skills of its own.
+        project: Option<String>,
+    },
     /// Folders, Markdown files or zip archives. Each can hold several items.
     Local {
         paths: Vec<String>,
@@ -388,7 +441,13 @@ pub enum EventKind {
         index: usize,
         decision: Decision,
     },
-    /// Always the last event. The report is ready.
+    /// The watch knows the current state of this many items. Later changes are noticed.
+    Watching {
+        items: usize,
+    },
+    /// Only from a watch.
+    Changed(Box<ItemChange>),
+    /// Always the last event. The result is ready.
     Finished,
 }
 
@@ -605,7 +664,7 @@ impl Coverage {
 pub struct Gap {
     pub path: String,
     pub reason: String,
-    /// How many files were not read. 0 if the file was read but not fully understood.
+    /// How many files were not read, at least. 0 if the file was read but not fully understood.
     pub files: usize,
 }
 

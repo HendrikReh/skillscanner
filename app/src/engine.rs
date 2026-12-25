@@ -13,6 +13,10 @@ pub type Shared = Arc<dyn Engine>;
 
 /// How long to wait for news. Only matters for how soon a lost service is noticed.
 const WAIT: Duration = Duration::from_millis(500);
+/// How often to ask a watch for news.
+const PAUSE: Duration = Duration::from_secs(2);
+/// How long to wait before a watch that has ended starts again.
+const REST: Duration = Duration::from_secs(5);
 
 /// A scan or comparison that a view waits for. It is stopped when the view does not need it any
 /// more.
@@ -117,6 +121,61 @@ impl Drop for Running {
     fn drop(&mut self) {
         self.stop.stop();
     }
+}
+
+/// Watches the installed items as long as the task is kept, and passes on what happens. An error
+/// means that nothing is watched until the next news.
+pub fn watch<V: 'static>(
+    engine: &Shared,
+    cx: &mut Context<V>,
+    on_news: impl Fn(&mut V, Result<Vec<EventKind>, Error>, &mut Context<V>) + 'static,
+) -> Task<()> {
+    let engine = engine.clone();
+    cx.spawn(async move |view, cx| {
+        loop {
+            let first = engine.clone();
+            let mut job = cx.background_spawn(async move { first.start_watch() }).await;
+            let mut seen = 0;
+            while let Ok(id) = job {
+                let next = engine.clone();
+                let events = cx.background_spawn(async move { next.events(id, seen, Duration::ZERO) }).await;
+                let events = match events {
+                    Ok(events) => events,
+                    Err(error) => {
+                        job = Err(error);
+                        break;
+                    }
+                };
+                seen = events.last().map_or(seen, |event| event.seq);
+                // For example after the computer was asleep. What has changed since comes later.
+                let is_over = events.iter().any(|event| event.kind == EventKind::Finished);
+                if !events.is_empty() {
+                    let events = events.into_iter().map(|event| event.kind).collect();
+                    let told = view.update(cx, |view, cx| {
+                        on_news(view, Ok(events), cx);
+                        cx.notify();
+                    });
+                    if told.is_err() {
+                        return;
+                    }
+                }
+                if is_over {
+                    break;
+                }
+                cx.background_executor().timer(PAUSE).await;
+            }
+            if let Err(error) = job {
+                let told = view.update(cx, |view, cx| {
+                    on_news(view, Err(error), cx);
+                    cx.notify();
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+            cx.background_executor().timer(REST).await;
+        }
+    })
 }
 
 /// Runs one call and hands over the result.

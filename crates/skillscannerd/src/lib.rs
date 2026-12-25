@@ -9,10 +9,10 @@ mod server;
 use std::{
     env,
     ffi::OsString,
-    fs::{self, DirBuilder, File, Metadata, TryLockError},
+    fs::{self, File, Metadata, TryLockError},
     io::{self, Write as _},
     os::unix::{
-        fs::{DirBuilderExt as _, MetadataExt as _},
+        fs::MetadataExt as _,
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -23,7 +23,7 @@ use std::{
 
 use clap::Parser;
 use skillscanner_client::socket_file;
-use skillscanner_engine::{LocalEngine, Locations};
+use skillscanner_engine::{LocalEngine, Locations, private_folder};
 
 pub use server::{Host, Life, serve};
 
@@ -105,17 +105,6 @@ fn run(options: Options) -> Result<(), String> {
 /// Not `eprintln`, which fails if the program that started the service has gone.
 fn say(text: &str) {
     let _ = writeln!(io::stderr(), "{text}");
-}
-
-fn private_folder(folder: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-    let found = fs::symlink_metadata(folder)?;
-    let is_mine = found.uid() == rustix::process::geteuid().as_raw();
-    if !found.is_dir() || !is_mine || found.mode() & 0o077 != 0 {
-        let advice = "must be a folder that only you can open. Run `chmod 700` on it, or name another one";
-        return Err(io::Error::other(advice));
-    }
-    Ok(())
 }
 
 /// Makes sure that there is only one service. The lock ends with the program, however it ends.

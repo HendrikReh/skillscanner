@@ -183,9 +183,14 @@ impl ItemList {
         &self.search
     }
 
-    #[cfg(test)]
+    /// `None` until everything is checked.
     pub fn report(&self) -> Option<Arc<Report>> {
         self.report.clone()
+    }
+
+    #[cfg(test)]
+    pub fn row_of(&self, name: &str, cx: &App) -> Option<usize> {
+        self.table.read(cx).delegate().rows.iter().position(|row| row.name == name)
     }
 
     pub fn is_empty(&self) -> bool {

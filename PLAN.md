@@ -1,6 +1,6 @@
 # Skillscanner plan
 
-Status: 25 December 2026. Milestones 0 to 4 are done. The engine checks installed items, folders and git repositories. The command-line tool and the [desktop app](app) both show its reports. Next is milestone 5, which installs and removes items safely.
+Status: 25 December 2026. Milestones 0 to 5 are done. The engine checks installed items, folders and git repositories. It installs, switches off, quarantines and approves items, and can undo each of these. It also watches for changes. The command-line tool and the [desktop app](app) are both clients of it. Next is milestone 6, which adds evaluation.
 
 Skillscanner checks AI agent skills and plugins before they can harm the machine they run on. One Rust engine does all scanning and evaluation behind a versioned API. A CLI and a gpui desktop app are clients of that API. Both can check what is **installed** on a Mac and what is **remote** in a git repository.
 
@@ -73,15 +73,15 @@ A read-only count on one development Mac found more than 1,700 `SKILL.md` files.
             skillscanner-engine
     sources > parse > analyse > correlate > policy
                      |                        |
-                evaluation          store (SQLite, quarantine)
+                evaluation          store (actions, quarantine)
 ```
 
 | Crate | Responsibility |
 | --- | --- |
 | `skillscanner-api` | Request, response and event types plus the `Engine` trait. No I/O. Publishes a JSON Schema. |
 | `skillscanner-engine` | All behaviour: sources, analysers, policy, evaluation, storage. |
-| `skillscanner-client` | Implements `Engine` over the socket, and starts the service if it is not running. |
-| `skillscannerd` | Hosts the engine for several clients. Watches folders from M5 on. A library as well, so the app needs no second program. |
+| `skillscanner-client` | Implements `Engine` over the socket, and starts the service if it is not running. Also turns a report into an answer for Claude Code. |
+| `skillscannerd` | Hosts the engine for several clients, and watches folders while one of them asks for it. A library as well, so the app needs no second program. |
 | `skillscanner-cli` | Arguments, output and exit codes only. Uses the engine directly, or the service with `--service`. |
 | `app/` (own workspace) | gpui views only, so gpui stays out of the engine and CLI builds. Always uses the service. |
 
@@ -113,14 +113,19 @@ pub trait Engine {
     fn comparison(&self, job: JobId) -> Result<Comparison>;             // M2
 
     // Act: a plan is shown first, then applied
-    fn plan_action(&self, req: ActionRequest) -> Result<ActionPlan>;    // M5
-    fn apply_action(&self, plan: ActionPlanId) -> Result<ActionResult>; // M5
+    fn start_action(&self, req: ActionRequest) -> Result<JobId>;        // M5
+    fn plan(&self, job: JobId) -> Result<ActionPlan>;                   // M5
+    fn apply(&self, job: JobId) -> Result<Action>;                      // M5, works once
+    fn history(&self) -> Result<History>;                               // M5
+
+    // Watch: the events say what is new, different or gone
+    fn start_watch(&self) -> Result<JobId>;                             // M5
 }
 ```
 
 The calls block, but only `events` and `resolve` wait. Scans run on their own threads, so neither the CLI nor the app needs an async runtime, and "wait for events after number N" maps directly to one socket request.
 
-`ActionRequest` covers approve, install, disable, quarantine and restore.
+`ActionRequest` covers quarantine, disable, approve, install, guard and undo. `guard` adds the hook to Claude Code, and `undo` takes back any of the others.
 
 ## 4. Sources: installed and remote
 
@@ -217,14 +222,24 @@ E3 also serves security: planted fake credentials and logged network traffic sho
 
 | Layer | What it does | Limit |
 | --- | --- | --- |
-| Install through Skillscanner | Fetches to staging, scans, then copies the exact approved files into place | Only covers installs made this way |
-| Watch | Rescans changed folders and notifies | Something may run before the scan ends |
-| Agent hook gate | Asks the engine before a skill is used | Depends on each agent. Cannot stop another plugin's startup hook, and must be set to refuse when it breaks. |
+| Install through Skillscanner | Reads into memory, scans, then writes exactly these files | Only covers installs made this way |
+| Watch | Rescans what has changed, and tells the client | Something may run before the scan ends. Works only while a client is open |
+| Agent hook gate | Asks the engine before a skill is used | Claude Code only. Cannot stop another plugin's startup hook, and must be set to refuse when it breaks |
 | Disable or quarantine | Turns the item off in the agent's settings, or moves it aside; reversible | Cannot undo harm already done |
 
 Only the first layer is a true "check before it can run". True system-wide blocking needs Apple's Endpoint Security entitlement, which Apple must approve. It is left out of version 1.
 
 Quarantining a linked skill removes the link and leaves the original alone. The user confirms every action after seeing its plan.
+
+**How a change is made.** An action is a list of small steps: take a folder away, write a folder, edit a setting, accept findings. Each step is written down before it is made, so an interrupted action can be undone as well. Tests let every single change on the disk fail or end the program. Taken folders are moved to a private folder on the same disk and never deleted. An edit changes only its own entry of a settings file and keeps comments, order and spacing; a file where that is not possible is left alone. Undo refuses if someone has changed the same place since. The records are plain files; a database was planned but turned out not to be needed.
+
+**How an installation is made.** The files are read into memory once. The report is about these bytes, and the same bytes are written. Then the folder is read back and compared before it is moved into place. Links that lead out of the folder are refused, and so are links with a full path, which would lead back to the source. Nothing is written over another file. An item marked `block` is never installed; there is no switch for it. What a marketplace adds to a plugin is left out, and the plan says so.
+
+**What the gate answers.** `block` refuses the skill and `review` asks the user. For `incomplete`, it asks only if files could not be read, because many honest skills name a package that nobody has checked. If the search for its files takes too long, it asks as well. A skill without files on the disk, such as one that is built in, goes through with a message, unless its name belongs to a plugin. The answer never repeats text from the skill, because the agent reads it.
+
+**What an approval covers.** The files of the item, and its whole entry in the settings: a new environment variable for a server makes the findings count again.
+
+**What this cannot do.** Everything that runs as the user can also change the settings, the records and the policy file. The watch and the gate help against surprises, not against a program that is already running.
 
 ### Protecting the scanner
 
@@ -249,16 +264,21 @@ skillscanner compare <item>                     installed copy against the newes
 skillscanner compare <item> --installed         installed copy against the commit it came from
 skillscanner compare <item> --with <url>        installed copy against another repository
 skillscanner evaluate <item|path|url>           quality and overlap
-skillscanner install <url> --agent claude       stage, scan, confirm, copy
-skillscanner approve|disable|quarantine|restore <item>
+skillscanner install <url> --agent claude       read, scan, confirm, write
+skillscanner quarantine|disable <item>          take it away, or switch it off
+skillscanner approve <item> --reason <text>     accept its findings, for exactly this content
+skillscanner history                            what was done
+skillscanner undo <number|item>                 take it back
+skillscanner guard claude                       make Claude Code ask before it uses a skill
 skillscanner explain [rule]                     what a rule means, or all of them
 skillscanner watch                              run the watcher in the foreground
-skillscanner hook claude                        adapter for the agent's hook format
+skillscanner hook claude                        answers Claude Code; `guard` sets this up
 ```
 
 - Output: readable text by default, plus `--format json` and, for `scan`, `sarif`. JSON is the API's own report type.
 - Exit codes: `0` pass, `1` review or block, `2` error with no valid report, `3` incomplete. Unknown never looks like success. For `compare`: `0` same, `1` different, `2` error, `3` no difference found, but parts could not be compared.
-- `--offline` guarantees no network use. `--no-state` leaves nothing behind, for CI.
+- Every command that changes something shows its plan and asks. `--yes` skips the question, except for `approve`.
+- `--offline` guarantees no network use. A scan leaves nothing behind.
 
 ## 9. Desktop app
 
@@ -270,7 +290,7 @@ skillscanner hook claude                        adapter for the agent's hook for
 | Report | Capabilities first, then findings beside the source line and a map of plugin components |
 | Compare | New and removed abilities, then file differences |
 | Evaluate | Quality and overlap results |
-| Activity | Watcher events, approvals, quarantine with restore |
+| Activity | What the watch noticed, everything that was done with undo, and the hook for Claude Code |
 | Settings | Agents, folders, online lookups, LLM provider, git hosts |
 
 Keyboard navigation and light and dark themes are included from the start. A decision is always shown by text and icon as well as colour.
@@ -284,7 +304,7 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 | **M2** (done) | Remote git source, marketplaces, `compare` | A hostile test repository cannot write outside the temporary folder or trigger a program |
 | **M3** (done) | Editor extensions and the sweep; code, instruction and supply-chain analysers, correlation, policy, SARIF | Detection targets below are met |
 | **M4** (done) | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
-| **M5** | Safe install, approvals, quarantine, watcher, Claude hook adapter | Every action can be undone; approved files equal installed files byte for byte |
+| **M5** (done) | Safe install, approvals, quarantine, watcher, Claude hook adapter | Every action can be undone; approved files equal installed files byte for byte |
 | **M6** | Evaluation E1 and E2, optional LLM review and OSV | Offline mode proven to make no network calls |
 | **M7** | E3 in a disposable VM | Separate design and security review first |
 
@@ -292,7 +312,7 @@ The CLI covers installed items since M1 and remote repositories since M2.
 
 **What it can and cannot say after M3.** It reads instructions, code in shell, Python and JavaScript or TypeScript, and lists of packages, next to everything from M1. It does not read other languages in depth, compiled programs, the packages themselves, or an editor extension's own code; an item with such parts is `incomplete`, never `pass`. Signatures of known malware were moved out of M3.
 
-**What the app can do after M4.** Installed, Remote, Folders (with the scan dialog) and Compare; the report opens beside each list. Still missing: a map of a plugin's parts in the report, a signed app bundle, and everything that changes files, which is M5.
+**What the app can do after M4.** Installed, Remote, Folders (with the scan dialog) and Compare; the report opens beside each list. Since M5, the report has buttons that install, quarantine, switch off and approve, and Activity shows what happened. Still missing: a map of a plugin's parts in the report, and a signed app bundle.
 
 **The service.** The app starts it, and it ends one minute after the last client has left. Whoever calls must be the same user. After an update it makes room for the new version, and also when someone deleted its socket. A service that the app starts does not see variables that only a terminal sets, such as `CODEX_HOME`; `locations` in the config file does the same for every client.
 
@@ -318,6 +338,7 @@ The results are in [docs/detection.md](docs/detection.md).
 
 - How Antigravity, Gemini CLI and Hermes behave at run time. Those results come from documentation and source code.
 - Reports of real attacks on skill marketplaces. No web search on this was done; the threat list above comes from the references and general knowledge.
+- The switches of Antigravity, and those of Codex plugins and hooks. They come from source code and documentation. After each change, the engine checks its own list of installed items, not the agent itself.
 - SkillSpector with its language-model step. We only ran its rules, without network.
 
 ## References

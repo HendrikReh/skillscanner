@@ -2,7 +2,7 @@
 //!
 //! Only settings files and folder names are read here. Login files are never opened.
 
-mod claude;
+pub(crate) mod claude;
 mod codex;
 mod editors;
 mod gemini;
@@ -20,10 +20,13 @@ use std::{
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use skillscanner_api::{Agent, Gap, InventoryQuery, Item, ItemKind, MovedFolder, Problem, Status, Upstream};
+use skillscanner_api::{
+    ActionKind, Agent, Gap, InventoryQuery, Item, ItemKind, MovedFolder, Problem, Status, Upstream, data_folder,
+};
 
 use crate::{
     components::{Components, MANIFEST_FOLDERS, Start, StartKind},
+    edit::{Change, Key, without},
     marketplace::{MARKETPLACES, Place, offers},
     mask::mask,
     parse,
@@ -37,6 +40,8 @@ const MAX_EXTRA_FOLDERS: usize = 100_000;
 /// Folders that never hold installed items but can be very large.
 const NOISE: [&str; 5] = [".git", "node_modules", "site-packages", "venv", ".venv"];
 
+/// Somebody waits for the answer whether a skill can be used.
+const MAX_SEARCHED_FOR_USE: usize = 200_000;
 /// A search of the home folder gives up here.
 const MAX_SEARCHED_FOLDERS: usize = 2_000_000;
 /// Private data of other programs, which the system protects as well. Of `~/Library`, only
@@ -69,6 +74,8 @@ pub struct Locations {
     pub hermes: PathBuf,
     /// Holds the folders `.vscode`, `.cursor` and so on.
     pub editors: PathBuf,
+    /// Where Skillscanner keeps its own files.
+    pub data: PathBuf,
     /// Also searched for skills and plugins, whatever agent they are for.
     pub extra_folders: Vec<PathBuf>,
     moves: Vec<Move>,
@@ -113,6 +120,7 @@ impl Locations {
             gemini: home.join(".gemini"),
             hermes: home.join(".hermes"),
             editors: home.to_owned(),
+            data: data_folder(home),
             extra_folders: Vec::new(),
             moves: Vec::new(),
         }
@@ -129,6 +137,13 @@ impl Locations {
             }
         }
         Some(locations)
+    }
+
+    /// Every folder in which something can be installed.
+    pub(crate) fn roots(&self) -> Vec<PathBuf> {
+        let agents = [&self.claude, &self.claude_desktop, &self.codex, &self.shared, &self.gemini, &self.hermes];
+        let editors = editors::roots(self).map(|(root, _)| root);
+        agents.into_iter().chain(&self.extra_folders).cloned().chain(editors).collect()
     }
 
     fn folder(&mut self, agent: Agent) -> &mut PathBuf {
@@ -208,6 +223,36 @@ pub(crate) struct Found {
     pub content: Content,
     /// What the agent's settings say about the item, in addition to its own files.
     pub settings: Components,
+    pub removal: Removal,
+    /// How to switch it off, if the agent's settings can do that.
+    pub switch: Option<Switch>,
+    /// The agent fetches the files again if they are gone, unless the item is switched off.
+    pub comes_back: bool,
+}
+
+/// How to take an item away from its agent.
+#[derive(Clone, Debug)]
+pub(crate) enum Removal {
+    /// Move the file, folder or link.
+    Move,
+    /// Take the entries out of the settings.
+    Cut(Switch),
+    /// Not possible, with advice for the user.
+    No(String),
+}
+
+/// Changes to a settings file.
+#[derive(Clone, Debug)]
+pub(crate) struct Switch {
+    pub file: PathBuf,
+    pub changes: Vec<Change>,
+}
+
+impl Switch {
+    pub fn set(file: PathBuf, path: &[&str], value: impl Into<Value>) -> Option<Self> {
+        let path = path.iter().map(|key| Key::from(*key)).collect();
+        Some(Self { file, changes: vec![Change::Set { path, value: value.into() }] })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -259,10 +304,21 @@ pub(crate) fn discover(locations: &Locations, query: &InventoryQuery, cancel: &A
     if query.agents.is_empty() {
         out.extra_folders(&locations.extra_folders);
         if query.everywhere {
-            out.everywhere(&locations.home, cancel);
+            out.everywhere(&locations.home, &locations.data, cancel);
         }
     }
     locations.report_moves(wanted, &mut out);
+    for Found { item, removal, switch, .. } in &mut out.found {
+        if !matches!(removal, Removal::No(_)) {
+            item.actions.push(ActionKind::Quarantine);
+        }
+        if switch.is_some() && item.status.is_default() {
+            item.actions.push(ActionKind::Disable);
+        }
+        if item.kind != ItemKind::Setting {
+            item.actions.push(ActionKind::Approve);
+        }
+    }
     out.found.sort_by(|a, b| {
         let key =
             |f: &Found| (f.item.agent.is_none(), f.item.agent, f.item.status, f.item.kind, f.item.name.to_lowercase());
@@ -276,9 +332,52 @@ pub(crate) struct Settings {
     pub path: PathBuf,
     pub text: String,
     pub value: Value,
+    /// Where `value` is in the file, if it is only a part of it.
+    pub place: Vec<Key>,
 }
 
 impl Settings {
+    /// Takes one entry out, together with a group that holds nothing else.
+    fn cut(&self, place: &[Key]) -> Option<Change> {
+        let get = |place: &[Key]| {
+            place.iter().try_fold(&self.value, |at, key| match key {
+                Key::Name(name) => at.get(name),
+                Key::Index(index) => at.get(index),
+            })
+        };
+        let place = match place {
+            [group @ .., Key::Name(name), Key::Index(0)]
+                if name == "hooks"
+                    && matches!(group.last(), Some(Key::Index(_)))
+                    && get(&place[..place.len() - 1])?.as_array()?.len() == 1 =>
+            {
+                group
+            }
+            [] => return None,
+            place => place,
+        };
+        let path = self.place.iter().chain(place).cloned().collect();
+        Some(Change::Cut { path, value: get(place)?.clone() })
+    }
+
+    /// The whole entry, with what a group of hooks says about it, such as the matcher.
+    fn entry(&self, place: &[Key]) -> String {
+        let mut out = String::new();
+        let mut at = &self.value;
+        for (index, key) in place.iter().enumerate() {
+            let inner = match key {
+                Key::Name(name) => at.get(name),
+                Key::Index(index) => at.get(index),
+            };
+            at = inner.unwrap_or(&Value::Null);
+            if let (Key::Index(_), Some(next)) = (key, place.get(index + 1)) {
+                out.push_str(&without(at, next).to_string());
+            }
+        }
+        // Without a place, it is not known which entry it is.
+        if place.is_empty() { out } else { out + &at.to_string() }
+    }
+
     pub fn get(&self, pointer: &str) -> &Value {
         self.value.pointer(pointer).unwrap_or(&Value::Null)
     }
@@ -317,16 +416,16 @@ pub(crate) struct Entry<'a> {
 
 impl Discovery {
     /// Adds a folder or file.
-    pub fn add(&mut self, entry: Entry) {
+    pub fn add(&mut self, entry: Entry) -> &mut Found {
         let content = if entry.path.is_dir() {
             Content::Dir(entry.path.to_owned())
         } else {
             Content::File(entry.path.to_owned())
         };
-        self.push(entry, content, Components::default(), "");
+        self.push(entry, content, Components::default(), "")
     }
 
-    pub fn push(&mut self, entry: Entry, content: Content, settings: Components, key: &str) {
+    pub fn push(&mut self, entry: Entry, content: Content, settings: Components, key: &str) -> &mut Found {
         let path = entry.path.to_string_lossy().into_owned();
         self.claim(entry.path);
         let mut id = Sha256::new();
@@ -336,6 +435,15 @@ impl Discovery {
         }
         let is_link = fs::symlink_metadata(entry.path).is_ok_and(|m| m.file_type().is_symlink());
         let real = || Some(entry.path.canonicalize().ok()?.to_string_lossy().into_owned());
+        let removal = match (&content, entry.status, entry.agent) {
+            (_, Status::Bundled, _) => Removal::No("It came with the agent, which would put it back.".into()),
+            (_, Status::Catalogue, _) => Removal::No("It is only offered by a marketplace.".into()),
+            (Content::None, ..) => Removal::No(format!("Remove it from {} yourself.", entry.path.display())),
+            (_, _, Some(Agent::Editor)) => Removal::No("Remove it in the editor.".into()),
+            (_, _, Some(Agent::ClaudeDesktop)) => Removal::No("Remove it in the app.".into()),
+            (Content::Parts(..), ..) => Removal::No("Only a part of the folder belongs to it.".into()),
+            _ => Removal::Move,
+        };
         let (origin, upstream) = entry.origin.map(|origin| (mask(&origin.text), origin.upstream)).unzip();
         self.found.push(Found {
             item: Item {
@@ -349,10 +457,17 @@ impl Discovery {
                 linked_to: if is_link { real() } else { None },
                 origin,
                 upstream: upstream.flatten(),
+                actions: Vec::new(),
+                install_for: Vec::new(),
             },
             content,
             settings,
+            removal,
+            switch: None,
+            comes_back: false,
         });
+        let last = self.found.len() - 1;
+        &mut self.found[last]
     }
 
     /// Marks a folder as known, so that [`Self::leftovers`] does not list it again.
@@ -373,7 +488,7 @@ impl Discovery {
             .and_then(|(data, _)| String::from_utf8(data).map_err(|_| "is not valid UTF-8".into()))
             .and_then(|text| {
                 let value = parse::by_name(&path.to_string_lossy(), &text)?;
-                Ok(Settings { path: path.to_owned(), text, value })
+                Ok(Settings { path: path.to_owned(), text, value, place: Vec::new() })
             });
         parsed.map_err(|message| self.problem(path, message)).ok()
     }
@@ -408,7 +523,31 @@ impl Discovery {
         for (kind, name, status, reason, starts) in groups {
             let key = format!("{} {:?}", starts[0].command, starts[0].index);
             let entry = Entry { agent, kind, name: &name, path: &settings.path, status, reason: &reason, origin: None };
-            self.push(entry, Content::None, Components { starts, ..Components::default() }, &key);
+            let is_json = settings.path.extension().is_some_and(|extension| extension == "json");
+            let file = settings.path.clone();
+            let cuts = || starts.iter().map(|start| settings.cut(&start.place)).collect::<Option<Vec<_>>>();
+            let removal =
+                cuts().filter(|_| is_json).map(|changes| Removal::Cut(Switch { file: file.clone(), changes }));
+            // Codex has a switch for each server and hook.
+            let switch = match kind {
+                _ if is_json && kind == ItemKind::McpServer || agent != Some(Agent::Codex) => None,
+                ItemKind::McpServer => {
+                    let set = |start: &Start| {
+                        let path = [&settings.place[..], &start.place, &["enabled".into()]].concat();
+                        Change::Set { path, value: false.into() }
+                    };
+                    let is_known = starts.iter().all(|start| !start.place.is_empty());
+                    is_known.then(|| Switch { file, changes: starts.iter().map(set).collect() })
+                }
+                _ => Some(codex::hook_switch(settings, &starts)),
+            };
+            let entries = starts.iter().map(|start| settings.entry(&start.place)).collect();
+            let components = Components { starts, entries, ..Components::default() };
+            let found = self.push(entry, Content::None, components, &key);
+            found.switch = switch;
+            if let Some(removal) = removal {
+                found.removal = removal;
+            }
         }
         if !components.findings.is_empty() {
             let entry = Entry {
@@ -500,13 +639,15 @@ impl Discovery {
 
 impl Discovery {
     /// Searches the home folder for skills and plugins that nothing else has found.
-    fn everywhere(&mut self, home: &Path, cancel: &AtomicBool) {
+    fn everywhere(&mut self, home: &Path, data: &Path, cancel: &AtomicBool) {
         let known: HashSet<_> =
             self.found.iter().filter_map(|found| Path::new(&found.item.path).canonicalize().ok()).collect();
         let Ok(home) = home.canonicalize() else { return };
         let device = fs::metadata(&home).map(|data| data.dev()).ok();
         let library = home.join("Library");
-        let private = PRIVATE.map(|path| home.join(path));
+        let mut private = PRIVATE.map(|path| home.join(path)).to_vec();
+        // It holds what was taken away.
+        private.extend(data.canonicalize());
         if library.exists() {
             self.not_searched.push(format!("{} except Application Support", library.display()));
         }
@@ -640,6 +781,34 @@ pub(crate) fn files(dir: &Path, extensions: &[&str]) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+/// Shows every folder below `root` to `visit`, following links, also hidden ones and those that other
+/// searches leave out. Returns false if it gave up. `searched` counts the folders.
+fn below(root: &Path, cancel: &AtomicBool, searched: &mut usize, mut visit: impl FnMut(&Path)) -> bool {
+    let Ok(root) = root.canonicalize() else { return true };
+    let mut seen = HashSet::new();
+    let mut open = vec![root];
+    while let Some(dir) = open.pop() {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        *searched += 1;
+        if *searched > MAX_SEARCHED_FOR_USE || cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        visit(&dir);
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => open.push(entry.path()),
+                Ok(kind) if kind.is_symlink() => {
+                    open.extend(entry.path().canonicalize().ok().filter(|path| path.is_dir()));
+                }
+                _ => {}
+            }
+        }
+    }
+    true
 }
 
 /// Skill folders at any level below `root`, following links to folders like the agents do.

@@ -14,9 +14,14 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use skillscanner_api::{Contents, InventoryQuery, RemoteSource, Rule, Source};
+use skillscanner_api::{Contents, InventoryQuery, ItemChange, RemoteSource, Rule, Source, visible};
 
-use crate::{engine::Shared, model::Paths, scan::Scan, ui};
+use crate::{
+    engine::Shared,
+    model::{Paths, is_outdated},
+    scan::Scan,
+    ui,
+};
 
 /// The user wants to pick folders.
 pub struct PickFolders;
@@ -25,6 +30,8 @@ pub struct PickFolders;
 pub struct Installed {
     scan: Entity<Scan>,
     query: InventoryQuery,
+    /// Since the scan was started.
+    noticed: Vec<ItemChange>,
 }
 
 impl EventEmitter<PickFolders> for Installed {}
@@ -38,7 +45,7 @@ impl Installed {
         cx: &mut Context<Self>,
     ) -> Self {
         let scan = cx.new(|cx| Scan::new(engine, rules, paths, window, cx));
-        let this = Self { scan, query: InventoryQuery::default() };
+        let mut this = Self { scan, query: InventoryQuery::default(), noticed: Vec::new() };
         this.check(cx);
         this
     }
@@ -47,9 +54,25 @@ impl Installed {
         &self.scan
     }
 
-    pub fn check(&self, cx: &mut App) {
+    pub fn check(&mut self, cx: &mut Context<Self>) {
+        self.noticed.clear();
         let source = Source::Installed(self.query.clone());
         self.scan.update(cx, |scan, cx| scan.start(source, None, cx));
+        cx.notify();
+    }
+
+    /// The user decides when to scan again, because they may be reading a report.
+    pub fn notice(&mut self, change: ItemChange, cx: &mut Context<Self>) {
+        self.noticed.push(change);
+        cx.notify();
+    }
+
+    /// The names of items whose reports do not count any more.
+    pub fn outdated(&self, cx: &App) -> Vec<String> {
+        let Some(report) = self.scan.read(cx).list().read(cx).report() else { return Vec::new() };
+        let mut names: Vec<_> = self.noticed.iter().filter(|change| is_outdated(&report, change)).collect();
+        names.dedup_by_key(|change| &change.item.name);
+        names.into_iter().map(|change| visible(&change.item.name)).collect()
     }
 }
 
@@ -95,11 +118,20 @@ impl Render for Installed {
                     .disabled(is_running)
                     .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
             );
+        let mut outdated = self.outdated(cx);
+        let more = outdated.len().saturating_sub(3);
+        outdated.truncate(3);
+        if more > 0 {
+            outdated.push(format!("{more} more"));
+        }
         v_flex()
             .size_full()
             .gap_3()
             .child(heading("Installed", "Everything that the agents on this computer can load.", cx))
             .child(options)
+            .when(!outdated.is_empty(), |this| {
+                this.child(ui::warning(format!("Changed since this check: {}.", outdated.join(", ")), cx))
+            })
             .child(div().flex_1().min_h_0().child(self.scan.clone()))
     }
 }
@@ -219,8 +251,7 @@ impl Render for Remote {
             .child(h_flex().gap_2().child(self.address.fields()).child(button))
             .when(is_new, |this| {
                 let text = "Skillscanner downloads the repository with git, reads it without unpacking it into a \
-                            folder, and runs nothing. This is one of the two places that use the network; the other \
-                            one is Compare.";
+                            folder, and runs nothing. Only Remote and Compare use the network.";
                 this.child(ui::note(text, cx))
             })
             .child(div().flex_1().min_h_0().child(self.scan.clone()))

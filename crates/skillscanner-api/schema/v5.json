@@ -36,6 +36,18 @@
     "comparison": {
       "$ref": "#/$defs/Comparison"
     },
+    "action_request": {
+      "$ref": "#/$defs/ActionRequest"
+    },
+    "action_plan": {
+      "$ref": "#/$defs/ActionPlan"
+    },
+    "action": {
+      "$ref": "#/$defs/Action"
+    },
+    "history": {
+      "$ref": "#/$defs/History"
+    },
     "error": {
       "$ref": "#/$defs/Error"
     },
@@ -60,6 +72,10 @@
     "event",
     "report",
     "comparison",
+    "action_request",
+    "action_plan",
+    "action",
+    "history",
     "error",
     "request",
     "answer"
@@ -344,6 +360,20 @@
               "type": "null"
             }
           ]
+        },
+        "actions": {
+          "description": "What can be done with an installed item.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActionKind"
+          }
+        },
+        "install_for": {
+          "description": "Agents that it can be installed for, if it is not installed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Agent"
+          }
         }
       },
       "required": [
@@ -352,7 +382,9 @@
         "kind",
         "status",
         "reason",
-        "path"
+        "path",
+        "actions",
+        "install_for"
       ]
     },
     "ItemKind": {
@@ -501,6 +533,17 @@
       },
       "required": [
         "url"
+      ]
+    },
+    "ActionKind": {
+      "type": "string",
+      "enum": [
+        "quarantine",
+        "disable",
+        "approve",
+        "install",
+        "guard",
+        "undo"
       ]
     },
     "Problem": {
@@ -661,6 +704,54 @@
           "$ref": "#/$defs/InventoryQuery",
           "required": [
             "type"
+          ]
+        },
+        {
+          "description": "Installed items, by their [`Item::id`]. Those that are gone are left out.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "items"
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "ids"
+          ]
+        },
+        {
+          "description": "Everything that an agent may load when someone uses this skill or command. No items means\nthat nothing is known under this name.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "skill"
+            },
+            "agent": {
+              "$ref": "#/$defs/Agent"
+            },
+            "name": {
+              "type": "string"
+            },
+            "project": {
+              "description": "The folder that the agent works in, because a project can bring skills of its own.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "agent",
+            "name"
           ]
         },
         {
@@ -865,7 +956,40 @@
           ]
         },
         {
-          "description": "Always the last event. The report is ready.",
+          "description": "The watch knows the current state of this many items. Later changes are noticed.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "watching"
+            },
+            "items": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "description": "Only from a watch.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "changed"
+            }
+          },
+          "$ref": "#/$defs/ItemChange",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Always the last event. The result is ready.",
           "type": "object",
           "properties": {
             "type": {
@@ -902,6 +1026,67 @@
           "type": "string",
           "const": "block"
         }
+      ]
+    },
+    "ItemChangeKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "new",
+            "changed"
+          ]
+        },
+        {
+          "description": "Removed or switched off.",
+          "type": "string",
+          "const": "gone"
+        }
+      ]
+    },
+    "ItemChange": {
+      "description": "Something that a watch noticed.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ItemChangeKind"
+        },
+        "item": {
+          "$ref": "#/$defs/Item"
+        },
+        "decision": {
+          "description": "`None` if it is gone.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before": {
+          "description": "The decision about its earlier content.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "content_hash": {
+          "description": "The same as in a report about this content. `None` if it is gone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "item"
       ]
     },
     "Report": {
@@ -1268,7 +1453,7 @@
           "type": "string"
         },
         "files": {
-          "description": "How many files were not read. 0 if the file was read but not fully understood.",
+          "description": "How many files were not read, at least. 0 if the file was read but not fully understood.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
@@ -1415,6 +1600,360 @@
           "type": "string",
           "const": "mode"
         }
+      ]
+    },
+    "ActionRequest": {
+      "description": "Items are named by their [`Item::id`].",
+      "oneOf": [
+        {
+          "description": "Takes items away from their agents and keeps them, so that they can come back.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "quarantine"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "description": "Switches items off in the settings of their agents.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "disable"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "description": "Accepts the present findings of an item, for exactly its present content.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "approve"
+            },
+            "item": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item",
+            "reason"
+          ]
+        },
+        {
+          "description": "Fetches, checks and then writes exactly what was checked. Items marked `block` are refused.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "install"
+            },
+            "source": {
+              "description": "A git repository, or one folder, file or archive.",
+              "$ref": "#/$defs/Source"
+            },
+            "item": {
+              "description": "Which of the items in it, by the ID in a report about the same source. Can be left out if\nthere is only one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "agent": {
+              "$ref": "#/$defs/Agent"
+            }
+          },
+          "required": [
+            "type",
+            "source",
+            "agent"
+          ]
+        },
+        {
+          "description": "Makes an agent ask this program before it uses a skill. Only Claude Code can do that.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "guard"
+            },
+            "agent": {
+              "$ref": "#/$defs/Agent"
+            },
+            "program": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "agent",
+            "program",
+            "arguments"
+          ]
+        },
+        {
+          "description": "Takes back an earlier action.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "undo"
+            },
+            "action": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "action"
+          ]
+        }
+      ]
+    },
+    "ActionPlan": {
+      "description": "What an action would do.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ActionKind"
+        },
+        "name": {
+          "description": "Who or what it is about. Pass it through [`visible`](crate::visible) before display.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "In the order in which they happen.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "notes": {
+          "description": "What the user should know before they agree.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "refusal": {
+          "description": "Why this will not be done, even if the user agrees.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "report": {
+          "description": "The content that would be installed or approved.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "steps",
+        "notes"
+      ]
+    },
+    "Step": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/StepKind"
+        },
+        "path": {
+          "description": "The file or folder that changes.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Changed lines, or a number of files, or the names of rules. Secrets are masked.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "detail"
+      ]
+    },
+    "StepKind": {
+      "oneOf": [
+        {
+          "description": "Moves it to a private folder of Skillscanner.",
+          "type": "string",
+          "const": "take_away"
+        },
+        {
+          "description": "Moves it from there to where it was.",
+          "type": "string",
+          "const": "put_back"
+        },
+        {
+          "description": "Writes the files that were checked.",
+          "type": "string",
+          "const": "write"
+        },
+        {
+          "description": "Changes a settings file.",
+          "type": "string",
+          "const": "edit"
+        },
+        {
+          "description": "Accepts findings.",
+          "type": "string",
+          "const": "accept"
+        },
+        {
+          "description": "No longer accepts them.",
+          "type": "string",
+          "const": "withdraw"
+        }
+      ]
+    },
+    "Action": {
+      "description": "Something that was done.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/ActionKind"
+        },
+        "name": {
+          "description": "Pass it through [`visible`](crate::visible) before display.",
+          "type": "string"
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Agent"
+          }
+        },
+        "time": {
+          "description": "Seconds since 1970.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/ActionState"
+        },
+        "decision": {
+          "description": "What the scan said about the item, if it was checked for this.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "description": "Why the user approved it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "agents",
+        "time",
+        "state",
+        "steps"
+      ]
+    },
+    "ActionState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "done",
+            "undone"
+          ]
+        },
+        {
+          "description": "It was interrupted. Undo it, and then do it again.",
+          "type": "string",
+          "const": "unfinished"
+        }
+      ]
+    },
+    "History": {
+      "description": "What was done so far.",
+      "type": "object",
+      "properties": {
+        "actions": {
+          "description": "The latest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Action"
+          }
+        },
+        "problems": {
+          "description": "Records that could not be read. What they are about can only be put back by hand.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Problem"
+          }
+        }
+      },
+      "required": [
+        "actions",
+        "problems"
       ]
     },
     "Error": {
@@ -1734,6 +2273,82 @@
             "call",
             "with"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "start_action"
+            },
+            "with": {
+              "$ref": "#/$defs/ActionRequest"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "plan"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "apply"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "history"
+            }
+          },
+          "required": [
+            "call"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "start_watch"
+            }
+          },
+          "required": [
+            "call"
+          ]
         }
       ]
     },
@@ -1868,6 +2483,54 @@
             },
             "with": {
               "$ref": "#/$defs/Comparison"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "plan"
+            },
+            "with": {
+              "$ref": "#/$defs/ActionPlan"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "action"
+            },
+            "with": {
+              "$ref": "#/$defs/Action"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "history"
+            },
+            "with": {
+              "$ref": "#/$defs/History"
             }
           },
           "required": [

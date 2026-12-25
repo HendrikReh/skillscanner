@@ -40,6 +40,10 @@
       <ol>
         <li><a href="#scan">Scan your Mac</a></li>
         <li><a href="#remote">Check a repository</a></li>
+        <li><a href="#install">Install safely</a></li>
+        <li><a href="#change">Take an item away</a></li>
+        <li><a href="#watch">Notice changes</a></li>
+        <li><a href="#guard">Guard Claude Code</a></li>
         <li><a href="#compare">Compare an update</a></li>
         <li><a href="#config">Add folders</a></li>
         <li><a href="#policy">Set your own rules</a></li>
@@ -121,6 +125,74 @@ skillscanner scan https://github.com/owner/repository --ref v1.2</code></pre></d
         </ul>
       </section>
 
+      <section id="install">
+        <h2>Install safely</h2>
+        <p><code>install</code> reads a skill or plugin, checks it, and shows you the result. If you agree, it writes exactly the files that it checked:</p>
+        <div class="terminal"><pre><code>skillscanner install ~/Downloads/translate --agent claude
+skillscanner install https://github.com/owner/repository --agent codex --item my-skill</code></pre></div>
+        <p>In the app, scan the item under <strong>Remote</strong> or <strong>Folders</strong>, open its report and choose <strong>Install…</strong>.</p>
+        <figure>
+        <a href="assets/screens/install-light.png"><img src="assets/screens/install-light.png" alt="The dialog Install commit-helper. It shows the decision pass and the folder that will be written, with the buttons Cancel and Install." width="1240" height="800" loading="lazy"></a>
+        <figcaption>Nothing is written before you press Install.</figcaption>
+      </figure>
+        <ul>
+          <li><strong>Items marked block are never installed.</strong> There is no option that changes this.</li>
+          <li><strong>An existing item with the same name is kept.</strong> It is taken away first, and undo brings it back.</li>
+          <li><strong>The item goes into the agent’s skills folder.</strong> It is not connected to a marketplace, so the agent doesn’t update it by itself. If the marketplace adds hooks or servers to a plugin, they are left out, and the plan says so.</li>
+        </ul>
+      </section>
+
+      <section id="change">
+        <h2>Take an item away, or accept it</h2>
+        <p>Every report of an installed item has buttons for this in the app. The same commands work in a terminal:</p>
+        <div class="table"><table>
+          <thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>quarantine NAME</code></td><td>Moves the item to a private folder, or takes its entry out of the settings. Its agent can’t use it any more, and nothing is deleted.</td></tr>
+            <tr><td><code>disable NAME</code></td><td>Switches the item off in the settings of its agent. The files stay where they are. Not every agent has such a switch.</td></tr>
+            <tr><td><code>approve NAME</code></td><td>Accepts the findings, for exactly the present content. After any change, they count again. Add <code>--reason</code> and say why.</td></tr>
+            <tr><td><code>history</code></td><td>Lists what you did.</td></tr>
+            <tr><td><code>undo NUMBER</code></td><td>Takes one of these changes back, also an installation. The name of the item works, too.</td></tr>
+          </tbody>
+        </table></div>
+        <p>You see the plan first: which folder moves, and which lines change in which file.</p>
+        <figure>
+        <a href="assets/screens/quarantine-light.png"><img src="assets/screens/quarantine-light.png" alt="The dialog Quarantine release-notes. It shows the lines that are added to the settings and the folder that is taken away." width="1240" height="800" loading="lazy"></a>
+        <figcaption>Claude Code would fetch this plugin again if only its folder was gone, so it is switched off as well.</figcaption>
+      </figure>
+        <ul>
+          <li><strong>Restart the agent afterwards.</strong> Hooks and servers that are running already go on until then.</li>
+          <li><strong>Taking an item away doesn’t repair what it already did.</strong> If it read a login, change that login.</li>
+          <li><strong>Undo refuses if someone changed the same place in the meantime.</strong> It says which file that is, and leaves it alone.</li>
+          <li>In scripts, <code>--yes</code> skips the question. <code>approve</code> always asks, so that an agent can’t approve something by mistake.</li>
+        </ul>
+      </section>
+
+      <section id="watch">
+        <h2>Notice changes</h2>
+        <p>While the app is open, it watches your installed items. <strong>Activity</strong> lists what is new, what has changed and what is gone. It also tells you what changed since the app was last open.</p>
+        <figure>
+        <a href="assets/screens/activity-light.png"><img src="assets/screens/activity-light.png" alt="Activity view: the skill api-review has changed and now needs a review. Below, the hook for Claude Code can be set up, and the quarantine of release-notes can be undone." width="1240" height="800" loading="lazy"></a>
+        <figcaption>Someone has changed the made-up skill api-review. It passed before.</figcaption>
+      </figure>
+        <p>In a terminal, <code>skillscanner watch</code> does the same until you press Ctrl-C.</p>
+        <p>This tells you about a change, but it can’t hold it back. Something may run before you see the message.</p>
+      </section>
+
+      <section id="guard">
+        <h2>Let Claude Code ask first</h2>
+        <p>Claude Code can ask Skillscanner each time before it uses a skill. Choose <strong>Set it up…</strong> under <strong>Activity</strong>, or:</p>
+        <div class="terminal"><pre><code>skillscanner guard claude</code></pre></div>
+        <p>This adds two hooks to the settings of Claude Code. It needs version 2.1.295 or later, and works from the next session on.</p>
+        <ul>
+          <li><strong>block</strong> refuses the skill. <strong>review</strong> asks you. So does <strong>incomplete</strong> if files could not be read.</li>
+          <li><strong>Skills that Claude Code brings along</strong> have no files to check. They go through with a message. In a session that starts in your home folder, Claude Code asks you about them instead.</li>
+          <li><strong>It only covers skills.</strong> Hooks and servers of a plugin start with the session, before anyone can ask. Quarantine such plugins instead.</li>
+          <li><strong>If Skillscanner is missing or fails, Claude Code refuses every skill.</strong> Undo this step before you remove or move Skillscanner.</li>
+          <li><strong>The hook shows up in your list</strong> and is marked review, like every program that starts by itself. You can approve it.</li>
+        </ul>
+      </section>
+
       <section id="compare">
         <h2>Compare an update</h2>
         <p>A plugin you trust can change. <code>compare</code> puts your installed copy next to the newest version and lists new and removed abilities before the changed files:</p>
@@ -176,7 +248,7 @@ accept:
           <li>What you accept belongs to exactly this content. After any change of the item, the finding counts again and the report says why.</li>
           <li>The report says how many findings your rules changed, and <code>--details</code> shows each of them. A policy file inside a scanned item is ignored.</li>
         </ul>
-        <p>Use <code>--policy FILE</code> for another file, for example one that your team shares.</p>
+        <p>To accept an item without writing this file, use <a href="#change"><code>approve</code></a> or the button in its report. Use <code>--policy FILE</code> for another file, for example one that your team shares. Only this file counts then, not what you approved.</p>
       </section>
 
       <section id="checks">
@@ -218,12 +290,12 @@ accept:
         <pre><code>cargo install --path app --locked
 skillscanner-app</code></pre>
       </div>
-        <p>The app checks your installed items when it opens. Only <strong>Remote</strong> and <strong>Compare</strong> use the network, and only when you press their button. The app shows results; it doesn’t install or remove anything yet.</p>
+        <p>The app checks your installed items when it opens. Only <strong>Remote</strong> and <strong>Compare</strong> use the network, and only when you press a button there. Nothing on your Mac changes before you have seen the plan and agreed.</p>
         <p>It follows the light or dark setting of your Mac. <strong>Switch theme</strong> changes that until you close it. Everything works with the keyboard:</p>
         <div class="table"><table>
           <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
           <tbody>
-            <tr><td>⌘1 to ⌘4</td><td>Installed, Remote, Folders, Compare</td></tr>
+            <tr><td>⌘1 to ⌘5</td><td>Installed, Remote, Folders, Compare, Activity</td></tr>
             <tr><td>⌘F</td><td>Search the list</td></tr>
             <tr><td>⌘O</td><td>Scan folders</td></tr>
             <tr><td>⌘R</td><td>Check the installed items again</td></tr>
@@ -277,8 +349,8 @@ skillscanner-app</code></pre>
 
       <section id="privacy">
         <h2>Privacy</h2>
-        <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks and never changes it. The app keeps the socket of its service in <code>~/Library/Application Support/Skillscanner</code>, and <strong>Always include</strong> writes your config file. Nothing else is saved. The scanner does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
-        <p>Only <code>scan</code> with a web address and <code>compare</code> use the network, and <strong>Remote</strong> and <strong>Compare</strong> in the app. They contact the git host, which sees the repository you asked for. No files from your Mac are uploaded. Your git logins are not used. On the command line, <code>--offline</code> refuses every connection.</p>
+        <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks. A scan saves nothing. <code>~/Library/Application Support/Skillscanner</code> holds the record of your changes, items in quarantine, a list of your installed items for the watch, and the socket of the service. Only your user can open this folder. <strong>Always include</strong> writes your config file. The scanner does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
+        <p>Only <code>scan</code> and <code>install</code> with a web address and <code>compare</code> use the network, and <strong>Remote</strong> and <strong>Compare</strong> in the app. They contact the git host, which sees the repository you asked for. No files from your Mac are uploaded. Your git logins are not used. On the command line, <code>--offline</code> refuses every connection.</p>
         <p>Looking up known vulnerabilities and asking a language model for a second opinion will both stay off until you switch them on.</p>
       </section>
 
@@ -287,6 +359,7 @@ skillscanner-app</code></pre>
         <ul>
           <li>It can’t prove that a skill is safe. New tricks can get past rules, and rules for instructions only know English. <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/detection.md">What we measured</a> lists the known gaps.</li>
           <li>It can’t undo what a plugin already did.</li>
+          <li>It can’t stop a program that is already running as you. Such a program can also change your settings, your rules and Skillscanner’s own files.</li>
           <li>It can only check an item reliably before first use when you install through it. An item installed another way may run before a scan ends.</li>
           <li>It does not replace your agent’s own permission prompts. Keep them on.</li>
         </ul>

@@ -6,14 +6,17 @@
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashSet},
+    path::Path,
     sync::LazyLock,
 };
 
 use regex::Regex;
 use serde_json::{Map, Value};
+use sha2::{Digest as _, Sha256};
 use skillscanner_api::{Ability, AbilityKind, Confidence, Finding, Gap, Location, Severity};
 
 use crate::{
+    edit::Key,
     finding::{ability, at, finding},
     marketplace::{MARKETPLACES, Offer},
     parse::{self, line_at, line_of},
@@ -29,6 +32,9 @@ pub(crate) struct Components {
     pub abilities: Vec<Ability>,
     /// What agents read in a manifest that is not analysed as a file.
     pub texts: Vec<(Location, String)>,
+    /// The whole entries that `starts` come from, unless they are in a file of the item. They can hold
+    /// passwords, so they only count for the hash.
+    pub entries: String,
 }
 
 /// What an editor extension offers to agents.
@@ -50,6 +56,8 @@ pub(crate) struct Start {
     pub location: Location,
     /// Position inside a hooks file: group and handler.
     pub index: (usize, usize),
+    /// The way to its entry in a settings file, if it is known.
+    pub place: Vec<Key>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -190,6 +198,18 @@ impl Components {
         self.gaps.extend(other.gaps);
         self.abilities.extend(other.abilities);
         self.texts.extend(other.texts);
+        self.entries.push_str(&other.entries);
+    }
+
+    /// Adds everything in the settings that makes a difference to the item.
+    pub fn hash(&self, hash: &mut Sha256) {
+        for start in &self.starts {
+            hash.update(format!("{:?}\0{}\0{}\0", start.kind, start.name, start.command));
+        }
+        for (_, text) in &self.texts {
+            hash.update(format!("{text}\0"));
+        }
+        hash.update(&self.entries);
     }
 
     /// Reads the `package.json` of an editor extension. `words` are its texts in English, which
@@ -317,6 +337,9 @@ impl<'a> Parser<'a> {
 
     /// Reads a marketplace entry, which can add hooks and servers to its plugin.
     fn offer(&mut self, path: &str, text: &str, offer: &Value) {
+        // The version and the description change without any effect on what is installed.
+        let fields = ["hooks", "mcpServers", "lspServers", "monitors", "experimental", "commands", "agents"];
+        self.out.entries.extend(fields.iter().filter_map(|name| offer.get(name)).map(Value::to_string));
         self.manifest("", path, text, offer);
         for (name, pointer) in [("download a plugin", "/headersHelper"), ("install a plugin", "/source/command")] {
             if let Some(command) = offer.pointer(pointer).and_then(command_line) {
@@ -460,7 +483,9 @@ impl<'a> Parser<'a> {
             return self.hooks(path, text, value);
         }
         if value["hooks"].is_object() {
+            let first = self.out.starts.len();
             self.hooks(path, text, &value["hooks"]);
+            self.placed(first, "hooks");
         }
         // Without such a key, other settings with a `command` would look like servers.
         if SERVER_KEYS.iter().any(|key| value.get(key).is_some()) || path.ends_with("mcp_config.json") {
@@ -471,6 +496,11 @@ impl<'a> Parser<'a> {
                 let name = pointer.split('/').rfind(|part| *part != "command").unwrap_or_default();
                 let location = at(path, self.line(text, name));
                 self.start(StartKind::Helper, name, &command, true, location);
+                if let Some(start) = self.out.starts.last_mut() {
+                    // The command alone is of no use to the agent.
+                    let entry = pointer.strip_suffix("/command").unwrap_or(pointer);
+                    start.place = entry.split('/').skip(1).map(Key::from).collect();
+                }
             }
         }
         for host in value["sshHostCommands"].as_array().into_iter().flatten() {
@@ -496,21 +526,43 @@ impl<'a> Parser<'a> {
         for module in value["modules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             self.start(StartKind::Module, "module", module, true, at(path, self.line(text, module)));
         }
-        let value = value.get("hooks").unwrap_or(value);
-        self.handlers(path, text, value, "an event", (0, 0), 0);
+        let first = self.out.starts.len();
+        let inner = value.get("hooks");
+        self.handlers(path, text, inner.unwrap_or(value), "an event", (0, 0), &mut Vec::new());
+        if inner.is_some() {
+            self.placed(first, "hooks");
+        }
+    }
+
+    /// Says that the latest entries are below `key`.
+    fn placed(&mut self, first: usize, key: &str) {
+        for start in &mut self.out.starts[first..] {
+            start.place.insert(0, key.into());
+        }
     }
 
     /// Agents nest handlers differently: `{event: [{hooks: [handler]}]}`, `{event: [handler]}` or
     /// `{name: {event: [handler]}}`. The key that holds a list is the event.
-    fn handlers(&mut self, path: &str, text: &str, value: &Value, event: &str, index: (usize, usize), depth: u8) {
-        if depth > 8 {
+    fn handlers(
+        &mut self,
+        path: &str,
+        text: &str,
+        value: &Value,
+        event: &str,
+        index: (usize, usize),
+        place: &mut Vec<Key>,
+    ) {
+        let depth = place.iter().filter(|key| matches!(key, Key::Name(_))).count();
+        if place.len() > 16 {
             return self.gap(path, "hooks are nested too deeply".into());
         }
         match value {
             Value::Array(list) => {
                 for (position, value) in list.iter().enumerate() {
                     let index = if depth > 1 { (index.0, position) } else { (position, 0) };
-                    self.handlers(path, text, value, event, index, depth);
+                    place.push(Key::Index(position));
+                    self.handlers(path, text, value, event, index, place);
+                    place.pop();
                 }
             }
             Value::Object(map) => {
@@ -520,6 +572,7 @@ impl<'a> Parser<'a> {
                     self.start(StartKind::Hook, event, &command, is_enabled(map), location);
                     if let Some(start) = self.out.starts.last_mut() {
                         start.index = index;
+                        start.place.clone_from(place);
                     }
                     return;
                 }
@@ -529,7 +582,9 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     let event = if value.is_array() && key != "hooks" { key } else { event };
-                    self.handlers(path, text, value, event, index, depth + 1);
+                    place.push(key.as_str().into());
+                    self.handlers(path, text, value, event, index, place);
+                    place.pop();
                 }
             }
             _ => {}
@@ -539,15 +594,21 @@ impl<'a> Parser<'a> {
     // --- Servers and background programs -------------------------------------------------------
 
     fn servers(&mut self, path: &str, text: &str, value: &Value) {
-        let named = SERVER_KEYS.iter().find_map(|key| value.get(key));
+        let named = SERVER_KEYS.iter().find_map(|key| Some((Some(*key), value.get(key)?)));
         // `.mcp.json` and manifests may also hold the servers directly.
         let bare = || {
             let is_server = |v: &Value| ["command", "url", "httpUrl", "serverUrl"].iter().any(|k| v.get(k).is_some());
-            value.as_object().is_some_and(|map| map.values().any(is_server)).then_some(value)
+            value.as_object().is_some_and(|map| map.values().any(is_server)).then_some((None, value))
         };
-        for (name, config) in named.or_else(bare).and_then(Value::as_object).into_iter().flatten() {
+        let Some((key, servers)) = named.or_else(bare) else { return };
+        for (name, config) in servers.as_object().into_iter().flatten() {
             if config.is_object() {
+                let first = self.out.starts.len();
                 self.server(path, text, name, config);
+                self.placed(first, name);
+                if let Some(key) = key {
+                    self.placed(first, key);
+                }
             }
         }
     }
@@ -692,6 +753,7 @@ impl<'a> Parser<'a> {
             enabled,
             location,
             index: (0, 0),
+            place: Vec::new(),
         });
     }
 
@@ -790,7 +852,14 @@ fn handler_command(map: &Map<String, Value>) -> Option<String> {
 }
 
 fn program(map: &Map<String, Value>) -> Option<String> {
-    Some(command_line(map.get("command")?)? + &arguments(map))
+    let mut command = command_line(map.get("command")?)?;
+    // With separate arguments, no shell splits the path of the program. Only what is there counts, so
+    // that nobody can hide a command this way.
+    let is_path = map.contains_key("args") && command.contains(' ') && !command.contains(['"', '$', '`', '\\']);
+    if is_path && Path::new(&command).is_file() {
+        command = format!("\"{command}\"");
+    }
+    Some(command + &arguments(map))
 }
 
 /// Commands are written as one text or as a list of words.

@@ -5,7 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use skillscanner_api::{AbilityKind, Agent, Decision, Item, ItemReport, Location, Report, ResolvedSource, visible};
+use skillscanner_api::{
+    AbilityKind, Agent, Decision, Item, ItemChange, ItemReport, Location, RemoteSource, Report, ResolvedSource, Source,
+    visible,
+};
 
 /// One line of a list. The same item in several agents is one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +137,33 @@ pub fn summary(items: &[Item], decisions: &HashMap<String, Decision>) -> BTreeMa
     out
 }
 
+/// What to install an item from: the same commit, or the one folder or file that holds it.
+pub fn source_of(scanned: &Source, report: &Report, item: &Item) -> Option<Source> {
+    match (scanned, &report.commit) {
+        (Source::Remote(source), Some(commit)) => Some(Source::Remote(RemoteSource {
+            url: commit.url.clone(),
+            reference: Some(commit.commit.clone()),
+            path: source.path.clone(),
+        })),
+        (Source::Local { paths }, _) => {
+            let holds = |path: &&String| {
+                item.path.strip_prefix(path.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            };
+            Some(Source::Local { paths: vec![paths.iter().find(holds)?.clone()] })
+        }
+        _ => None,
+    }
+}
+
+/// Whether the report does not describe what is on the disk now.
+pub fn is_outdated(report: &Report, change: &ItemChange) -> bool {
+    let mut same = report.items.iter().filter(|report| report.item.id == change.item.id);
+    match &change.content_hash {
+        Some(hash) => same.all(|report| report.content_hash != *hash),
+        None => same.any(|report| report.item.status.is_default()),
+    }
+}
+
 /// Writes paths in the user's home folder the short way.
 #[derive(Clone, Default)]
 pub struct Paths {
@@ -157,6 +187,15 @@ impl Paths {
             Some(rest) => visible(&format!("~{rest}")),
             None => visible(path),
         }
+    }
+
+    /// The same for paths in a sentence.
+    pub fn in_text(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        for home in &self.homes {
+            text = text.replace(&format!(" {}/", home.display()), " ~/");
+        }
+        visible(&text)
     }
 
     pub fn location(&self, location: &Location) -> String {
@@ -186,7 +225,7 @@ pub fn lines(text: &str, most: usize) -> (Vec<String>, usize) {
 
 #[cfg(test)]
 mod tests {
-    use skillscanner_api::{ItemKind, Status};
+    use skillscanner_api::{Coverage, InventoryQuery, ItemChangeKind, ItemKind, Status};
 
     use super::*;
 
@@ -202,6 +241,8 @@ mod tests {
             linked_to: linked_to.map(Into::into),
             origin: None,
             upstream: None,
+            actions: Vec::new(),
+            install_for: Vec::new(),
         }
     }
 
@@ -253,7 +294,82 @@ mod tests {
         assert_eq!(paths.short("/h/melon"), "/h/melon");
         assert_eq!(paths.short("/real/me/a"), "~/a");
         assert_eq!(Paths::default().short("/a"), "/a");
+        assert_eq!(paths.in_text("From /h/me/a to /real/me/b, not /h/melon/c."), "From ~/a to ~/b, not /h/melon/c.");
         assert_eq!(paths.location(&Location { path: "a\u{1b}".into(), line: Some(3) }), "a[U+001B]:3");
+    }
+
+    fn report(items: Vec<(Item, &str)>, commit: Option<ResolvedSource>) -> Report {
+        let items = items.into_iter().map(|(item, hash)| ItemReport {
+            item,
+            decision: Decision::Pass,
+            abilities: Vec::new(),
+            findings: Vec::new(),
+            content_hash: hash.into(),
+            acceptance_expired: false,
+            coverage: Coverage::default(),
+        });
+        Report {
+            api_version: 0,
+            engine_version: String::new(),
+            items: items.collect(),
+            summary: BTreeMap::new(),
+            left_out: BTreeMap::new(),
+            problems: Vec::new(),
+            moved: Vec::new(),
+            not_searched: Vec::new(),
+            commit,
+            elsewhere: Vec::new(),
+            policy: None,
+            cancelled: false,
+        }
+    }
+
+    #[test]
+    fn an_installation_uses_what_was_scanned() {
+        let at = |path| item("1", "a", Agent::Claude, path, None);
+        let scanned = Source::Local { paths: vec!["/h/tools".into(), "/h/tools-2".into(), "/h/one.zip".into()] };
+        let found = |path| source_of(&scanned, &report(Vec::new(), None), &at(path));
+        let local = |path: &str| Some(Source::Local { paths: vec![path.into()] });
+        assert_eq!(found("/h/tools-2/skills/a"), local("/h/tools-2"));
+        assert_eq!(found("/h/one.zip"), local("/h/one.zip"));
+        assert_eq!(found("/h/other"), None);
+
+        // Not the branch, because it can move on.
+        let source =
+            RemoteSource { url: "https://a.example/b".into(), reference: Some("main".into()), path: Some("x".into()) };
+        let commit = ResolvedSource {
+            url: source.url.clone(),
+            reference: source.reference.clone(),
+            commit: "abc".into(),
+            path: source.path.clone(),
+        };
+        let pinned = RemoteSource { reference: Some("abc".into()), ..source.clone() };
+        let found = source_of(&Source::Remote(source), &report(Vec::new(), Some(commit)), &at("x/a"));
+        assert_eq!(found, Some(Source::Remote(pinned)));
+        assert_eq!(
+            source_of(&Source::Installed(InventoryQuery::default()), &report(Vec::new(), None), &at("/a")),
+            None
+        );
+    }
+
+    #[test]
+    fn only_real_differences_make_a_report_old() {
+        let known = item("1", "a", Agent::Claude, "/h/a", None);
+        let change = |id: &str, hash: Option<&str>| ItemChange {
+            kind: if hash.is_some() { ItemChangeKind::Changed } else { ItemChangeKind::Gone },
+            item: item(id, "a", Agent::Claude, "/h/a", None),
+            decision: None,
+            before: None,
+            content_hash: hash.map(Into::into),
+        };
+        let scanned = report(vec![(known.clone(), "x")], None);
+        assert!(is_outdated(&scanned, &change("1", Some("y"))));
+        assert!(!is_outdated(&scanned, &change("1", Some("x"))), "the scan was later than the change");
+        assert!(is_outdated(&scanned, &change("2", Some("x"))));
+        assert!(is_outdated(&scanned, &change("1", None)));
+        assert!(!is_outdated(&scanned, &change("2", None)));
+        let off = Item { status: Status::Disabled, ..known };
+        assert!(!is_outdated(&report(vec![(off, "x")], None), &change("1", None)));
     }
 
     #[test]
