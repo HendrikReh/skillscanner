@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Provider unit tests now use in-memory HTTP responses to avoid intermittent
+  connection timeouts during parallel builds. The live VM comparison still
+  exercises a local HTTP server.
 - Fixed a Clippy 1.101 warning in the desktop app’s scan progress calculation.
   The app still shows a loading indicator while fetching a repository or
   waiting for the item count.
