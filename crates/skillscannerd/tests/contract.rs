@@ -2,9 +2,12 @@
 //! socket. The same calls run in both ways, and all answers are compared.
 
 use std::{
-    fs,
+    fs::{self, Permissions},
     io::Write as _,
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::PermissionsExt as _,
+        net::{UnixListener, UnixStream},
+    },
     path::Path,
     process::Command,
     sync::Arc,
@@ -14,9 +17,9 @@ use std::{
 
 use serde::Serialize;
 use skillscanner_api::{
-    API_VERSION, Action, ActionId, ActionRequest, Agent, CompareRequest, CompareWith, Decision, Engine,
+    API_VERSION, Action, ActionId, ActionRequest, Agent, BenefitRequest, CompareRequest, CompareWith, Decision, Engine,
     EvaluationRequest, Event, EventKind, InventoryQuery, JobId, OnlineCheck, Outcome, RemoteSource, ScanRequest,
-    Source, data_folder,
+    Source, TrialRequest, data_folder,
 };
 use skillscanner_client::Service;
 use skillscanner_engine::{LocalEngine, Locations};
@@ -67,6 +70,7 @@ impl World {
             ("folder/bad/hooks/hooks.json", HOOK),
             ("folder/bad/go.sh", THEFT),
             ("folder/good/SKILL.md", "---\nname: good\ndescription: c\n---\n"),
+            ("vm-program", ""),
         ]);
         world.write(&[("origin/p/hooks/hooks.json", HOOK), ("origin/p/go.sh", "echo hi\n")]);
         world.commit();
@@ -108,8 +112,11 @@ impl World {
         format!("file://{}", self.path("origin"))
     }
 
+    /// It has a program for virtual machines, which is never started, because the Linux system for it is
+    /// not the right one.
     fn engine(&self) -> LocalEngine {
-        LocalEngine::new(Locations::under(&self.root.path().join("home")))
+        let helper = self.root.path().join("vm-program");
+        LocalEngine::new(Locations::under(&self.root.path().join("home"))).with_machine(helper)
     }
 }
 
@@ -233,6 +240,7 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
         note("not a report", &engine.report(job));
     }
     note("resolve", &engine.resolve(&RemoteSource { url: world.url(), ..Default::default() }));
+    trials(engine, world, &mut note);
 
     for error in [
         engine.start_scan(ScanRequest::from(Source::Local { paths: vec![] })).map(|_| ()),
@@ -328,6 +336,58 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
     answers
 }
 
+/// All calls about virtual machines. The one that would download something is only called when it must
+/// refuse, and nothing here gets as far as asking Claude.
+fn trials(engine: &dyn Engine, world: &World, note: &mut dyn FnMut(&str, &dyn erased::Answer)) {
+    let request = |path: &str| {
+        let source = Source::Local { paths: vec![world.path(path)] };
+        TrialRequest { source, item: None }
+    };
+    note("no machine", &engine.machine());
+    note("no trial", &engine.start_trial(request("folder/bad")).map(|_| ()));
+    let folder = data_folder(&world.root.path().join("home")).join("vm");
+    let files = folder.strip_prefix(world.root.path()).unwrap().to_str().unwrap();
+    world.write(&[(&format!("{files}/kernel"), "x"), (&format!("{files}/system"), "x")]);
+    for folder in [&folder, folder.parent().unwrap()] {
+        fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+    }
+    note("machine", &engine.machine());
+    let refused = engine.start_prepare().map(|_| ());
+    assert!(refused.is_err());
+    note("nothing to prepare", &refused);
+    // Nothing starts without the right system. On other computers, there is no trial at all.
+    let started = engine.start_trial(request("folder/bad"));
+    assert_eq!(started.is_ok(), cfg!(all(target_os = "macos", target_arch = "aarch64")), "{started:?}");
+    if let Ok(job) = started {
+        note("events", &finish(engine, job));
+        let trial = engine.trial(job);
+        assert!(trial.as_ref().is_err_and(|error| error.to_string().contains("was changed")), "{trial:?}");
+        note("trial", &trial);
+        note("not a report", &engine.report(job));
+        note("not a comparison with Claude", &engine.benefit(job));
+        let job = engine.start_trial(request("folder")).unwrap();
+        note("events", &finish(engine, job));
+        note("several items", &engine.trial(job));
+    }
+    let task =
+        |source, number| BenefitRequest { expected: None, source, item: None, tasks: vec!["Sort it".into(); number] };
+    for error in [
+        engine.start_trial(TrialRequest { source: Source::Installed(InventoryQuery::default()), item: None }),
+        engine.start_trial(request("missing")),
+        engine.start_benefit(task(Source::Installed(InventoryQuery::default()), 1)),
+        engine.start_benefit(task(request("folder/good").source, BenefitRequest::MAX_TASKS + 1)),
+    ] {
+        assert!(error.is_err());
+        note("error", &error.map(|_| ()));
+    }
+    note("unknown trial", &engine.trial(JobId(1)));
+    note("unknown comparison", &engine.benefit(JobId(1)));
+    note("removed", &engine.remove_machine());
+    note("removed twice", &engine.remove_machine());
+    note("no machine", &engine.machine());
+    assert!(!folder.exists());
+}
+
 /// Lets a list hold answers of any type.
 mod erased {
     pub trait Answer {
@@ -382,4 +442,27 @@ fn both_ways_can_wait_and_cancel() {
     let world = World::new();
     waiting_and_cancelling(&world.engine());
     over_socket(world.engine(), world.root.path(), |service| waiting_and_cancelling(service));
+}
+
+#[test]
+fn watches_share_a_limit_across_connections_and_leave_room_for_scans() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = LocalEngine::new(Locations::under(home.path()));
+    over_socket(engine, home.path(), |first| {
+        let second = Service::connect(home.path().join("s")).unwrap();
+        let a = first.start_watch().unwrap();
+        let b = first.start_watch().unwrap();
+        assert!(matches!(second.start_watch(), Err(skillscanner_api::Error::Service(_))));
+        let source = Source::Installed(InventoryQuery::default());
+        let scan = second.start_scan(ScanRequest::from(source)).unwrap();
+        finish(&second, scan);
+        assert!(second.report(scan).is_ok());
+        first.cancel(a).unwrap();
+        finish(first, a);
+        let replacement = second.start_watch().unwrap();
+        for job in [b, replacement] {
+            second.cancel(job).unwrap();
+            finish(&second, job);
+        }
+    });
 }

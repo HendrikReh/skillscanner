@@ -54,7 +54,9 @@ impl Steps {
                 EventKind::ItemEvaluated { .. }
                 | EventKind::Finished
                 | EventKind::Watching { .. }
-                | EventKind::Changed(_) => {}
+                | EventKind::Changed(_)
+                | EventKind::Downloaded { .. }
+                | EventKind::Trying { .. } => {}
             }
         }
         decisions

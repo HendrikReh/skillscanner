@@ -9,7 +9,7 @@ use super::{
     Language, READ_CODE, Recorder,
     env::{Env, Function, MAX_CALLS, MAX_ROUNDS, children, fields},
     programs::{unescape, variable},
-    value::{Taint, UNKNOWN, Value},
+    value::{UNKNOWN, Value},
 };
 
 struct Shell<'r, 'a, 't> {
@@ -383,7 +383,21 @@ impl<'t> Shell<'_, '_, 't> {
                 let text = self.text(node).trim_matches('\'');
                 let line = self.rec.line_of(node);
                 self.rec.text(line, text);
-                Value::new(text)
+                // The caller already interpolated the value before the shell saw the quotes.
+                // Leave actual shell variables in single quotes untouched.
+                let mut value = Value::default();
+                for piece in text.split_inclusive('}') {
+                    if let Some((before, name)) = piece.strip_suffix('}').and_then(|part| part.rsplit_once("${"))
+                        && let Some(part) = self.env.get(name)
+                        && &*part.symbol == "interpolation()"
+                    {
+                        value.push_text(before);
+                        value.push(part);
+                    } else {
+                        value.push_text(piece);
+                    }
+                }
+                value
             }
             "ansi_c_string" => {
                 let text = self.text(node);
@@ -501,25 +515,33 @@ fn unquoted(text: &str) -> String {
 }
 
 /// Runs a line for the shell from another language.
-pub(super) fn line(rec: &mut Recorder, code: &Value, line: u32) -> Value {
+pub(super) fn line(rec: &mut Recorder, code: &Value, line: u32, stdin: Option<&Value>) -> Value {
     if code.is_known() || !code.taint.is_empty() && !has_program(&code.text) {
-        return rec.runs(code, Language::Shell, line);
+        return rec.runs_with_stdin(code, Language::Shell, line, stdin);
     }
     // Parts are missing, but the program is known. Follow it with placeholders.
     let mut env = Env::new();
     let mut text = String::new();
-    for (index, piece) in code.text.split(UNKNOWN).enumerate() {
-        if index > 0 {
-            let name = format!("SKILLSCANNER_PART_{index}");
-            env.assign(&name, Value::unknown().tainted(&code.taint));
-            text.push_str(&format!("${{{name}}}"));
-        }
-        text.push_str(piece);
+    let mut start = 0;
+    for (offset, _) in code.text.match_indices(UNKNOWN) {
+        text.push_str(&code.text[start..offset]);
+        let entry = code.interpolations.as_ref().and_then(|entries| {
+            let index = entries.binary_search_by_key(&offset, |(at, _)| *at).ok()?;
+            Some((index + 1, &entries[index].1))
+        });
+        // Other expressions and very large templates retain the combined origin.
+        let (index, taint) = entry.unwrap_or((0, &code.taint));
+        let name = format!("SKILLSCANNER_PART_{index}");
+        env.assign(&name, Value::symbol("interpolation()").tainted(taint));
+        text.push_str(&format!("${{{name}}}"));
+        start = offset + UNKNOWN.len_utf8();
     }
+    text.push_str(&code.text[start..]);
+    let previous = rec.shell_env.take();
     rec.shell_env = Some(env);
-    let out = rec.inner(&text, Language::Shell, line, None);
-    rec.shell_env = None;
-    out.tainted(&Taint::default())
+    let out = rec.inner(&text, Language::Shell, line, stdin);
+    rec.shell_env = previous;
+    out
 }
 
 fn has_program(text: &str) -> bool {

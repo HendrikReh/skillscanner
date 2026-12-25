@@ -4,9 +4,9 @@
 
 use schemars::{JsonSchema, schema_for};
 use skillscanner_api::{
-    Action, ActionPlan, ActionRequest, Answer, Capabilities, CompareRequest, Comparison, Contents, Error, Evaluation,
-    EvaluationRequest, Event, History, Inventory, InventoryQuery, RemoteSource, Report, Request, ResolvedSource,
-    ScanRequest,
+    Action, ActionPlan, ActionRequest, Answer, Benefit, BenefitRequest, Capabilities, CompareRequest, Comparison,
+    Contents, Error, Evaluation, EvaluationRequest, Event, History, Inventory, InventoryQuery, Machine, RemoteSource,
+    Report, Request, ResolvedSource, ScanRequest, Trial, TrialRequest,
 };
 
 #[derive(JsonSchema)]
@@ -29,6 +29,11 @@ struct SkillscannerApi {
     action_plan: ActionPlan,
     action: Action,
     history: History,
+    machine: Machine,
+    trial_request: TrialRequest,
+    trial: Trial,
+    benefit_request: BenefitRequest,
+    benefit: Benefit,
     error: Error,
     /// What a client sends to the background service.
     request: Request,
@@ -38,7 +43,7 @@ struct SkillscannerApi {
 
 #[test]
 fn schema_is_up_to_date() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/v6.json");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/v7.json");
     let current = serde_json::to_string_pretty(&schema_for!(SkillscannerApi)).unwrap() + "\n";
     if std::env::var_os("UPDATE_SCHEMA").is_some() {
         std::fs::write(path, &current).unwrap();

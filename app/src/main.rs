@@ -15,6 +15,7 @@ mod online;
 mod quality;
 mod report;
 mod scan;
+mod trial;
 mod ui;
 mod views;
 mod window;

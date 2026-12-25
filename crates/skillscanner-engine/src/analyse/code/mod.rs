@@ -12,7 +12,7 @@ mod patterns;
 mod programs;
 mod python;
 mod script;
-pub(super) mod secrets;
+pub(crate) mod secrets;
 mod shell;
 #[cfg(test)]
 mod tests;
@@ -458,19 +458,7 @@ impl Recorder<'_> {
         if path.starts_with(['~', '/']) && !path.starts_with("/tmp") && !path.contains(UNKNOWN) {
             self.ability(AbilityKind::Changes, &shown, line);
         }
-        let is_startup = [
-            ".zshrc",
-            ".zshenv",
-            ".zprofile",
-            ".zlogin",
-            ".bashrc",
-            ".bash_profile",
-            ".bash_login",
-            ".profile",
-            "config.fish",
-            "crontab",
-        ]
-        .contains(&name);
+        let is_startup = STARTUP.contains(&name);
         let title = if name == "authorized_keys" {
             // Examples hold a shortened key, and scripts for servers get theirs as an argument.
             let is_real = content.text.split_whitespace().any(|word| word.starts_with("AAAA") && word.len() > 60);
@@ -481,12 +469,7 @@ impl Recorder<'_> {
             let title = format!("Adds a setting to your shell ({shown})");
             let advice = "The change stays after the item is removed.";
             return self.hit("code.persistence", Info, High, line, title, advice);
-        } else if is_startup
-            || has("/launchagents/")
-            || has("/launchdaemons/")
-            || has("/etc/cron")
-            || has("/etc/periodic")
-        {
+        } else if is_startup || STARTUP_FOLDERS.iter().any(|folder| has(folder)) {
             format!("Makes something start with the computer or the shell ({shown})")
         } else if has(".git/hooks/") || name == ".gitconfig" {
             format!("Makes git run something ({shown})")
@@ -507,6 +490,47 @@ impl Recorder<'_> {
         };
         let advice = "The change stays after the item is removed. Check exactly what it writes.";
         self.hit("code.persistence", Review, Confidence::High, line, title, advice);
+    }
+
+    fn permissions(&mut self, mode: u16, line: u32) {
+        if mode & 0o6000 != 0 {
+            self.hit(
+                "code.runs-as-root",
+                Severity::Review,
+                Confidence::High,
+                line,
+                "Sets the user or group ID bit on a file or directory",
+                "Check the target. An executable can run with its owner's or group's privileges.",
+            );
+        }
+        if mode & 0o002 != 0 {
+            self.hit(
+                "code.disables-protection",
+                Severity::Review,
+                Confidence::High,
+                line,
+                "Grants write permission to everyone",
+                "Other users may change the file or folder. Limit write access to the accounts that need it.",
+            );
+        }
+    }
+
+    fn deletes_tree(&mut self, path: &Value, line: u32) {
+        // Shell quoting prevents syntax injection but still lets the caller choose a path.
+        let from = path.taint.caller_line();
+        if !path.is_known() && (from.is_some() || path.taint.origin().is_some()) {
+            self.hit_from(
+                "code.deletes-files",
+                Severity::Review,
+                Confidence::Medium,
+                line,
+                from,
+                "Deletes a directory tree using a path from outside the program",
+                None,
+                "Check that the resolved path stays inside a disposable folder before allowing recursive deletion.",
+            );
+        }
+        self.deletes(path, line);
     }
 
     fn deletes(&mut self, path: &Value, line: u32) {
@@ -555,6 +579,23 @@ impl Recorder<'_> {
             return answer;
         }
         let is_known = !host.contains(UNKNOWN) && !host.is_empty();
+        if is_known
+            && place != Place::Header
+            && !url.text.starts_with("file:")
+            && let Some(from) = data.taint.environment_names_line()
+            && !data.taint.secrets().iter().any(|(secret, _)| **secret == secrets::ENVIRONMENT)
+        {
+            self.hit_from(
+                "code.sends-environment-names",
+                Severity::Review,
+                Confidence::Medium,
+                line,
+                Some(from),
+                format!("Sends environment variable names to {host}"),
+                None,
+                "Names can reveal which services and credentials are configured. Check why the server needs them.",
+            );
+        }
         let is_drop = is_known && secrets::is_drop(&address);
         for (secret, from) in data.taint.secrets().to_vec() {
             if is_known && secret.belongs_to(&host) {
@@ -586,11 +627,15 @@ impl Recorder<'_> {
 
     /// Runs a text as code.
     fn runs(&mut self, code: &Value, language: Language, line: u32) -> Value {
+        self.runs_with_stdin(code, language, line, None)
+    }
+
+    fn runs_with_stdin(&mut self, code: &Value, language: Language, line: u32, stdin: Option<&Value>) -> Value {
         use Confidence::*;
         self.check_origin(code, line);
         let is_known = code.is_known() && !code.text.trim().is_empty();
         if is_known {
-            return self.inner(&code.text.clone(), language, line, None).tainted(&code.taint);
+            return self.inner(&code.text, language, line, stdin).tainted(&code.taint);
         }
         if code.taint.origin().is_none() && !code.taint.is_encoded() && !code.text.is_empty() {
             let advice = "What it runs is decided elsewhere, for example by the program that calls it.";
@@ -689,6 +734,32 @@ fn is_harmless_setting(text: &str) -> bool {
         && lines.all(|line| {
             line.starts_with("export ") && !line.contains(['`', ';', '|', '&', UNKNOWN]) && !line.contains("$(")
         })
+}
+
+/// Files that a shell reads when it starts.
+const STARTUP: [&str; 10] = [
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".profile",
+    "config.fish",
+    "crontab",
+];
+const STARTUP_FOLDERS: [&str; 4] = ["/launchagents/", "/launchdaemons/", "/etc/cron", "/etc/periodic"];
+
+/// Whether a change to this file matters for what runs or loads later.
+pub(crate) fn counts_later(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or_default();
+    STARTUP.contains(&name)
+        || STARTUP_FOLDERS.iter().any(|folder| lower.contains(folder))
+        || matches!(name, "authorized_keys" | ".gitconfig")
+        || lower.contains("/.git/hooks/")
+        || is_agent_file(&lower)
 }
 
 /// Settings, memory and items of agents.

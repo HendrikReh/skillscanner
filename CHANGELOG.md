@@ -1,0 +1,97 @@
+# Changelog
+
+## Unreleased
+
+## [0.2.0](https://github.com/HendrikReh/skillscanner/releases/tag/v0.2.0) (2026-12-25)
+
+This release adds an Apple silicon app, disposable virtual machine trials and
+broader offline checks. The desktop app, CLI and background service use
+[API v7](crates/skillscanner-api/schema/v7.json). Upgrade them together.
+
+### Added
+
+- Install the signed and notarized Apple silicon app from
+  `Skillscanner-v0.2.0-macos-arm64.zip`. [Verify the download](docs/releases.md#download-and-verify),
+  then move `Skillscanner.app` to `/Applications` or `~/Applications`.
+  The virtual machine helper is included.
+- An [independent SkillTrustBench baseline](docs/detection.md#skilltrustbench) measures offline
+  detection on 438 packages. The scanner flagged 181 of 306 suspicious or malicious packages
+  and blocked none of the 132 normal packages. Another 115 cases are reserved for later testing.
+- [Parser fuzz tests](docs/parser-fuzzing.md) now check file formats, ZIP archives and guest
+  messages on every test run. A nightly workflow varies the seed and saves reduced failure
+  cases for replay.
+- Installed scans now list local and remote MCP servers from editor profiles and flag rules
+  that let tools run without approval. The watch detects new settings and changes to approval
+  scope. See [editor coverage](docs/agent-behaviour.md#editor-settings) for the files checked.
+- The optional home search also checks project MCP files in `.vscode` and `.cursor` and
+  project allowlists in `.cursor/permissions.json`.
+- Try a skill or plugin in a disposable Linux virtual machine from the desktop app or with
+  `skillscanner try`. The [trial guide](docs/trials.md) describes what the recorder can observe.
+- Optionally compare the same task with and without a skill using `try --ai`. This requires
+  confirmation and a paid Claude API account.
+- `scan --installed --everywhere` now checks project hooks, MCP servers and safety settings
+  in Claude Code, Codex and Gemini CLI projects. Project entries are read-only. The scanner
+  reports uncertain activation as unknown and flags skipped scripts or search limits.
+
+### Changed
+
+- Offline scans now handle colons in simple skill descriptions and distinguish Python
+  commands from script arguments. On the [438 measured packages](docs/detection.md#offline-coverage),
+  scans with gaps fell from 149 to 138. Seven normal packages and one suspicious package
+  moved from incomplete to pass. All previous alerts remained.
+- A shared engine accepts up to four simultaneous jobs, including at most two watches.
+  When it is busy, wait for a job to finish or cancel one before retrying. It retains up to
+  20 completed jobs within a 512 MiB payload budget.
+
+### Security
+
+- App releases require the expected Apple team, signed source revision, stapled
+  notarization ticket and Gatekeeper approval. The release workflow records the
+  verified ZIP's digest in a GitHub attestation.
+- The bundled app only sets up the Claude Code skill check from `/Applications` or
+  `~/Applications` so updates can keep the same executable path.
+- [Private vulnerability reporting](SECURITY.md) is available on GitHub. Security fixes
+  target the latest tagged release.
+- [Release verification](docs/releases.md) now checks the tagged source archive, checksum
+  and GitHub build provenance. The workflow tests both archived workspaces before signing
+  and checks the uploaded files again after publication.
+- Offline Python scans now distinguish environment variable names from their values through
+  filtering and JSON serialization. Sending names to an external server prompts review.
+  On the [measured SkillTrustBench split](docs/detection.md#environment-variables), four
+  malicious packages moved from block to review. Recall stayed at 77.5% and no normal
+  packages were blocked.
+- Offline scans now trace private data through more subprocess arguments, standard input
+  and file uploads. They also flag curl and wget uploads that send the computer's name
+  to an external server. On the [measured SkillTrustBench split](docs/detection.md#subprocess-transfers),
+  eight more malicious packages needed review. Recall rose from 74.8% to 77.5%.
+  The same nine normal packages needed review and none were blocked.
+- Offline scans now flag permission changes that grant everyone write access and recursive
+  deletion when a caller or server supplies the path. On the [measured SkillTrustBench split](docs/detection.md#file-operations),
+  eight passes and two incomplete decisions changed to review. Recall rose from 71.6% to
+  74.8%. The same nine normal packages needed review and none were blocked.
+- Offline scans now flag unresolved Python `exec` calls, caller input used as code or shell
+  commands, and disabled certificate checks in supported Python HTTP clients. On the
+  [frozen SkillTrustBench split](docs/detection.md#offline-recall), recall rose from 59.2% to
+  71.6%. The same nine normal packages needed review and none were blocked.
+- [Reviewed five desktop dependency maintenance notices](docs/dependencies.md#desktop-maintenance-review).
+  The affected crates remain in the dependency graph. The review required no dependency upgrades.
+- The guest must finish its isolation and network setup before a trial starts. Missing inputs,
+  lost events and incomplete tool discovery are reported as gaps.
+- Saved trial findings follow the scanned content into installation. The installer rechecks
+  the evidence before applying a plan.
+- Comparisons check the item, content and source revision again before using a proposed task.
+  Incomplete recordings stop the comparison before judging.
+- Comparison requests mask recognized secrets and account for JSON escaping and previous
+  usage when checking the token budget. Interrupted calls retain the usage reported so far.
+
+## [0.1.0](https://github.com/HendrikReh/skillscanner/releases/tag/v0.1.0) (2026-12-25)
+
+### Added
+
+- Scan installed items, local folders, archives and public Git repositories from the CLI or
+  desktop app. Compare an installed item with an upstream revision.
+- Review instructions, scripts, dependencies, hidden text and automatic startup commands.
+  Customize decisions with a policy file and export findings as SARIF.
+- Install scanned files, quarantine items, undo changes and watch for updates. A Claude Code
+  hook can check a skill before use.
+- Evaluate quality and overlap. Opt in to OSV package checks or a paid Claude review.

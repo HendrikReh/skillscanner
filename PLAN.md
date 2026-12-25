@@ -1,6 +1,6 @@
 # Skillscanner plan
 
-Status: 25 December 2026. Milestones 0 to 6 are done. The engine checks installed items, folders and git repositories, and says how good a skill is and which others are like it. If asked, it looks up packages in a public list and lets Claude read an item. It installs, switches off, quarantines and approves items, and can undo each of these. It also watches for changes. The command-line tool and the [desktop app](app) are both clients of it. Milestone 7, which would run skills in a virtual machine, needs its own design first.
+Status: 25 December 2026. Milestones 0 to 7 are done. The engine checks installed items, folders and git repositories, and says how good a skill is and which others are like it. If asked, it looks up packages in a public list, lets Claude read an item, and runs an item in a virtual machine to see what it does. It installs, switches off, quarantines and approves items, and can undo each of these. It also watches for changes. The command-line tool and the [desktop app](app) are both clients of it.
 
 Skillscanner checks AI agent skills and plugins before they can harm the machine they run on. One Rust engine does all scanning and evaluation behind a versioned API. A CLI and a gpui desktop app are clients of that API. Both can check what is **installed** on a Mac and what is **remote** in a git repository.
 
@@ -73,7 +73,9 @@ A read-only count on one development Mac found more than 1,700 `SKILL.md` files.
             skillscanner-engine
     sources > parse > analyse > correlate > policy
                      |                        |
-                evaluation          store (actions, quarantine)
+                evaluation          store (actions, quarantine, trials)
+                     |
+              skillscanner-vm            only for trials: one virtual machine, no other rights
 ```
 
 | Crate | Responsibility |
@@ -82,6 +84,7 @@ A read-only count on one development Mac found more than 1,700 `SKILL.md` files.
 | `skillscanner-engine` | All behaviour: sources, analysers, policy, evaluation, storage. |
 | `skillscanner-client` | Implements `Engine` over the socket, and starts the service if it is not running. Also turns a report into an answer for Claude Code. |
 | `skillscannerd` | Hosts the engine for several clients, and watches folders while one of them asks for it. A library as well, so the app needs no second program. |
+| `skillscanner-vm` | Starts one virtual machine and copies bytes between it and the engine. The only part with `unsafe` code and the right to start virtual machines, so it has no other rights. |
 | `skillscanner-cli` | Arguments, output and exit codes only. Uses the engine directly, or the service with `--service`. |
 | `app/` (own workspace) | gpui views only, so gpui stays out of the engine and CLI builds. Always uses the service. |
 
@@ -107,10 +110,17 @@ pub trait Engine {
     fn start_scan(&self, req: ScanRequest) -> Result<JobId>;            // M1
     fn start_compare(&self, req: CompareRequest) -> Result<JobId>;      // M2
     fn start_evaluation(&self, req: EvaluationRequest) -> Result<JobId>; // M6
+    fn start_trial(&self, req: TrialRequest) -> Result<JobId>;          // M7, runs one item in a VM
+    fn start_benefit(&self, req: BenefitRequest) -> Result<JobId>;      // M7, Claude with and without a skill
     fn events(&self, job: JobId, after: u64, wait: Duration) -> Result<Vec<Event>>; // M1
     fn cancel(&self, job: JobId) -> Result<()>;                         // M1
     fn report(&self, job: JobId) -> Result<Report>;                     // M1
     fn comparison(&self, job: JobId) -> Result<Comparison>;             // M2
+
+    // The Linux system for trials
+    fn machine(&self) -> Result<Machine>;                               // M7, whether trials are possible
+    fn start_prepare(&self) -> Result<JobId>;                           // M7, downloads it
+    fn remove_machine(&self) -> Result<()>;                             // M7
 
     // Act: a plan is shown first, then applied
     fn start_action(&self, req: ActionRequest) -> Result<JobId>;        // M5
@@ -225,11 +235,13 @@ Scanning asks "could this hurt me?" Evaluation asks "does it do what it claims, 
 | --- | --- | --- |
 | E1 Quality | Valid structure, clear description, working references, license, leaked secrets | Nothing |
 | E2 Overlap | Duplicates, and triggers that collide with or shadow your installed skills | Inventory |
-| E3 Behaviour | Runs tasks with and without the skill and compares results | Disposable VM, model access |
+| E3 Behaviour | Runs the item and writes down what it does. For skills also: does a task with and without it and compares the results | Disposable VM; for the comparison also Claude |
 
 E1 and E2 are built. They give a grade and reasons, no number, and compare words, not meaning: two skills for the same job in other words are not found.
 
-E3 also serves security: planted fake credentials and logged network traffic show what the skill really does. It executes untrusted code, so it needs a real VM boundary and comes last. Until that exists, no part of Skillscanner runs scanned content.
+E3 has two parts, and only the first serves security. **A trial** starts the hooks, servers and scripts of one item in a virtual machine with Linux. Planted logins and a pretend internet show what it reads and where it wants to send it. What it finds has rules of its own (`trial.…`), stays with the content of the item, and can only make a decision stricter. **A comparison** lets Claude do a task with and without a skill, and never changes a decision.
+
+This is the only part of Skillscanner that runs scanned content. It never does so on the Mac itself, and only for the one item that the user names. [Trials](docs/trials.md) has the design, the threat model and the limits. An AI model in a separate session reviewed the design for security before the code was written, and the code after that.
 
 ## 7. Protecting the machine
 
@@ -258,7 +270,7 @@ Quarantining a linked skill removes the link and leaves the original alone. The 
 
 The scanner reads hostile input, so it is a target too.
 
-- It never executes, imports or installs scanned content.
+- It never executes, imports or installs scanned content on the Mac. A trial executes it in a virtual machine without network, disk or shared folders, and treats everything that comes out as hostile.
 - Parsers have size, depth and time limits, and are fuzz-tested.
 - Terminal control codes in names and excerpts are escaped. The app shows untrusted Markdown as plain text and loads no remote images.
 - Secrets are masked in reports, logs and the store.
@@ -283,13 +295,16 @@ skillscanner approve <item> --reason <text>     accept its findings, for exactly
 skillscanner history                            what was done
 skillscanner undo <number|item>                 take it back
 skillscanner guard claude                       make Claude Code ask before it uses a skill
+skillscanner try <item|path|url>                run it in a virtual machine and see what it does
+skillscanner try <skill> --ai --task <text>     let Claude do a task with and without it
+skillscanner vm [prepare|remove]                the Linux system for that
 skillscanner explain [rule]                     what a rule means, or all of them
 skillscanner watch                              run the watcher in the foreground
 skillscanner hook claude                        answers Claude Code; `guard` sets this up
 ```
 
 - Output: readable text by default, plus `--format json` and, for `scan`, `sarif`. JSON is the API's own report type.
-- Exit codes: `0` pass, `1` review or block, `2` error with no valid report, `3` incomplete. Unknown never looks like success. For `compare`: `0` same, `1` different, `2` error, `3` no difference found, but parts could not be compared.
+- Exit codes: `0` pass, `1` review or block, `2` error with no valid report, `3` incomplete. Unknown never looks like success. For `compare`: `0` same, `1` different, `2` error, `3` no difference found, but parts could not be compared. For `try`: `0` nothing noticed, `1` something noticed, `2` error, `3` nothing noticed, but parts were not tried.
 - Every command that changes something shows its plan and asks. `--yes` skips the question, except for `approve`.
 - `--osv` and `--ai` add the online checks to `scan`, `install` and `approve`.
 - `--offline` guarantees no network use. A scan leaves nothing behind.
@@ -305,6 +320,7 @@ skillscanner hook claude                        answers Claude Code; `guard` set
 | Compare | New and removed abilities, then file differences |
 | Quality | In the report: what is good, what could be better, and skills that are like it |
 | Check online | A dialog that says what each check sends. Nothing is ticked beforehand |
+| Try it out | A dialog that says what a trial does, and what a comparison sends and costs. The result is in the report |
 | Activity | What the watch noticed, everything that was done with undo, and the hook for Claude Code |
 
 Keyboard navigation and light and dark themes are included from the start. A decision is always shown by text and icon as well as colour.
@@ -320,7 +336,7 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 | **M4** (done) | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
 | **M5** (done) | Safe install, approvals, quarantine, watcher, Claude hook adapter | Every action can be undone; approved files equal installed files byte for byte |
 | **M6** (done) | Evaluation E1 and E2, optional LLM review and OSV | Offline mode proven to make no network calls |
-| **M7** | E3 in a disposable VM | Separate design and security review first |
+| **M7** (done) | E3 in a disposable VM | Separate security reviews of the design and of the code, with their findings fixed; what a trial cannot see makes it incomplete |
 
 The CLI covers installed items since M1 and remote repositories since M2.
 
@@ -354,8 +370,9 @@ The results are in [docs/detection.md](docs/detection.md).
 - Reports of real attacks on skill marketplaces. No web search on this was done; the threat list above comes from the references and general knowledge.
 - The switches of Antigravity, and those of Codex plugins and hooks. They come from source code and documentation. After each change, the engine checks its own list of installed items, not the agent itself.
 - SkillSpector with its language-model step. We only ran its rules, without network.
-
 - The review by Claude with a real account. It was tested with a stand-in for the API, so how good its concerns are is unknown.
+- The comparison with and without a skill, with a real account. It was tested with a real virtual machine and a stand-in for the API.
+- How often honest items look bad in a trial. We tried only a few made-up ones.
 - Linux. The compiler accepts all of it, but nobody has built or run it there.
 
 ## References

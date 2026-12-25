@@ -12,9 +12,10 @@ use std::{
 
 use serde::Serialize;
 use skillscanner_api::{
-    Action, ActionKind, ActionPlan, ActionState, Aspect, ChangeKind, Comparison, Decision, Evaluation, FileChange,
-    Finding, Grade, History, Inventory, Item, ItemChange, ItemEvaluation, ItemReport, Location, MovedFolder, Outcome,
-    Pointer, Problem, Report, ResolvedSource, Rule, Severity, Status, StepKind, ago, is_invisible, visible,
+    Act, Action, ActionKind, ActionPlan, ActionState, Aspect, Benefit, ChangeKind, Comparison, Decision, Evaluation,
+    FileChange, Finding, Grade, History, Inventory, Item, ItemChange, ItemEvaluation, ItemReport, Location, Machine,
+    MovedFolder, Outcome, Pointer, Problem, Report, ResolvedSource, Rule, Run, Severity, Status, StepKind, Trial, ago,
+    is_invisible, visible,
 };
 
 const FINDINGS_WITHOUT_DETAILS: usize = 3;
@@ -22,6 +23,7 @@ const NOTES_WITHOUT_DETAILS: usize = 3;
 const POINTERS_WITHOUT_DETAILS: usize = 10;
 const FILES_WITHOUT_DETAILS: usize = 20;
 const FILES_IN_A_GROUP: usize = 4;
+const ACTS_WITHOUT_DETAILS: usize = 8;
 const MISSING: &str = "Items may be missing from this list:";
 
 pub struct Style {
@@ -323,6 +325,138 @@ fn finding(style: &Style, out: &mut String, finding: &Finding) {
             Some(reason) => writeln!(out, "          accepted by you, otherwise {original}: {}", visible(reason)),
             None => writeln!(out, "          changed by your policy, otherwise {original}"),
         };
+    }
+}
+
+/// What an item did in a virtual machine.
+pub fn trial(style: &Style, trial: &Trial, details: bool) -> String {
+    let mut out = String::new();
+    let item = &trial.report.item;
+    // Never a word that sounds like a recommendation.
+    let (color, label) = match trial.worst().filter(|worst| *worst > Severity::Info) {
+        Some(worst) => severity(worst),
+        None if trial.is_partial() => (Color::Yellow, "incomplete"),
+        None if trial.steps.is_empty() => (Color::Grey, "nothing to run"),
+        None => (Color::Grey, "nothing noticed"),
+    };
+    let label = style.paint(color, &label.to_uppercase());
+    let _ = writeln!(out, "{label}  {}  {}", style.bold(&visible(&item.name)), item.kind.label());
+    let _ = writeln!(out, "  {}", style.paint(Color::Grey, &place(style, item)));
+    let found: Vec<_> = trial.report.findings.iter().filter(|finding| finding.rule.starts_with("trial.")).collect();
+    for finding in found.iter().filter(|finding| details || finding.severity > Severity::Info) {
+        self::finding(style, &mut out, finding);
+    }
+    for (index, step) in trial.steps.iter().enumerate() {
+        let end = match (step.in_time, step.exit) {
+            (false, None) => "did not end in time, so the rest is not known".to_owned(),
+            (false, Some(_)) => "left a program running that was stopped, so the rest is not known".to_owned(),
+            (true, Some(0)) => "ended without an error".to_owned(),
+            (true, Some(code)) => format!("ended with code {code}"),
+            (true, None) => "stopped after its answer".to_owned(),
+        };
+        let name = style.bold(&format!("{}. {} {}", index + 1, step.kind.label(), visible(&step.name)));
+        let _ = writeln!(out, "\n  {name}  {}", style.paint(Color::Grey, &end));
+        if step.command != step.name {
+            let _ = writeln!(out, "     {}", style.paint(Color::Grey, &visible(&step.command)));
+        }
+        acts(style, &mut out, &step.acts, step.more_acts, details);
+        if details && !step.output.trim().is_empty() {
+            let _ = writeln!(out, "     Printed:");
+            for line in step.output.lines() {
+                let _ = writeln!(out, "       {}", visible(line));
+            }
+        }
+    }
+    if !trial.not_tried.is_empty() {
+        let _ = writeln!(out, "\n  Not tried:");
+        for one in &trial.not_tried {
+            let _ = writeln!(out, "    {}: {}", visible(&one.what), visible(&one.reason));
+        }
+    }
+    if let Some(problem) = &trial.problem {
+        let text = format!("The record is not complete: {}.", visible(problem));
+        let _ = writeln!(out, "\n  {}", style.paint(Color::Yellow, &text));
+    }
+    if trial.steps.is_empty() && !trial.is_partial() {
+        let _ = writeln!(out, "\nIt has no hook, server or script, so no virtual machine was started.");
+        return out;
+    }
+    let is_noticed = found.iter().any(|finding| finding.severity > Severity::Info);
+    let steps = count(trial.steps.len(), "step");
+    let nothing = if is_noticed { "" } else { " Nothing was noticed, but that does not prove that it is harmless." };
+    let _ = writeln!(out, "\n{steps} in a virtual machine with Linux, on made-up files and without network.{nothing}");
+    if !details {
+        let _ = writeln!(out, "Add --details to see everything that it did and printed.");
+    }
+    out
+}
+
+fn acts(style: &Style, out: &mut String, acts: &[Act], more: usize, details: bool) {
+    let limit = if details { usize::MAX } else { ACTS_WITHOUT_DETAILS };
+    for act in acts.iter().take(limit) {
+        let kind = style.paint(Color::Blue, &format!("{:<9}", act.kind.label().to_lowercase()));
+        let _ = writeln!(out, "     {kind} {}", visible(&act.detail));
+    }
+    let more = more + acts.len().saturating_sub(limit);
+    if more > 0 {
+        let _ = writeln!(out, "     + {more} more");
+    }
+}
+
+/// How Claude did a task with and without a skill.
+pub fn benefit(style: &Style, benefit: &Benefit) -> String {
+    let mut out = String::new();
+    let item = &benefit.report.item;
+    let _ = writeln!(out, "{}  {}", style.bold(&visible(&item.name)), item.kind.label());
+    for result in &benefit.tasks {
+        let _ = writeln!(out, "\n  Task: {}", visible(&result.task));
+        let _ = writeln!(out, "  {}: {}", style.bold(&capital(result.better.label())), visible(&result.reason));
+        run(style, &mut out, "With the skill", &result.with);
+        run(style, &mut out, "Without it", &result.without);
+    }
+    if let Some(problem) = &benefit.problem {
+        let text = format!("Not complete: {}.", visible(problem));
+        let _ = writeln!(out, "\n  {}", style.paint(Color::Yellow, &text));
+    }
+    let _ = writeln!(out, "\n{} reported {} tokens.", visible(&benefit.server), benefit.tokens);
+    let _ = writeln!(out, "One try is a hint and no measurement, and it says nothing about safety.");
+    out
+}
+
+fn run(style: &Style, out: &mut String, title: &str, run: &Run) {
+    let used = match run.used_skill {
+        Some(false) => ", did not open the skill",
+        _ => "",
+    };
+    let _ = writeln!(
+        out,
+        "\n  {}  {}",
+        style.bold(title),
+        style.paint(Color::Grey, &format!("{}, {} tokens{used}", count(run.commands, "command"), run.tokens))
+    );
+    if let Some(reason) = &run.stopped {
+        let _ = writeln!(out, "     {}", style.paint(Color::Yellow, &format!("Stopped: {}", visible(reason))));
+    }
+    for line in run.answer.lines() {
+        let _ = writeln!(out, "     {}", visible(line));
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// Whether trials are possible.
+pub fn machine(machine: &Machine) -> String {
+    match machine {
+        Machine::Ready => "`skillscanner try` can run on this computer.\n".into(),
+        Machine::Missing { files, bytes, from } => format!(
+            "`skillscanner try` needs a Linux system: {files} packages of Debian, {} MB, from {from}.\n\
+             Get it with `skillscanner vm prepare`.\n",
+            bytes / 1_000_000
+        ),
+        Machine::Unsupported { reason } => format!("`skillscanner try` cannot run here. {}\n", visible(reason)),
     }
 }
 

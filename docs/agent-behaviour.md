@@ -90,6 +90,29 @@ that is not enabled in `~/.codex/plugins/cache` (T), and `~/.hermes/skills/.arch
 | Antigravity | Hooks, MCP servers and background "sidecars" of enabled plugins, which are on by default (D) | Workspace trust, being introduced since version 2.43.0 (D) |
 | Hermes | Gateway hooks in `~/.hermes/hooks`, MCP servers, enabled plugins (S) | Shell hooks in the settings ask once; most plugins must be enabled (S) |
 
+## Editor settings
+
+Use `skillscanner scan --installed --agent editor` to check user settings, even when no extension is installed.
+A configured server can run a local program or send requests to another machine. The report lists each server
+and groups approval rules under **Safety settings**. It leaves the activation status unknown because the
+active profile, workspace trust and administrator overrides can change what runs. Use `--all` to see disabled servers.
+
+| Source | Files and checks |
+| --- | --- |
+| [VS Code profiles](https://code.visualstudio.com/docs/configure/settings) and compatible editors | Under `~/Library/Application Support/<app>/User` and `~/.config/<app>/User`, check `mcp.json`, `settings.json` and the same files in `profiles/<id>`. App names include Code, Code - Insiders, VSCodium, Cursor, Windsurf, Antigravity and Antigravity IDE. |
+| [VS Code approvals](https://code.visualstudio.com/docs/agents/reference/ai-settings) | Check global approval, default session permissions and [rules for terminal commands, edits and URL access](https://code.visualstudio.com/docs/agents/run/approvals). Rules requiring confirmation do not count as approvals. |
+| [GitHub Copilot](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) | Check the default `~/.copilot/mcp-config.json` and editor profiles, including older `mcp.servers` entries in `settings.json`. |
+| [Cursor servers](https://cursor.com/docs/context/mcp) and [permissions](https://docs.grok.com/build/agents-window/reference/permissions) | Check `~/.cursor/mcp.json` and the terminal and MCP allowlists in `~/.cursor/permissions.json`. |
+| [Windsurf](https://docs.civic.com/civic/quickstart/clients/windsurf) and [Devin](https://docs.windsurf.com/windsurf/cascade/mcp) | Check `mcp_config.json` under `~/.codeium/windsurf`, `~/.codeium/windsurf-next` and `~/.config/devin`, plus the [Windsurf terminal allowlist](https://apidog.com/blog/apidog-cli-in-windsurf/) in user preferences. |
+
+The separate [Antigravity configuration](https://antigravity.google/docs/mcp) under `~/.gemini/config` belongs
+to the Antigravity agent. The editor scan reads local files in standard locations. It cannot see remote hosts,
+in-memory approvals, custom data directories or editor databases. It checks up to 64 named profiles per user
+directory, 1 MiB per file, 16 MiB of parsed settings and 1,000 entries. The report lists any limits reached.
+
+Run `skillscanner scan --installed --everywhere` without an agent filter to include project `.vscode/mcp.json`,
+`.cursor/mcp.json` and `.cursor/permissions.json`. This search leaves project files alone and skips linked settings.
+
 ## Stepping in before a skill is used
 
 | Agent | Where a gate can sit | If the gate breaks |

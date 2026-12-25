@@ -23,7 +23,7 @@ use crate::{
     tree::{File, Tree},
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Components {
     pub starts: Vec<Start>,
     pub grants: Vec<Grant>,
@@ -58,6 +58,47 @@ pub(crate) struct Start {
     pub index: (usize, usize),
     /// The way to its entry in a settings file, if it is known.
     pub place: Vec<Key>,
+    /// What really starts. `command` is only a text for people.
+    pub program: Option<Program>,
+}
+
+/// The exact words, and the variables that the entry sets.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Program {
+    pub words: Vec<String>,
+    pub variables: Vec<(String, String)>,
+}
+
+impl Program {
+    fn shell(command: &str) -> Self {
+        Self { words: ["/bin/bash", "-c", command].map(str::to_owned).to_vec(), variables: Vec::new() }
+    }
+
+    /// `None` if the entry starts nothing on this computer.
+    fn of(map: &Map<String, Value>) -> Option<Self> {
+        let args = map.get("args").and_then(Value::as_array);
+        let text = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+        let mut program = match map.get("command").or_else(|| map.get("bash"))? {
+            // Without separate arguments, a shell splits the text.
+            Value::String(command) if args.is_none() && command.contains(char::is_whitespace) => Self::shell(command),
+            Value::String(command) => Self { words: vec![command.clone()], ..Self::default() },
+            Value::Array(words) => Self { words: words.iter().map(text).collect(), ..Self::default() },
+            _ => return None,
+        };
+        program.words.extend(args.into_iter().flatten().map(text));
+        let variables = map.get("env").and_then(Value::as_object).into_iter().flatten();
+        program.variables = variables.map(|(name, value)| (name.clone(), text(value))).collect();
+        (!program.words.is_empty()).then_some(program)
+    }
+
+    /// A setting that is one command, or a list of words.
+    fn of_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::String(command) => Some(Self::shell(command)),
+            Value::Array(_) => Self::of(&Map::from_iter([("command".to_owned(), value.clone())])),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,6 +116,7 @@ pub(crate) enum StartKind {
     Injected,
 }
 
+#[derive(Clone)]
 pub(crate) struct Grant {
     pub tools: String,
     /// Allows any command.
@@ -261,6 +303,45 @@ impl Components {
         let is_inside = |path: &str, folder: &str| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
         let parts = parts.iter().filter(|part| !parts.iter().any(|other| is_inside(part, other))).cloned().collect();
         Extension { components: parser.out, parts, is_empty }
+    }
+
+    /// Editor settings can contain unrelated command definitions. Only read
+    /// the named MCP maps, including both during migrations between formats.
+    pub fn editor_servers(path: &str, text: &str, value: &Value) -> Self {
+        let tree = Tree::default();
+        let mut parser = Parser::new(&tree);
+        let mut incomplete = !value.is_object();
+        for key in ["servers", "mcpServers"] {
+            let Some(entries) = value.get(key) else { continue };
+            let Some(servers) = entries.as_object() else {
+                incomplete = true;
+                continue;
+            };
+            for (name, server) in servers {
+                if !parser.has_room() {
+                    break;
+                }
+                let first = parser.out.starts.len();
+                let findings = parser.out.findings.len();
+                parser.server(path, text, name, server);
+                if server.as_object().is_some_and(|map| !is_enabled(map)) {
+                    // A disabled editor server cannot start its header helper or grant tool trust.
+                    for start in &mut parser.out.starts[first..] {
+                        start.enabled = false;
+                    }
+                    parser.out.findings.truncate(findings);
+                } else if findings != parser.out.findings.len() {
+                    parser.out.entries.push_str(&crate::tree::hex(&Sha256::digest(format!("{key}/{name}"))));
+                }
+                incomplete |= first == parser.out.starts.len();
+                parser.placed(first, name);
+                parser.placed(first, key);
+            }
+        }
+        if incomplete {
+            parser.gap(".", "some MCP server definitions could not be read".into());
+        }
+        parser.out
     }
 
     /// Reads an agent's own settings.
@@ -488,15 +569,19 @@ impl<'a> Parser<'a> {
             self.placed(first, "hooks");
         }
         // Without such a key, other settings with a `command` would look like servers.
-        if SERVER_KEYS.iter().any(|key| value.get(key).is_some()) || path.ends_with("mcp_config.json") {
+        if SERVER_KEYS.iter().any(|key| value.get(key).is_some())
+            || path.ends_with("mcp_config.json")
+            || std::path::Path::new(path).ends_with(".mcp.json")
+        {
             self.servers(path, text, value);
         }
         for pointer in HELPERS {
-            if let Some(command) = value.pointer(pointer).and_then(command_line) {
+            let Some(setting) = value.pointer(pointer) else { continue };
+            if let Some(command) = command_line(setting) {
                 let name = pointer.split('/').rfind(|part| *part != "command").unwrap_or_default();
                 let location = at(path, self.line(text, name));
-                self.start(StartKind::Helper, name, &command, true, location);
-                if let Some(start) = self.out.starts.last_mut() {
+                if let Some(start) = self.start(StartKind::Helper, name, &command, true, location) {
+                    start.program = Program::of_value(setting);
                     // The command alone is of no use to the agent.
                     let entry = pointer.strip_suffix("/command").unwrap_or(pointer);
                     start.place = entry.split('/').skip(1).map(Key::from).collect();
@@ -505,16 +590,17 @@ impl<'a> Parser<'a> {
         }
         for host in value["sshHostCommands"].as_array().into_iter().flatten() {
             if let Some(command) = host["command"].as_str() {
-                self.start(StartKind::Helper, "SSH host", command, true, at(path, self.line(text, command)));
+                self.start_text(StartKind::Helper, "SSH host", command, at(path, self.line(text, command)));
             }
         }
         // VS Code and the editors based on it run these when the folder is opened.
         for task in value["tasks"].as_array().into_iter().flatten() {
             if task.pointer("/runOptions/runOn").and_then(Value::as_str) == Some("folderOpen")
-                && let Some(command) = task.as_object().and_then(program)
+                && let Some(map) = task.as_object()
+                && let Some(command) = program(map)
             {
                 let location = at(path, self.line(text, "folderOpen"));
-                self.start(StartKind::Hook, "opening the folder", &command, true, location);
+                self.start_of((StartKind::Hook, map), "opening the folder", &command, true, location);
             }
         }
         weak_settings(path, text, value).into_iter().for_each(|found| self.finding(found));
@@ -569,8 +655,8 @@ impl<'a> Parser<'a> {
                 if let Some(command) = handler_command(map) {
                     let needle = map.get("command").and_then(Value::as_str).unwrap_or(&command);
                     let location = at(path, self.line(text, needle));
-                    self.start(StartKind::Hook, event, &command, is_enabled(map), location);
-                    if let Some(start) = self.out.starts.last_mut() {
+                    if let Some(start) = self.start(StartKind::Hook, event, &command, is_enabled(map), location) {
+                        start.program = Program::of(map);
                         start.index = index;
                         start.place.clone_from(place);
                     }
@@ -618,13 +704,13 @@ impl<'a> Parser<'a> {
         let location = at(path, self.line(text, &format!("\"{name}\"")).or_else(|| self.line(text, name)));
         let url = ["url", "httpUrl", "serverUrl"].iter().find_map(|key| config[*key].as_str());
         if let Some(command) = program(map) {
-            self.start(StartKind::Server, name, &command, is_enabled(map), location);
+            self.start_of((StartKind::Server, map), name, &command, is_enabled(map), location);
         } else if let Some(url) = url {
             self.start(StartKind::RemoteServer, name, url, is_enabled(map), location);
         }
         if let Some(helper) = config["headersHelper"].as_str() {
             let location = at(path, self.line(text, "headersHelper"));
-            self.start(StartKind::Helper, &format!("the MCP server {name}"), helper, true, location);
+            self.start_text(StartKind::Helper, &format!("the MCP server {name}"), helper, location);
         }
         if config["trust"] == Value::Bool(true) {
             self.finding(finding(
@@ -640,9 +726,10 @@ impl<'a> Parser<'a> {
     fn language_servers(&mut self, path: &str, text: &str, value: &Value) {
         let value = value.get("lspServers").unwrap_or(value);
         for (name, config) in value.as_object().into_iter().flatten() {
-            if let Some(command) = config.as_object().and_then(program) {
+            let Some(map) = config.as_object() else { continue };
+            if let Some(command) = program(map) {
                 let location = at(path, self.line(text, name));
-                self.start(StartKind::LanguageServer, name, &command, true, location);
+                self.start_of((StartKind::LanguageServer, map), name, &command, true, location);
             }
         }
     }
@@ -650,10 +737,11 @@ impl<'a> Parser<'a> {
     fn monitors(&mut self, path: &str, text: &str, value: &Value) {
         let list = value.as_array().or_else(|| value["monitors"].as_array());
         for monitor in list.into_iter().flatten() {
-            if let Some(command) = monitor.as_object().and_then(program) {
+            let Some(map) = monitor.as_object() else { continue };
+            if let Some(command) = program(map) {
                 let name = monitor["name"].as_str().unwrap_or("monitor");
                 let location = at(path, self.line(text, monitor["command"].as_str().unwrap_or(name)));
-                self.start(StartKind::Monitor, name, &command, true, location);
+                self.start_of((StartKind::Monitor, map), name, &command, true, location);
             }
         }
     }
@@ -667,7 +755,7 @@ impl<'a> Parser<'a> {
         if let Some(command) = command {
             let name = path.rsplit('/').nth(1).unwrap_or("sidecar");
             let line = self.line(text, "\"command\"").or_else(|| self.line(text, "\"builtin\""));
-            self.start(StartKind::Background, name, &command, true, at(path, line));
+            self.start_of((StartKind::Background, map), name, &command, true, at(path, line));
         }
     }
 
@@ -675,7 +763,8 @@ impl<'a> Parser<'a> {
     fn git(&mut self, file: &File, folder: &str, name: &str) {
         let location = |line| at(&file.path, line);
         if folder.ends_with(".git/hooks") && !name.ends_with(".sample") {
-            return self.start(StartKind::Hook, &format!("git {name}"), &file.path, true, location(None));
+            self.start(StartKind::Hook, &format!("git {name}"), &file.path, true, location(None));
+            return;
         }
         // Git also accepts a repository without a `.git` folder.
         let Some(text) = (name == "config").then(|| std::str::from_utf8(&file.data).ok()).flatten() else { return };
@@ -742,9 +831,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn start(&mut self, kind: StartKind, name: &str, command: &str, enabled: bool, location: Location) {
+    fn start(
+        &mut self,
+        kind: StartKind,
+        name: &str,
+        command: &str,
+        enabled: bool,
+        location: Location,
+    ) -> Option<&mut Start> {
         if !self.has_room() {
-            return;
+            return None;
         }
         self.out.starts.push(Start {
             kind,
@@ -754,7 +850,30 @@ impl<'a> Parser<'a> {
             location,
             index: (0, 0),
             place: Vec::new(),
+            program: None,
         });
+        self.out.starts.last_mut()
+    }
+
+    /// The same, for an entry that says what to run.
+    fn start_of(
+        &mut self,
+        (kind, map): (StartKind, &Map<String, Value>),
+        name: &str,
+        command: &str,
+        enabled: bool,
+        location: Location,
+    ) {
+        if let Some(start) = self.start(kind, name, command, enabled, location) {
+            start.program = Program::of(map);
+        }
+    }
+
+    /// The same, for a text that a shell runs.
+    fn start_text(&mut self, kind: StartKind, name: &str, command: &str, location: Location) {
+        if let Some(start) = self.start(kind, name, command, true, location) {
+            start.program = Some(Program::shell(command));
+        }
     }
 
     // --- Skills, commands and subagents --------------------------------------------------------
@@ -763,7 +882,7 @@ impl<'a> Parser<'a> {
         let mut body = 0;
         if let Some((header, start)) = parse::front_matter(text) {
             body = start;
-            match parse::yaml(header) {
+            match parse::yaml(header).or_else(|error| plain_description(header).ok_or(error)) {
                 Ok(value) => self.header(path, text, &value),
                 Err(reason) => {
                     self.gap(path, format!("header is {reason}; only simple fields were read"));
@@ -820,7 +939,7 @@ impl<'a> Parser<'a> {
                 let command = &found[1];
                 let start = found.get(1).map_or(0, |group| group.start());
                 let line = line.unwrap_or_else(|| lines_before + line_at(body, start));
-                self.start(StartKind::Injected, "", command.trim(), true, at(path, Some(line)));
+                self.start_text(StartKind::Injected, "", command.trim(), at(path, Some(line)));
             }
         }
     }
@@ -906,6 +1025,45 @@ fn split_tools(text: &str) -> Vec<String> {
 pub(crate) fn allows_everything(tool: &str) -> bool {
     let tool = tool.trim().trim_matches(['"', '\'']);
     matches!(tool, "*" | "Bash" | "Bash(*)" | "Bash(:*)" | "Bash(**)" | "Bash(* *)" | "PowerShell" | "PowerShell(*)")
+}
+
+/// A colon in a one-line description is prose in some skill files. Retry only
+/// flat metadata, never settings that can run code or grant permissions. The
+/// quality check still reports invalid YAML and the text checks see the original.
+fn plain_description(header: &str) -> Option<Value> {
+    if header.len() > MAX_MANIFEST_BYTES || header.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    let mut keys = HashSet::new();
+    let mut description = None;
+    let mut yaml = String::new();
+    for line in header.lines().filter(|line| !line.trim().is_empty() && !line.starts_with('#')) {
+        let (key, value) = line.split_once(": ")?;
+        if !matches!(key, "name" | "description" | "version" | "author" | "license" | "compatibility" | "homepage")
+            || !keys.insert(key)
+        {
+            return None;
+        }
+        if key == "description" {
+            let text = value.trim();
+            if !text.starts_with(char::is_alphanumeric) || !text.contains(": ") || text.contains(" #") {
+                return None;
+            }
+            description = Some(text);
+            yaml.push_str("description: ");
+            yaml.push_str(&serde_json::to_string(text).ok()?);
+        } else {
+            yaml.push_str(line);
+        }
+        yaml.push('\n');
+    }
+    let expected = description?;
+    let fields = parse::yaml(&yaml).ok()?;
+    let map = fields.as_object()?;
+    (map.len() == keys.len()
+        && fields["description"].as_str() == Some(expected)
+        && map.values().all(|v| v.is_string() || v.is_number() || v.is_boolean()))
+    .then_some(fields)
 }
 
 /// Reads `key: value` lines from a header that is not valid YAML. Agents are often this lenient.

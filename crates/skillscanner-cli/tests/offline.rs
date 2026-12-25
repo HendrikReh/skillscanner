@@ -10,6 +10,8 @@ use std::{
     process::{Child, Command, Output, Stdio},
 };
 
+#[cfg(target_arch = "aarch64")]
+use skillscanner_api::data_folder;
 use tempfile::TempDir;
 
 /// Also counts for all programs that it starts, such as git.
@@ -73,6 +75,9 @@ const LOCAL: &[(&[&str], i32)] = &[
     (&["disable", "other", "--yes"], 0),
     (&["guard", "claude", "--yes"], 0),
     (&["history"], 0),
+    // Without the Linux system for it, or a program that starts virtual machines.
+    (&["try", "new"], 2),
+    (&["vm"], 3),
     // Needs a terminal.
     (&["approve", "new", "--reason", "x"], 2),
     (&["explain"], 0),
@@ -135,6 +140,57 @@ fn a_watch_makes_no_network_calls() {
     assert!(line.contains("late"), "{line}");
     assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
     assert_eq!(child.wait().unwrap().signal(), None);
+}
+
+/// This computer seems to be ready for trials, because the files for it are there.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn a_comparison_and_a_download_need_the_network() {
+    let home = home();
+    let program = home.path().join("bin/skillscanner");
+    fs::create_dir(home.path().join("bin")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_skillscanner"), &program).unwrap();
+    fs::write(home.path().join("bin/skillscanner-vm"), "").unwrap();
+    let program = program.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let Output { status, stdout, stderr } = command(program, home.path(), NO_NETWORK).args(args).output().unwrap();
+        (status.code(), status.signal(), String::from_utf8([stdout, stderr].concat()).unwrap())
+    };
+    let check = |args: &[&str]| {
+        let (code, signal, text) = run(&[args, &["--offline"]].concat());
+        assert_eq!((code, signal), (Some(2), None), "{args:?}: {text}");
+        assert!(text.contains("offline"), "{args:?}: {text}");
+        // Shows that this test would notice something.
+        assert_eq!(run(args).1, KILLED, "{args:?}");
+    };
+    check(&["vm", "prepare", "--yes"]);
+    let folder = data_folder(home.path()).join("vm");
+    fs::create_dir_all(&folder).unwrap();
+    ["kernel", "system"].iter().for_each(|name| fs::write(folder.join(name), "x").unwrap());
+    // A non-interactive invocation without consent must stop before any API or VM call.
+    for args in [&["try", "new"][..], &["try", "new", "--ai"], &["try", "new", "--ai", "--task", "Sort it"]] {
+        let (code, signal, text) = run(args);
+        assert_eq!((code, signal), (Some(2), None), "{args:?}: {text}");
+        assert!(text.contains("nobody can be asked"), "{text}");
+    }
+    // A skipped input is still incomplete when there is no remaining program to start.
+    let large = home.path().join("new/large.py");
+    fs::File::create(&large).unwrap().set_len((8 << 20) + 1).unwrap();
+    let (code, signal, text) = run(&["try", "new", "--yes"]);
+    assert_eq!((code, signal), (Some(3), None), "{text}");
+    assert!(text.contains("INCOMPLETE") && text.contains("large.py"), "{text}");
+    fs::remove_file(large).unwrap();
+    check(&["try", "new", "--ai", "--yes"]);
+    let compare = ["try", "new", "--ai", "--yes", "--task", "Sort it"];
+    assert!(run(&[&compare[..], &["--offline"]].concat()).2.contains("offline"));
+    // A trial needs no network. These two fail because the files are not the right ones, and the
+    // comparison finds that out before it asks Claude.
+    fs::write(home.path().join("new/go.sh"), "echo hi\n").unwrap();
+    for (args, expected) in [(&["try", "new", "--yes"][..], 2), (&compare, 3)] {
+        let (code, signal, text) = run(args);
+        assert_eq!((code, signal), (Some(expected), None), "{args:?}: {text}");
+        assert!(text.contains("was changed"), "{args:?}: {text}");
+    }
 }
 
 /// Shows that the other tests would notice something.

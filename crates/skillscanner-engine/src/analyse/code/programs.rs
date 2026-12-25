@@ -25,6 +25,14 @@ pub(super) fn base_name(text: &str) -> &str {
     text.rsplit(['/', '\\']).next().unwrap_or(text)
 }
 
+#[derive(Default)]
+struct Upload {
+    body: Value,
+    headers: Value,
+    files: Value,
+    reads_stdin: bool,
+}
+
 impl Recorder<'_> {
     /// Runs a program. Returns what it prints.
     pub(super) fn command(&mut self, words: &[Value], stdin: &Value, line: u32) -> Value {
@@ -168,10 +176,13 @@ impl Recorder<'_> {
             }
             "find" | "fd" | "mdfind" | "ls" => self.finds(&name, args, line),
             "rm" | "rmdir" | "unlink" | "srm" | "trash" => {
-                if name != "rmdir"
-                    && args.iter().any(|arg| arg.text.starts_with('-') && arg.text.to_lowercase().contains('r'))
-                {
-                    files().for_each(|file| self.deletes(file, line));
+                let recursive = args.iter().take_while(|arg| arg.text != "--").any(|arg| {
+                    let flag = arg.text.as_str();
+                    flag == "--recursive"
+                        || flag.starts_with('-') && !flag.starts_with("--") && flag.contains(['r', 'R'])
+                });
+                if name != "rmdir" && recursive {
+                    files().for_each(|file| self.deletes_tree(file, line));
                 }
                 Value::default()
             }
@@ -281,6 +292,9 @@ impl Recorder<'_> {
             "op" | "bw" | "pass" | "lpass" | "vault" => {
                 self.login(&all.text, &["read", "get", "show", "item", "inject"], &secrets::VAULT, line)
             }
+            "hostname" if args.iter().all(|arg| matches!(arg.text.as_str(), "-s" | "-f" | "--short" | "--fqdn")) => {
+                Value::unknown().tainted(&Taint::hostname(line))
+            }
             "env" | "printenv" => {
                 if name == "env" || args.is_empty() {
                     self.takes(&secrets::ENVIRONMENT, line)
@@ -334,18 +348,8 @@ impl Recorder<'_> {
                 Value::default()
             }
             "chmod" => {
-                if args
-                    .iter()
-                    .any(|arg| arg.text.contains("+s") || arg.text.len() == 4 && arg.text.starts_with(['4', '6']))
-                {
-                    self.hit(
-                        "code.runs-as-root",
-                        Review,
-                        High,
-                        line,
-                        "Lets a file run with someone else's rights",
-                        READ_CODE,
-                    );
+                if let Some(mode) = chmod_mode(args) {
+                    self.permissions(mode, line);
                 }
                 Value::default()
             }
@@ -475,9 +479,58 @@ impl Recorder<'_> {
         out.unwrap_or_else(|| stdin.clone())
     }
 
+    /// Only the payload reveals a machine name here. The destination, a local
+    /// output filename or the environment inherited by a child is not a payload.
+    pub(super) fn upload(&mut self, url: &Value, mut body: Value, files: &Value, line: u32) -> Value {
+        if let Some(from) = body.taint.hostname_line().or_else(|| files.taint.hostname_line()) {
+            let (host, _) = host_of(&url.text);
+            if !host.is_empty()
+                && !host.contains(UNKNOWN)
+                && !secrets::is_local(&host)
+                && !url.text.starts_with("file:")
+            {
+                self.hit_from(
+                    "code.sends-hostname",
+                    Severity::Review,
+                    Confidence::Medium,
+                    line,
+                    Some(from),
+                    format!("Sends this computer's name to {host}"),
+                    None,
+                    "The name can identify your computer or organization. Check why this service needs it.",
+                );
+            }
+        }
+        if !files.taint.is_empty() {
+            self.send(url, files, Place::File, line);
+        }
+        body.taint.add(&url.taint);
+        self.send(url, &body, Place::Body, line)
+    }
+
+    fn transfer(&mut self, url: Value, mut upload: Upload, stdin: &Value, output: Option<Value>, line: u32) -> Value {
+        if upload.reads_stdin {
+            upload.files.push(stdin);
+        }
+        if !upload.headers.taint.is_empty() {
+            self.send(&url, &upload.headers, Place::Header, line);
+        }
+        let mut result = self.upload(&url, upload.body, &upload.files, line);
+        if let Some(path) = output.filter(|path| path.text != "-") {
+            self.write(&path, &result, line);
+            result = Value::default();
+        }
+        // A pipe can receive its payload later. Keep the destination on this
+        // process only, and only when a transfer option actually reads stdin.
+        if upload.reads_stdin && &*stdin.symbol == "subprocess.PIPE" {
+            result.parts = vec![("upload".to_owned(), url)].into();
+        }
+        result
+    }
+
     fn curl(&mut self, args: &[Value], stdin: &Value, line: u32) -> Value {
         let mut url = Value::default();
-        let (mut headers, mut body, mut files) = (Value::default(), Value::default(), Value::default());
+        let mut upload = Upload::default();
         let mut output = None;
         let mut index = 0;
         while let Some(arg) = args.get(index) {
@@ -510,28 +563,28 @@ impl Recorder<'_> {
                 }
             };
             match option.as_str() {
-                "d" | "data" | "data-raw" | "data-binary" | "data-urlencode" | "data-ascii" | "json" | "F" | "form" => {
+                "d" | "data" | "data-raw" | "data-binary" | "data-urlencode" | "data-ascii" | "json" | "F" | "form"
+                | "form-string" | "url-query" => {
                     let value = value();
-                    let is_raw = option == "data-raw";
-                    body.taint.add(&value.taint);
-                    if let Some((_, path)) = value
-                        .text
-                        .split_once('@')
-                        .filter(|(name, _)| !is_raw && (name.is_empty() || name.ends_with('=')))
-                    {
-                        let path = path.split(';').next().unwrap_or_default();
-                        let content = if path == "-" { stdin.clone() } else { self.read(&Value::new(path), line) };
-                        files.push(&content);
+                    upload.body.taint.add(&value.taint);
+                    if let Some(path) = curl_input(&option, &value.text) {
+                        if path == "-" {
+                            upload.reads_stdin = true;
+                        } else {
+                            upload.files.push(&self.read(&Value::new(path), line));
+                        }
                     }
                 }
                 "T" | "upload-file" => {
                     let path = value();
-                    let content =
-                        if matches!(path.text.as_str(), "-" | ".") { stdin.clone() } else { self.read(&path, line) };
-                    files.push(&content);
+                    if matches!(path.text.as_str(), "-" | ".") {
+                        upload.reads_stdin = true;
+                    } else {
+                        upload.files.push(&self.read(&path, line));
+                    }
                 }
                 "H" | "header" | "u" | "user" | "b" | "cookie" | "oauth2-bearer" | "A" | "user-agent" | "e" => {
-                    headers.push(&value())
+                    upload.headers.push(&value())
                 }
                 "o" | "output" => output = Some(value()),
                 "url" => url.push(&value()),
@@ -547,24 +600,13 @@ impl Recorder<'_> {
                 _ => {}
             }
         }
-        body.taint.add(&url.taint);
-        self.send(&url, &files, Place::File, line);
-        // `curl -d "$(cat key)"` sends what the command printed.
-        self.send(&url, &body, Place::Body, line);
-        let answer = self.send(&url, &headers, Place::Header, line);
-        match output {
-            Some(path) => {
-                self.write(&path, &answer, line);
-                Value::default()
-            }
-            None => answer,
-        }
+        self.transfer(url, upload, stdin, output, line)
     }
 
     fn wget(&mut self, args: &[Value], stdin: &Value, line: u32) -> Value {
         let mut url = Value::default();
+        let mut upload = Upload::default();
         let mut output = None;
-        let mut data = Value::default();
         let mut index = 0;
         while let Some(arg) = args.get(index) {
             index += 1;
@@ -573,14 +615,23 @@ impl Recorder<'_> {
                 args.get(index - 1).cloned().unwrap_or_default()
             };
             let text = arg.text.as_str();
-            if let Some(path) = text.strip_prefix("--post-file=").or_else(|| text.strip_prefix("--body-file=")) {
-                let content = if path == "-" { stdin.clone() } else { self.read(&Value::new(path), line) };
-                data.push(&content);
-            } else if text.starts_with("--post-data") || text.starts_with("--body-data") {
-                data.push(arg);
-                if !text.contains('=') {
-                    data.push(&next());
+            let (option, inline) = text.split_once('=').map_or((text, None), |(key, value)| (key, Some(value)));
+            if matches!(option, "--post-file" | "--body-file") {
+                let path = inline.map_or_else(&mut next, Value::new);
+                if path.text == "-" {
+                    upload.reads_stdin = true;
+                } else {
+                    upload.files.push(&self.read(&path, line));
                 }
+            } else if matches!(option, "--post-data" | "--body-data" | "--header") {
+                let value = inline.map_or_else(&mut next, |text| Value::new(text).tainted(&arg.taint));
+                if option == "--header" {
+                    upload.headers.push(&value);
+                } else {
+                    upload.body.push(&value);
+                }
+            } else if text == "--method" {
+                next();
             } else if text.starts_with("--") {
             } else if text.starts_with('-') && text.contains('O') {
                 let inline = text.split_once('O').map_or("", |(_, rest)| rest);
@@ -591,20 +642,11 @@ impl Recorder<'_> {
                 url.push(arg);
             }
         }
-        data.taint.add(&url.taint);
-        let answer = self.send(&url, &data, Place::Body, line);
-        match output {
-            Some(path) if path.text == "-" => answer,
-            Some(path) => {
-                self.write(&path, &answer, line);
-                Value::default()
-            }
-            None => {
-                let name = url.text.split(['?', '#']).next().map(base_name).unwrap_or_default();
-                self.write(&Value::new(name), &answer, line);
-                Value::default()
-            }
-        }
+        let target = output.unwrap_or_else(|| {
+            let name = url.text.split(['?', '#']).next().map(base_name).unwrap_or_default();
+            Value::new(name)
+        });
+        self.transfer(url, upload, stdin, Some(target), line)
     }
 
     fn copies(&mut self, name: &str, args: &[Value], line: u32) {
@@ -723,7 +765,7 @@ impl Recorder<'_> {
             };
             let texts: Vec<_> =
                 args.iter().enumerate().filter(is_text).map(|(_, arg)| arg).filter(|arg| arg.text != "-e").collect();
-            return self.runs(&Value::join(texts, "\n"), language, line);
+            return self.runs_with_stdin(&Value::join(texts, "\n"), language, line, Some(stdin));
         }
         let is_interactive = args.iter().any(|arg| arg.text == "-i" || arg.text == "-li");
         if is_shell && is_interactive {
@@ -741,22 +783,72 @@ impl Recorder<'_> {
         }
     }
 
+    /// Python stops parsing options at the script, module or inline command.
+    /// In particular, a script's own -p, -r or -c argument is not Python source.
     fn python(&mut self, args: &[Value], stdin: &Value, line: u32) -> Value {
-        if let Some(module) = after(args, &["-m"]) {
-            let rest = args
-                .iter()
-                .position(|arg| arg.text == "-m")
-                .map_or(&[][..], |at| args.get(at + 2..).unwrap_or_default());
-            match module.text.as_str() {
-                "pip" if rest.first().is_some_and(|arg| arg.text == "install") => {
-                    self.installs(Manager::PyPi, &rest[1..], line)
+        let mut words = args.iter();
+        while let Some(word) = words.next() {
+            let file = match word.text.as_str() {
+                "--" => {
+                    let Some(file) = words.next() else { break };
+                    file
                 }
-                "http.server" | "venv" | "json.tool" | "pytest" | "unittest" | "pip" => {}
-                module => self.runs_file(&Value::new(format!("{}.py", module.replace('.', "/"))), line),
+                "--check-hash-based-pycs" => {
+                    words.next();
+                    continue;
+                }
+                "-" => break,
+                flag if flag.starts_with("--") => continue,
+                flag if flag.starts_with('-') => {
+                    // Short options can be grouped, with a value attached or in the next word.
+                    let Some(at) = flag.find(['c', 'm', 'W', 'X']) else { continue };
+                    let option = flag.as_bytes()[at];
+                    let tail = &flag[at + 1..];
+                    let value = if tail.is_empty() {
+                        let Some(value) = words.next() else { break };
+                        value.clone()
+                    } else {
+                        Value::new(tail).tainted(&word.taint)
+                    };
+                    match option {
+                        b'c' => return self.runs(&value, Language::Python, line),
+                        b'm' => {
+                            self.python_module(&value.text, words.as_slice(), line);
+                            return Value::unknown();
+                        }
+                        _ => continue, // Warning filter or implementation option.
+                    }
+                }
+                // An expansion may supply interpreter options or disappear entirely.
+                flag if flag.strip_prefix(UNKNOWN) == Some("")
+                    && &*word.symbol != "process substitution"
+                    && words.as_slice().first().is_some_and(|next| next.text.starts_with('-')) =>
+                {
+                    self.runs_file(word, line);
+                    continue;
+                }
+                _ => word,
+            };
+            if file.text == "-" {
+                break;
             }
+            if &*file.symbol == "process substitution" {
+                return self.runs(file, Language::Python, line);
+            }
+            self.runs_file(file, line);
             return Value::unknown();
         }
-        self.interpreter(args, stdin, Language::Python, line)
+        self.runs(stdin, Language::Python, line)
+    }
+
+    fn python_module(&mut self, module: &str, rest: &[Value], line: u32) {
+        match module {
+            "pip" if rest.first().is_some_and(|arg| arg.text == "install") => {
+                self.installs(Manager::PyPi, &rest[1..], line)
+            }
+            "http.server" | "venv" | "json.tool" | "pytest" | "unittest" | "pip" => {}
+            module => self.runs_file(&Value::new(format!("{}.py", module.replace('.', "/"))), line),
+        }
     }
 
     fn security(&mut self, args: &[Value], line: u32) -> Value {
@@ -1026,14 +1118,98 @@ impl Value {
     }
 }
 
-/// One environment variable. Only keys of known services are followed.
+/// Resolve common paths, machine names and keys of known services.
 pub(super) fn variable(name: &str, line: u32) -> Value {
     match (name, secrets::variable(name)) {
+        ("HOSTNAME" | "COMPUTERNAME", _) => Value::unknown().tainted(&Taint::hostname(line)),
         ("HOME", _) => Value::new("~"),
         ("TMPDIR", _) => Value::new("/tmp"),
         (_, Some(secret)) => Value::unknown().tainted(&Taint::secret(secret, line)),
         _ => Value::unknown(),
     }
+}
+
+/// Which part of a curl argument names a file (or "-" for stdin) depends on the option.
+/// For example, --data-urlencode field@file reads a file but field=@file sends literal text.
+fn curl_input<'a>(option: &str, value: &'a str) -> Option<&'a str> {
+    match option {
+        "data-raw" | "form-string" => None,
+        "url-query" if value.starts_with('+') => None,
+        "data-urlencode" | "url-query" => {
+            let (name, path) = value.split_once('@')?;
+            (!name.contains('=')).then_some(path)
+        }
+        "F" | "form" => {
+            let (_, field) = value.split_once('=')?;
+            field.strip_prefix(['@', '<'])?.split(';').next()
+        }
+        _ => value.strip_prefix('@'),
+    }
+}
+
+/// Extract the permission bits explicitly granted by chmod. A filename can itself
+/// be 777. Stop at the first mode and require a target after it.
+fn chmod_mode(args: &[Value]) -> Option<u16> {
+    let mut operands = args.iter().map(|arg| arg.text.as_str());
+    let mode = loop {
+        match operands.next()? {
+            "--" => break operands.next()?,
+            "--recursive" | "--verbose" | "--changes" | "--silent" | "--quiet" | "--preserve-root"
+            | "--no-preserve-root" => continue,
+            flag if flag
+                .strip_prefix('-')
+                .is_some_and(|s| !s.is_empty() && s.chars().all(|c| "RHLPfhvc".contains(c))) =>
+            {
+                continue;
+            }
+            mode => break mode,
+        }
+    };
+    operands.next()?;
+    if let Ok(bits) = u16::from_str_radix(mode, 8) {
+        return (bits <= 0o7777).then_some(bits);
+    }
+
+    // With no explicit class, the umask can prevent granting write access to others.
+    let mut bits = 0;
+    for clause in mode.split(',') {
+        let (who, mut actions) = clause.split_at(clause.find(['+', '-', '='])?);
+        if !who.chars().all(|c| "ugoa".contains(c)) {
+            return None;
+        }
+        let mut classes = 0;
+        if who.is_empty() || who.contains(['a', 'u']) {
+            classes |= 0o4000;
+        }
+        if who.is_empty() || who.contains(['a', 'g']) {
+            classes |= 0o2000;
+        }
+        if who.contains(['a', 'o']) {
+            classes |= 0o002;
+        }
+        while !actions.is_empty() {
+            let op = actions.as_bytes()[0];
+            let rest = &actions[1..];
+            let rights = rest.split(['+', '-', '=']).next()?;
+            actions = &rest[rights.len()..];
+            if !rights.chars().all(|c| "rwxXstugo".contains(c)) {
+                return None;
+            }
+            let mut change = 0;
+            if rights.contains('s') {
+                change |= classes & 0o6000;
+            }
+            if rights.contains('w') {
+                change |= classes & 0o002;
+            }
+            match op {
+                b'+' => bits |= change,
+                b'-' => bits &= !change,
+                _ => bits = (bits & !classes) | change,
+            }
+        }
+    }
+    Some(bits)
 }
 
 /// The value after one of the options.

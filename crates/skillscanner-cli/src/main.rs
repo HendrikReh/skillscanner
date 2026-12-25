@@ -19,17 +19,18 @@ use std::{
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use skillscanner_api::{
-    ActionId, ActionKind, ActionRequest, ActionState, Agent, CompareRequest, CompareWith, Decision, Engine, Error,
-    EvaluationRequest, EventKind, Grade, InventoryQuery, Item, JobId, OnlineCheck, Outcome, RemoteSource, ScanRequest,
-    Source, visible,
+    ActionId, ActionKind, ActionRequest, ActionState, Agent, BenefitRequest, CompareRequest, CompareWith, Decision,
+    Engine, Error, EvaluationRequest, EventKind, Grade, InventoryQuery, Item, JobId, Machine, OnlineCheck, Outcome,
+    RemoteSource, ScanRequest, Severity, Source, TrialRequest, visible,
 };
 use skillscanner_client::{Service, socket_file};
 use skillscanner_engine::{LocalEngine, Locations};
 
 /// Checks AI agent skills and plugins before they run on your computer.
 ///
-/// Nothing that is checked is ever run. The network is used only for web addresses, for `compare`, and
-/// for the options --osv and --ai. Whatever you change here can be undone.
+/// Nothing that is checked is ever run on your computer. Only `try` runs it, in a virtual machine
+/// without network. The network is used only for web addresses, for `compare` and `vm prepare`, and for
+/// the options --osv and --ai. Whatever you change here can be undone.
 #[derive(Parser)]
 #[command(name = "skillscanner", version, max_term_width = 100)]
 struct Cli {
@@ -105,6 +106,44 @@ enum Command {
         details: bool,
         #[arg(long, value_enum, default_value_t)]
         format: Format,
+    },
+    /// Run an item in a virtual machine, and say what it did
+    ///
+    /// Starts its hooks, servers and scripts one by one. The virtual machine runs Linux, has no
+    /// network, and sees nothing of your computer: its logins and documents are made up. An item can
+    /// behave differently there, so a trial without findings does not prove that it is harmless. The exit
+    /// code is 0 if nothing was noticed, 1 if something was, 2 if the trial failed, and 3 if nothing was
+    /// noticed but parts could not be tried.
+    Try {
+        /// A folder, file or archive, an https:// address, or the name of an installed item
+        item: String,
+        #[command(flatten)]
+        place: Place,
+        /// Only look for an installed item in this agent
+        #[arg(long, value_name = "AGENT", value_parser = agent)]
+        agent: Option<Agent>,
+        /// Which one, if there are several: its name, or its ID from `scan --format json`
+        #[arg(long = "item", value_name = "NAME")]
+        one: Option<String>,
+        /// Instead, let Claude do a task with and without the skill, and say whether it helps. Sends the
+        /// text of the skill to the Claude API with your own account there, and costs money
+        #[arg(long, conflicts_with = "offline")]
+        ai: bool,
+        /// The task for --ai, in your words; can be given twice. Without it, Claude proposes one
+        #[arg(long = "task", value_name = "TEXT", requires = "ai")]
+        tasks: Vec<String>,
+        #[command(flatten)]
+        consent: Consent,
+        /// Show everything that it did and printed
+        #[arg(long)]
+        details: bool,
+        #[arg(long, value_enum, default_value_t)]
+        format: Format,
+    },
+    /// Show whether `try` can run on this computer, or change that
+    Vm {
+        #[command(subcommand)]
+        command: Option<VmCommand>,
     },
     /// Compare an installed plugin or skill with its git repository
     ///
@@ -225,6 +264,17 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum VmCommand {
+    /// Download the Linux system for the virtual machine, from the servers of Debian
+    Prepare {
+        #[command(flatten)]
+        consent: Consent,
+    },
+    /// Delete the Linux system
+    Remove,
+}
+
 /// A place in a git repository.
 #[derive(Args)]
 struct Place {
@@ -291,7 +341,7 @@ struct Filter {
     /// Include disabled items, marketplace catalogues and unused copies
     #[arg(long)]
     all: bool,
-    /// Also search your home folder for skills and plugins in unusual places. The system may ask
+    /// Also search your home folder for skills, plugins and project settings. The system may ask
     /// for access to some folders
     #[arg(long, conflicts_with = "agents")]
     everywhere: bool,
@@ -410,6 +460,50 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
                 Grade::Good => 0,
             }))
         }
+        Command::Try { item, place, agent, one, ai, tasks, consent, details, format } => {
+            if !is_remote(&item) && !place.is_empty() {
+                return Err(Failure("--ref and --path only work with an https:// address.".into()));
+            }
+            require_machine(engine)?;
+            let is_interrupted = interrupted()?;
+            if !consent.yes {
+                let (question, refusal) = if !ai {
+                    ("Run this item's hooks, servers and scripts in a disposable Linux VM?", "Nothing was run")
+                } else if tasks.is_empty() {
+                    eprintln!("{}", BenefitRequest::SENDS);
+                    ("Send skill text to Anthropic for a paid task proposal?", "Nothing was sent")
+                } else {
+                    eprintln!("{}", BenefitRequest::SENDS);
+                    ("Compare?", "Nothing was compared")
+                };
+                if !ask(question, refusal, is_interrupted)? {
+                    eprintln!("{refusal}.");
+                    return Ok(ExitCode::from(1));
+                }
+            }
+            // A folder can have the same name as an item that is installed from it.
+            let (source, item) = if !is_remote(&item) && !Path::new(&item).exists() {
+                (Source::Items { ids: vec![find(engine, &item, agent)?] }, None)
+            } else if agent.is_some() {
+                return Err(Failure("--agent only works with the name of an installed item.".into()));
+            } else {
+                choose(engine, item, place, one)?
+            };
+            if ai {
+                let request = BenefitRequest { expected: None, source, item, tasks };
+                return benefit(engine, &style, request, consent.yes, format);
+            }
+            let job = engine.start_trial(TrialRequest { source, item })?;
+            wait(engine, job, is_interrupted)?;
+            let trial = engine.trial(job)?;
+            print(format, &trial, || show::trial(&style, &trial, details))?;
+            Ok(ExitCode::from(match trial.worst() {
+                Some(Severity::Review | Severity::Block) => 1,
+                _ if trial.is_partial() => 3,
+                _ => 0,
+            }))
+        }
+        Command::Vm { command } => machine(engine, command),
         Command::Compare { item, installed, with, place, agent, details, format } => {
             if with.is_none() && !place.is_empty() {
                 return Err(Failure("--ref and --path only work with --with.".into()));
@@ -510,6 +604,114 @@ fn source(mut paths: Vec<String>, place: Place, installed: bool, filter: Filter)
     })
 }
 
+fn require_machine(engine: &dyn Engine) -> Result<(), Failure> {
+    match engine.machine()? {
+        Machine::Ready => {}
+        Machine::Missing { .. } => {
+            return Err(Failure("this needs a Linux system. Get it with `skillscanner vm prepare`.".into()));
+        }
+        Machine::Unsupported { reason } => return Err(Failure(reason)),
+    }
+    Ok(())
+}
+
+/// Lets Claude work with and without a skill, after the user has seen the task and the price.
+fn benefit(
+    engine: &dyn Engine,
+    style: &show::Style,
+    mut request: BenefitRequest,
+    is_agreed: bool,
+    format: Format,
+) -> Result<ExitCode, Failure> {
+    let is_interrupted = interrupted()?;
+    let mut proposal_tokens = 0;
+    if request.tasks.is_empty() {
+        let job = engine.start_benefit(request.clone())?;
+        wait(engine, job, is_interrupted)?;
+        let proposal = engine.benefit(job)?;
+        request.expected = Some((&proposal.report).into());
+        let Some(task) = proposal.proposed else {
+            print(format, &proposal, || show::benefit(style, &proposal))?;
+            return Ok(ExitCode::from(3));
+        };
+        proposal_tokens = proposal.tokens;
+        eprintln!("Proposal usage reported by the provider: {proposal_tokens} tokens.");
+        eprintln!("Claude proposes this task:\n\n  {}\n", visible(&task));
+        request.tasks.push(task);
+        if !is_agreed && !ask("Compare using this task?", "Nothing was compared", is_interrupted)? {
+            eprintln!("Nothing was compared.");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let job = engine.start_benefit(request)?;
+    wait(engine, job, is_interrupted)?;
+    let mut benefit = engine.benefit(job)?;
+    benefit.tokens = benefit.tokens.saturating_add(proposal_tokens);
+    print(format, &benefit, || show::benefit(style, &benefit))?;
+    Ok(ExitCode::from(if benefit.problem.is_some() { 3 } else { 0 }))
+}
+
+/// `skillscanner vm`.
+fn machine(engine: &dyn Engine, command: Option<VmCommand>) -> Result<ExitCode, Failure> {
+    let state = engine.machine()?;
+    match (command, state) {
+        (None, state) => {
+            write(&show::machine(&state))?;
+            Ok(ExitCode::from(if state == Machine::Ready { 0 } else { 3 }))
+        }
+        (Some(VmCommand::Remove), _) => {
+            engine.remove_machine()?;
+            write("The Linux system is gone.\n")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        (Some(VmCommand::Prepare { .. }), Machine::Ready) => {
+            write("The Linux system is already there.\n")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        (Some(VmCommand::Prepare { .. }), Machine::Unsupported { reason }) => Err(Failure(reason)),
+        (Some(VmCommand::Prepare { consent }), Machine::Missing { files, bytes, from }) => {
+            let is_interrupted = interrupted()?;
+            if !consent.yes {
+                write(&format!(
+                    "Downloads {files} packages of Debian Linux, {} MB, from {from}.\nThey are compared with the \
+                     sums in Skillscanner, and only ever run in the virtual machine.\n",
+                    bytes / 1_000_000
+                ))?;
+                if !ask("Go on?", "Nothing was downloaded", is_interrupted)? {
+                    write("Nothing was downloaded.\n")?;
+                    return Ok(ExitCode::from(1));
+                }
+            }
+            let job = engine.start_prepare()?;
+            wait(engine, job, is_interrupted)?;
+            if engine.machine()? != Machine::Ready {
+                return Err(match engine.report(job) {
+                    Err(error) => error.into(),
+                    Ok(_) => Failure("the engine gave an unexpected answer.".into()),
+                });
+            }
+            write("Done. Now `skillscanner try` works.\n")?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// Asks the user a question. `nothing` says what did not happen if there is nobody to ask.
+fn ask(question: &str, nothing: &str, is_interrupted: &AtomicBool) -> Result<bool, Failure> {
+    if !io::stdin().is_terminal() {
+        let way = "Add --yes to do this without a terminal.";
+        return Err(Failure(format!("{nothing}, because nobody can be asked. {way}")));
+    }
+    eprint!("{question} [y/N] ");
+    io::stderr().flush()?;
+    // Until there is an answer, Ctrl-C ends the program at once.
+    is_interrupted.store(true, Ordering::Relaxed);
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    is_interrupted.store(false, Ordering::Relaxed);
+    Ok(["y", "yes"].contains(&answer.trim().to_lowercase().as_str()))
+}
+
 /// Shows what would happen, asks, and does it.
 fn act(engine: &dyn Engine, style: &show::Style, request: ActionRequest, is_agreed: bool) -> Result<ExitCode, Failure> {
     let is_approval = matches!(request, ActionRequest::Approve { .. });
@@ -530,14 +732,7 @@ fn act(engine: &dyn Engine, style: &show::Style, request: ActionRequest, is_agre
             let way = if is_approval { "Do this in a terminal." } else { "Add --yes to do this without a terminal." };
             return Err(Failure(format!("Nothing was changed, because nobody can be asked. {way}")));
         }
-        write("Go on? [y/N] ")?;
-        io::stdout().flush()?;
-        // Until there is an answer, Ctrl-C ends the program at once.
-        is_interrupted.store(true, Ordering::Relaxed);
-        let mut answer = String::new();
-        io::stdin().read_line(&mut answer)?;
-        is_interrupted.store(false, Ordering::Relaxed);
-        if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
+        if !ask("Go on?", "Nothing was changed", is_interrupted)? {
             write("Nothing was changed.\n")?;
             return Ok(ExitCode::from(1));
         }
@@ -702,6 +897,10 @@ fn wait(engine: &dyn Engine, job: JobId, is_interrupted: &AtomicBool) -> Result<
                 EventKind::Started { items } => total = items,
                 EventKind::ItemStarted { name, .. } => progress(&format!("{}/{total} {}", done + 1, short(&name))),
                 EventKind::ItemFinished { .. } | EventKind::ItemEvaluated { .. } => done += 1,
+                EventKind::Downloaded { bytes, of } => {
+                    progress(&format!("{} of {} MB", bytes / 1_000_000, of / 1_000_000));
+                }
+                EventKind::Trying { step, of, what } => progress(&format!("{step}/{of} {}", short(&what))),
                 EventKind::Watching { .. } | EventKind::Changed(_) => {}
                 EventKind::Finished => {
                     progress("");

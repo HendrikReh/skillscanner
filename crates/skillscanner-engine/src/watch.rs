@@ -108,11 +108,11 @@ pub(crate) fn watch(job: &Job, files: &Files) -> Result<(), Error> {
         {
             (locations, policy) = (new, new_policy);
         }
-        let Discovery { mut found, .. } = discover(&locations, &InventoryQuery::default(), &job.cancel);
+        let Discovery { mut found, editor_files, .. } = discover(&locations, &InventoryQuery::default(), &job.cancel);
         found.retain(|found| found.item.status.is_default());
         // First listen, then look. Otherwise a change in between would go unnoticed.
         eyes.watch(&locations, &found);
-        let loose = eyes.loose_files(&locations, &found);
+        let loose = eyes.loose_files(&locations, &found, editor_files);
         let items: Vec<PathBuf> = found.iter().filter_map(real).collect();
         state.look(job, found, &due, |found| job.scan_all(found, &policy));
         if job.is_cancelled() {
@@ -161,7 +161,12 @@ impl Eyes {
     }
 
     /// Settings files that are not in a watched folder, with their present state.
-    fn loose_files(&self, locations: &Locations, found: &[Found]) -> BTreeMap<PathBuf, String> {
+    fn loose_files(
+        &self,
+        locations: &Locations,
+        found: &[Found],
+        editor_files: Vec<PathBuf>,
+    ) -> BTreeMap<PathBuf, String> {
         let settings = found.iter().filter(|found| matches!(found.content, Content::None));
         let files = settings.map(|found| PathBuf::from(&found.item.path));
         let files = files.chain([locations.claude_state.clone(), locations.config_file()]);
@@ -170,7 +175,7 @@ impl Eyes {
         let files = files.chain(roots.flat_map(|root| SETTINGS.map(|name| root.join(name))));
         let real = files.map(|path| path.canonicalize().unwrap_or(path));
         let is_watched = |path: &PathBuf| self.roots.iter().any(|root| path.starts_with(root));
-        real.filter(|path| !is_watched(path)).map(|path| (path.clone(), mark(&path))).collect()
+        real.chain(editor_files).filter(|path| !is_watched(path)).map(|path| (path.clone(), mark(&path))).collect()
     }
 }
 
@@ -377,7 +382,12 @@ fn fingerprint(found: &Found, cancel: &AtomicBool) -> String {
         }
         Content::None => {
             let starts = &found.settings.starts;
-            starts.iter().flat_map(|start| called_scripts(&start.command)).map(|(path, _)| path).collect()
+            starts
+                .iter()
+                .flat_map(|start| called_scripts(&start.command))
+                .map(|(path, _)| path)
+                .filter(|path| path.is_file())
+                .collect()
         }
     };
     let mut count = 0;

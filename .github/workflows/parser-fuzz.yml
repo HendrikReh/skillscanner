@@ -1,0 +1,36 @@
+name: Parser fuzzing
+
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parser-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  parser-fuzz:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Run bounded parser checks
+        env:
+          SKILLSCANNER_FUZZ_SEED: ${{ github.run_id }}
+          SKILLSCANNER_FUZZ_CASES: "1024"
+        run: cargo +stable test --locked -p skillscanner-engine --lib parser_fuzz -- --test-threads=1 --nocapture
+      - name: Retain regression seeds and minimized inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parser-regressions-${{ github.run_id }}-${{ github.run_attempt }}
+          path: crates/skillscanner-engine/proptest-regressions/*.txt
+          if-no-files-found: ignore
+          retention-days: 30

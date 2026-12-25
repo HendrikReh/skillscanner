@@ -3,9 +3,7 @@
 use serde_json::Value;
 use skillscanner_api::{Agent, ItemKind, Status};
 
-use super::{
-    Content, Discovery, Entry, Locations, Switch, files, folders, is_plugin, manifest_flag, name_of, nested_skills,
-};
+use super::{Content, Discovery, Entry, Locations, Switch, is_plugin, manifest_flag, name_of};
 
 const AGENT: Option<Agent> = Some(Agent::Antigravity);
 
@@ -39,7 +37,7 @@ pub(super) fn gemini(locations: &Locations, out: &mut Discovery) {
         (root.join("antigravity/skills"), Status::Active, "read by the Antigravity IDE"),
         (builtin.join("skills"), Status::Bundled, "came with Antigravity"),
     ] {
-        for path in nested_skills(&dir, &[]) {
+        for path in out.nested_skills(&dir, &[]) {
             let (name, kind) = (name_of(&path), ItemKind::Skill);
             out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
         }
@@ -48,7 +46,7 @@ pub(super) fn gemini(locations: &Locations, out: &mut Discovery) {
         (personal.join("plugins"), Status::Active, "installed; plugins are on by default"),
         (builtin.join("plugins"), Status::Bundled, "came with Antigravity"),
     ] {
-        for path in folders(&dir, true).into_iter().filter(|dir| is_plugin(dir)) {
+        for path in out.folders(&dir, true).into_iter().filter(|dir| is_plugin(dir)) {
             let name = name_of(&path);
             let disabled = || {
                 let manifests = [".antigravity-plugin/plugin.json", "plugin.json", ".gemini-plugin/plugin.json"];
@@ -62,7 +60,7 @@ pub(super) fn gemini(locations: &Locations, out: &mut Discovery) {
             found.switch = Switch::set(personal.join("config.json"), &["plugins", &name, "enabled"], false);
         }
     }
-    for path in folders(&personal.join("sidecars"), true) {
+    for path in out.folders(&personal.join("sidecars"), true) {
         if path.join("sidecar.json").is_file() {
             let name = name_of(&path);
             let (status, reason) = if switch("sidecars", &name) == Some(true) {
@@ -89,7 +87,7 @@ fn cli(locations: &Locations, out: &mut Discovery) {
         out.settings_items(agent, &settings, |_| (Status::Active, "in your user settings".into()));
     }
     let enablement = out.settings(&root.join("extensions/extension-enablement.json"));
-    for path in folders(&root.join("extensions"), true) {
+    for path in out.folders(&root.join("extensions"), true) {
         if !path.join("gemini-extension.json").is_file() {
             continue;
         }
@@ -104,12 +102,12 @@ fn cli(locations: &Locations, out: &mut Discovery) {
         let kind = ItemKind::Plugin;
         out.add(Entry { agent, kind, name: &name, path: &path, status, reason, origin: None });
     }
-    for path in nested_skills(&root.join("skills"), &[]) {
+    for path in out.nested_skills(&root.join("skills"), &[]) {
         let (name, kind, status) = (name_of(&path), ItemKind::Skill, Status::Active);
         let reason = "read by Gemini CLI and the Antigravity CLI";
         out.add(Entry { agent, kind, name: &name, path: &path, status, reason, origin: None });
     }
-    for path in files(&root.join("commands"), &["toml"]) {
+    for path in out.files(&root.join("commands"), &["toml"]) {
         let name = name_of(&path.with_extension(""));
         let (kind, status, reason) = (ItemKind::Command, Status::Active, "in your commands folder");
         let entry = Entry { agent, kind, name: &name, path: &path, status, reason, origin: None };

@@ -13,9 +13,9 @@ use std::{
 };
 
 use skillscanner_api::{
-    API_VERSION, Action, ActionPlan, ActionRequest, Answer, Capabilities, CompareRequest, Comparison, Contents, Engine,
-    Error, Evaluation, EvaluationRequest, Event, History, Inventory, InventoryQuery, JobId, RemoteSource, Report,
-    Request, ResolvedSource, ScanRequest, Source, visible,
+    API_VERSION, Action, ActionPlan, ActionRequest, Answer, Benefit, BenefitRequest, Capabilities, CompareRequest,
+    Comparison, Contents, Engine, Error, Evaluation, EvaluationRequest, Event, History, Inventory, InventoryQuery,
+    JobId, Machine, RemoteSource, Report, Request, ResolvedSource, ScanRequest, Source, Trial, TrialRequest, visible,
 };
 
 use crate::Connection;
@@ -150,6 +150,8 @@ impl Service {
                     | Request::Evaluation(_)
                     | Request::Plan(_)
                     | Request::Apply(_)
+                    | Request::Trial(_)
+                    | Request::Benefit(_)
             );
             if !is_old || is_about_job {
                 let why = error.map(|error| format!(" ({error})")).unwrap_or_default();
@@ -303,5 +305,35 @@ impl Engine for Service {
 
     fn start_watch(&self) -> Result<JobId, Error> {
         expect!(self.call(&Request::StartWatch), Answer::Job(job) => job)
+    }
+
+    fn machine(&self) -> Result<Machine, Error> {
+        expect!(self.call(&Request::Machine), Answer::Machine(machine) => machine)
+    }
+
+    fn start_prepare(&self) -> Result<JobId, Error> {
+        expect!(self.call(&Request::StartPrepare), Answer::Job(job) => job)
+    }
+
+    fn remove_machine(&self) -> Result<(), Error> {
+        expect!(self.call(&Request::RemoveMachine), Answer::Done => ())
+    }
+
+    fn start_trial(&self, mut request: TrialRequest) -> Result<JobId, Error> {
+        make_full(&mut request.source);
+        expect!(self.call(&Request::StartTrial(request)), Answer::Job(job) => job)
+    }
+
+    fn trial(&self, job: JobId) -> Result<Trial, Error> {
+        expect!(self.call(&Request::Trial(job)), Answer::Trial(trial) => *trial)
+    }
+
+    fn start_benefit(&self, mut request: BenefitRequest) -> Result<JobId, Error> {
+        make_full(&mut request.source);
+        expect!(self.call(&Request::StartBenefit(request)), Answer::Job(job) => job)
+    }
+
+    fn benefit(&self, job: JobId) -> Result<Benefit, Error> {
+        expect!(self.call(&Request::Benefit(job)), Answer::Benefit(benefit) => *benefit)
     }
 }

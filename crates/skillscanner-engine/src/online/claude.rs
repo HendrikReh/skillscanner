@@ -31,7 +31,7 @@ use crate::{
     tree::Tree,
 };
 
-const MODEL: &str = "claude-opus-5-6";
+pub(super) const MODEL: &str = "claude-opus-5-6";
 /// Room for its thoughts as well.
 const MAX_TOKENS: i64 = 32_000;
 /// About 100,000 tokens. The user pays for them, but the author of the item decides how many.
@@ -41,7 +41,7 @@ const MAX_CONCERNS: usize = 20;
 /// How many answers are kept.
 const MAX_REVIEWS: usize = 100;
 /// A long review takes a few minutes.
-const TIMEOUT: Duration = Duration::from_secs(900);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(900);
 /// How many names a message shows.
 const SHOWN: usize = 4;
 
@@ -97,7 +97,9 @@ enum Certainty {
 }
 
 pub(super) struct Claude {
-    client: Client,
+    /// Each comparison job owns its client. Keep reported usage even on a failed or cancelled stream.
+    pub comparison_tokens: std::sync::atomic::AtomicU64,
+    pub client: Client,
     pub reviews: Reviews,
 }
 
@@ -139,11 +141,15 @@ impl Claude {
     }
 
     pub fn with(client: Client) -> Self {
-        Self { client, reviews: Reviews::default() }
+        Self { client, reviews: Reviews::default(), comparison_tokens: Default::default() }
+    }
+
+    pub fn server(&self) -> String {
+        self.client.base_url().split("://").last().unwrap_or_default().to_owned()
     }
 
     pub async fn check(&self, report: &ItemReport, tree: &Tree, cancel: &AtomicBool) -> (Lookup, Vec<Finding>) {
-        let server = self.client.base_url().split("://").last().unwrap_or_default().to_owned();
+        let server = self.server();
         let payload = payload(report, tree);
         let mut lookup =
             Lookup { check: OnlineCheck::Ai, server, sent: count(payload.files.len(), "text file"), problem: None };
@@ -233,18 +239,18 @@ impl Claude {
     }
 }
 
-struct Failure {
-    reason: String,
+pub(super) struct Failure {
+    pub reason: String,
     /// Whether the text may have left the computer.
     was_sent: bool,
 }
 
 /// Something went wrong after the text was sent.
-fn after(reason: impl ToString) -> Failure {
+pub(super) fn after(reason: impl ToString) -> Failure {
     Failure { reason: reason.to_string(), was_sent: true }
 }
 
-fn explain(error: &CallError) -> Failure {
+pub(super) fn explain(error: &CallError) -> Failure {
     match error {
         CallError::Request(error) => {
             let is_missing = matches!(error, RequestError::MissingCredentials { .. });

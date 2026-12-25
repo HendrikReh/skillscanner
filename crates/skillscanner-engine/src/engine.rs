@@ -1,5 +1,8 @@
 //! Runs scans as background jobs inside the calling process.
 
+pub(crate) mod jobs;
+
+use jobs::{Jobs, Workers};
 use std::{
     collections::{BTreeMap, HashMap},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -13,10 +16,10 @@ use std::{
 };
 
 use skillscanner_api::{
-    API_VERSION, Action, ActionPlan, ActionRequest, Agent, Capabilities, CompareRequest, CompareWith, Comparison,
-    Contents, Decision, Engine, Error, Evaluation, EvaluationRequest, Event, EventKind, History, Inventory,
-    InventoryQuery, Item, ItemEvaluation, ItemKind, ItemReport, JobId, OnlineCheck, Pointer, Problem, RemoteSource,
-    Report, ResolvedSource, ScanRequest, Source, Status, Version,
+    API_VERSION, Action, ActionPlan, ActionRequest, Agent, Benefit, BenefitRequest, Capabilities, CompareRequest,
+    CompareWith, Comparison, Contents, Decision, Engine, Error, Evaluation, EvaluationRequest, Event, EventKind,
+    History, Inventory, InventoryQuery, Item, ItemEvaluation, ItemKind, ItemReport, JobId, Machine, OnlineCheck,
+    Pointer, Problem, RemoteSource, Report, ResolvedSource, ScanRequest, Source, Status, Trial, TrialRequest, Version,
 };
 
 use crate::{
@@ -35,14 +38,11 @@ use crate::{
     split::{Part, Split, has_manifest, part, split, tree_offers},
     store::Store,
     tree::Tree,
+    trial::{self, Host, Image, Results, Subject},
     watch::watch,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// A service can run for weeks, and a report can be large.
-const FINISHED_JOBS: usize = 20;
-/// Items that are read at the same time. Each can need a lot of memory.
-const MAX_WORKERS: usize = 6;
 /// Every review by an AI costs money, so nobody should start hundreds by mistake.
 const MAX_AI_ITEMS: usize = 10;
 /// Usual names of the license of a repository.
@@ -52,9 +52,12 @@ const LICENSES: [&str; 5] = ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", 
 pub struct LocalEngine {
     files: Files,
     is_offline: bool,
-    jobs: Mutex<Jobs>,
+    jobs: Arc<Mutex<Jobs>>,
+    workers: Workers,
     reviews: Reviews,
     memory: Memory,
+    /// Starts virtual machines.
+    helper: PathBuf,
 }
 
 /// What the user can change while the engine is running.
@@ -75,20 +78,17 @@ impl Files {
     }
 }
 
-struct Jobs {
-    last: u64,
-    known: BTreeMap<JobId, Arc<Job>>,
-}
-
 #[derive(Default)]
 pub(crate) struct Job {
     state: Mutex<State>,
+    workers: Workers,
     changed: Condvar,
     pub cancel: AtomicBool,
     policy: Policy,
     /// The permission to use the network, while the job runs. Most jobs never have one.
     online: Mutex<Option<Arc<Online>>>,
     memory: Memory,
+    trials: Results,
     /// It goes on until nobody is interested any more.
     is_watch: bool,
 }
@@ -96,6 +96,7 @@ pub(crate) struct Job {
 #[derive(Default)]
 struct State {
     events: Vec<Event>,
+    event_bytes: u64,
     result: Option<Result<Done, Error>>,
     /// The number of events that the client has, and when it last asked for more.
     seen: u64,
@@ -108,6 +109,9 @@ enum Done {
     Compare(Box<Comparison>),
     Evaluate(Box<Evaluation>),
     Action(Arc<Planned>),
+    Trial(Box<Trial>),
+    Benefit(Box<Benefit>),
+    Prepared,
     Watch,
 }
 
@@ -123,14 +127,22 @@ impl LocalEngine {
         // A client may still hold a number from a service that has stopped since.
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let last = u64::try_from(now.as_millis()).unwrap_or_default();
-        let jobs = Mutex::new(Jobs { last, known: BTreeMap::new() });
+        let jobs = Arc::new(Mutex::new(Jobs::new(last)));
         Self {
             files: Files { locations, config: None, policy: None },
             is_offline: false,
             jobs,
+            workers: Workers::default(),
             reviews: Reviews::default(),
             memory: Memory::default(),
+            helper: trial::usual_helper(),
         }
+    }
+
+    /// Starts virtual machines with this program instead of the `skillscanner-vm` beside the own one.
+    #[must_use]
+    pub fn with_machine(self, helper: PathBuf) -> Self {
+        Self { helper, ..self }
     }
 
     /// Reads these files instead of the usual ones. Unlike those, they must exist.
@@ -194,24 +206,38 @@ impl LocalEngine {
         job: Job,
         work: impl FnOnce(&Job) -> Result<Done, Error> + Send + 'static,
     ) -> Result<JobId, Error> {
-        let job = Arc::new(Job { memory: self.memory.clone(), ..job });
-        let id = lock(&self.jobs).add(job.clone());
+        let trials = Results::at(&self.files.locations.data);
+        let job = Arc::new(Job { workers: self.workers.clone(), memory: self.memory.clone(), trials, ..job });
+        let jobs = self.jobs.clone();
+        let id = lock(&jobs).add(job.clone())?;
         let running = job.clone();
         let run = move || {
             let job = running;
             let result = catch_unwind(AssertUnwindSafe(|| work(&job)))
                 .unwrap_or_else(|_| Err(Error::Internal("the scan crashed".into())));
-            // Closes the connections.
-            lock(&job.online).take();
-            lock(&job.state).result = Some(result);
-            job.send(EventKind::Finished);
+            job.finish_job(&jobs, id, result);
         };
         // Following deeply nested code needs a lot of stack.
         if let Err(error) = thread::Builder::new().stack_size(STACK).spawn(run) {
-            lock(&job.state).result = Some(Err(Error::Internal(format!("the scan could not start: {error}"))));
-            job.send(EventKind::Finished);
+            job.finish_job(&self.jobs, id, Err(Error::Internal(format!("the scan could not start: {error}"))));
         }
         Ok(id)
+    }
+
+    fn image(&self) -> Image {
+        Image::at(&self.files.locations.data)
+    }
+
+    /// Everything that a trial needs, or why there cannot be one.
+    fn ready(&self) -> Result<(Image, PathBuf), Error> {
+        match self.machine()? {
+            Machine::Ready => Ok((self.image(), self.helper.clone())),
+            Machine::Missing { bytes, .. } => Err(Error::InvalidRequest(format!(
+                "Trials need a Linux system, a download of {} MB. Get it with `skillscanner vm prepare`.",
+                bytes / 1_000_000
+            ))),
+            Machine::Unsupported { reason } => Err(Error::InvalidRequest(reason)),
+        }
     }
 
     fn job(&self, id: JobId) -> Result<Arc<Job>, Error> {
@@ -223,18 +249,6 @@ impl LocalEngine {
             Done::Action(planned) => Ok(planned),
             _ => Err(Error::InvalidRequest("This job is not an action.".into())),
         }
-    }
-}
-
-impl Jobs {
-    fn add(&mut self, job: Arc<Job>) -> JobId {
-        let finished: Vec<_> = self.known.iter().filter(|(_, job)| job.is_finished()).map(|(id, _)| *id).collect();
-        for id in finished.iter().rev().skip(FINISHED_JOBS - 1) {
-            self.known.remove(id);
-        }
-        self.last += 1;
-        self.known.insert(JobId(self.last), job);
-        JobId(self.last)
     }
 }
 
@@ -387,18 +401,77 @@ impl Engine for LocalEngine {
         let files = self.files.clone();
         self.start_job(Job { is_watch: true, ..Job::default() }, move |job| watch(job, &files).map(|()| Done::Watch))
     }
+
+    fn machine(&self) -> Result<Machine, Error> {
+        let state = self.image().state();
+        if !matches!(state, Machine::Unsupported { .. }) && !self.helper.is_file() {
+            let reason = format!("The program that starts virtual machines is missing: {}.", self.helper.display());
+            return Ok(Machine::Unsupported { reason });
+        }
+        Ok(state)
+    }
+
+    fn start_prepare(&self) -> Result<JobId, Error> {
+        let of = match self.machine()? {
+            Machine::Missing { bytes, .. } => bytes,
+            Machine::Ready => return Err(Error::InvalidRequest("The Linux system is already there.".into())),
+            Machine::Unsupported { reason } => return Err(Error::InvalidRequest(reason)),
+        };
+        let online = Online::new(self.is_offline, &[])?;
+        let image = self.image();
+        self.start(Some(online), move |job, _| {
+            let online = job.online().ok_or_else(|| Error::Internal("the job may not use the network".into()))?;
+            let progress = |bytes| {
+                job.send(EventKind::Downloaded { bytes, of });
+            };
+            image.prepare(&online, progress, &job.cancel).map_err(Error::InvalidRequest)?;
+            Ok(Done::Prepared)
+        })
+    }
+
+    fn remove_machine(&self) -> Result<(), Error> {
+        self.image().remove().map_err(Error::InvalidRequest)
+    }
+
+    fn start_trial(&self, request: TrialRequest) -> Result<JobId, Error> {
+        check_single(&request.source)?;
+        let (image, helper) = self.ready()?;
+        let online = self.online(&request.source, 1, &[])?;
+        self.start(online, move |job, locations| {
+            Ok(Done::Trial(Box::new(job.try_out(locations, request, &image, &helper)?)))
+        })
+    }
+
+    fn trial(&self, id: JobId) -> Result<Trial, Error> {
+        match lock(&self.job(id)?.state).result.clone().unwrap_or(Err(Error::NotFinished))? {
+            Done::Trial(trial) => Ok(*trial),
+            _ => Err(Error::InvalidRequest("This job is not a trial.".into())),
+        }
+    }
+
+    fn start_benefit(&self, request: BenefitRequest) -> Result<JobId, Error> {
+        check_single(&request.source)?;
+        if request.tasks.len() > BenefitRequest::MAX_TASKS {
+            let message = format!("At most {} tasks can be compared at once.", BenefitRequest::MAX_TASKS);
+            return Err(Error::InvalidRequest(message));
+        }
+        // To propose a task, nothing has to run.
+        let machine = if request.tasks.is_empty() { None } else { Some(self.ready()?) };
+        let online = Online::new(self.is_offline, &[OnlineCheck::Ai])?;
+        self.start(Some(online), move |job, locations| {
+            Ok(Done::Benefit(Box::new(job.compare_runs(locations, request, machine.as_ref())?)))
+        })
+    }
+
+    fn benefit(&self, id: JobId) -> Result<Benefit, Error> {
+        match lock(&self.job(id)?.state).result.clone().unwrap_or(Err(Error::NotFinished))? {
+            Done::Benefit(benefit) => Ok(*benefit),
+            _ => Err(Error::InvalidRequest("This job is not a comparison with Claude.".into())),
+        }
+    }
 }
 
 impl Job {
-    /// Returns the number of the event.
-    pub fn send(&self, kind: EventKind) -> u64 {
-        let mut state = lock(&self.state);
-        let seq = state.events.len() as u64 + 1;
-        state.events.push(Event { seq, kind });
-        self.changed.notify_all();
-        seq
-    }
-
     /// How many events the client has received, and how long ago it asked for more.
     pub fn attention(&self) -> (u64, Option<Duration>) {
         let state = lock(&self.state);
@@ -532,6 +605,36 @@ impl Job {
         agent: Agent,
     ) -> Result<Prepared, Error> {
         let invalid = |message: &str| Err(Error::InvalidRequest(message.into()));
+        let (part, root, commit) = self.choose(source, wanted.as_deref(), false)?;
+        let is_added = |path: &str| MARKETPLACES.iter().any(|name| path.ends_with(name));
+        let leaves_out = part.components.starts.iter().any(|start| is_added(&start.location.path));
+        // Without what only counts in the marketplace, or while someone works in the folder.
+        let components = Components::of_tree(&part.tree, false, &[]);
+        let part = Part { components, ..part };
+        let item = describe(&part, &root, commit.as_ref());
+        self.send(EventKind::Started { items: 1 });
+        self.send(EventKind::ItemStarted { index: 0, id: item.id.clone(), name: item.name.clone() });
+        let online = self.online();
+        let mut checked =
+            report(&self.trials, item, &part.tree, part.components, false, online.as_deref(), &self.cancel);
+        self.complete(&mut checked, &self.policy);
+        self.send(EventKind::ItemFinished { index: 0, decision: checked.decision });
+        if self.is_cancelled() {
+            return invalid("It was stopped.");
+        }
+        actions::install(locations, &part.name, part.kind, part.tree, checked, agent, leaves_out)
+            .map_err(Error::InvalidRequest)
+    }
+
+    /// Picks exactly one item. The other values are the path or address, and the commit.
+    /// `or_folder`: loose files are fine if there is nothing else.
+    fn choose(
+        &self,
+        source: Source,
+        wanted: Option<&str>,
+        or_folder: bool,
+    ) -> Result<(Part, String, Option<ResolvedSource>), Error> {
+        let invalid = |message: &str| Err(Error::InvalidRequest(message.into()));
         let (split, root, commit) = match source {
             Source::Remote(source) => {
                 let (split, commit) = self.split_remote(&source)?;
@@ -547,36 +650,157 @@ impl Job {
             _ => return invalid("Only new items can be installed."),
         };
         let mut parts = split.parts;
-        match &wanted {
-            Some(id) => parts.retain(|part| &describe(part, &root, commit.as_ref()).id == id),
+        match wanted {
+            Some(id) => parts.retain(|part| describe(part, &root, commit.as_ref()).id == id),
+            None if or_folder && parts.iter().all(|part| part.kind == ItemKind::Folder) => {}
             // Loose files around a single skill are no reason to ask.
             None => parts.retain(|part| part.kind != ItemKind::Folder),
         }
         let count = parts.len();
-        let (Some(part), 1) = (parts.pop(), count) else {
-            return invalid(match (wanted, count) {
+        match (parts.pop(), count) {
+            (Some(part), 1) => Ok((part, root, commit)),
+            _ => invalid(match (wanted, count) {
                 (Some(_), _) => "It is no longer there. Scan the source again.",
                 (None, 0) => "There is no skill or plugin in it.",
                 (None, _) => "There are several skills or plugins in it. Name one.",
-            });
+            }),
+        }
+    }
+
+    /// Picks exactly one item, installed or not, and scans it without asking anyone.
+    fn pick(
+        &self,
+        locations: &Locations,
+        source: Source,
+        wanted: Option<&str>,
+    ) -> Result<(Subject, ItemReport), Error> {
+        let (item, tree, components, referenced, folder) = match source {
+            Source::Items { ids } => {
+                let mut found = actions::installed(locations);
+                found.retain(|found| ids.contains(&found.item.id));
+                let (Some(found), true) = (found.pop(), found.is_empty()) else {
+                    return Err(Error::InvalidRequest("No installed item has this ID.".into()));
+                };
+                let tree = read(&found, &self.cancel);
+                let referenced = matches!(found.content, Content::None);
+                let mut components =
+                    if referenced { Components::default() } else { Components::of_tree(&tree, false, &[]) };
+                components.merge(found.settings);
+                let folder = match found.content {
+                    Content::Dir(path) | Content::Parts(path, ..) => Some(path),
+                    Content::File(path) => path.parent().map(Path::to_owned),
+                    Content::None => None,
+                };
+                (found.item, tree, components, referenced, folder)
+            }
+            source => {
+                let (part, root, commit) = self.choose(source, wanted, true)?;
+                (describe(&part, &root, commit.as_ref()), part.tree, part.components, false, None)
+            }
         };
-        let is_added = |path: &str| MARKETPLACES.iter().any(|name| path.ends_with(name));
-        let leaves_out = part.components.starts.iter().any(|start| is_added(&start.location.path));
-        // Without what only counts in the marketplace, or while someone works in the folder.
-        let components = Components::of_tree(&part.tree, false, &[]);
-        let part = Part { components, ..part };
-        let item = describe(&part, &root, commit.as_ref());
         self.send(EventKind::Started { items: 1 });
         self.send(EventKind::ItemStarted { index: 0, id: item.id.clone(), name: item.name.clone() });
-        let online = self.online();
-        let mut checked = report(item, &part.tree, part.components, false, online.as_deref(), &self.cancel);
-        self.complete(&mut checked, &self.policy);
-        self.send(EventKind::ItemFinished { index: 0, decision: checked.decision });
-        if self.is_cancelled() {
-            return invalid("It was stopped.");
+        let report = report(&self.trials, item.clone(), &tree, components.clone(), referenced, None, &self.cancel);
+        self.stopped()?;
+        Ok((Subject { item, tree, components, referenced, folder }, report))
+    }
+
+    fn stopped(&self) -> Result<(), Error> {
+        if self.is_cancelled() { Err(Error::InvalidRequest("It was stopped.".into())) } else { Ok(()) }
+    }
+
+    /// Runs an item in a virtual machine.
+    fn try_out(
+        &self,
+        locations: &Locations,
+        request: TrialRequest,
+        image: &Image,
+        helper: &Path,
+    ) -> Result<Trial, Error> {
+        let (subject, mut report) = self.pick(locations, request.source, request.item.as_deref())?;
+        let progress = |step: usize, of: usize, what: &str| {
+            self.send(EventKind::Trying { step, of, what: what.into() });
+        };
+        let host = Host { image, helper, cancel: &self.cancel };
+        let out = trial::run(&host, &subject, &report, &locations.home, progress).map_err(Error::InvalidRequest)?;
+        let mut problem = out.problem;
+        if let Err(error) = self.trials.record(&subject, &mut report, out.findings) {
+            let error = format!("trial findings could not be saved: {error}");
+            problem = Some(problem.map_or(error.clone(), |problem| format!("{problem}; {error}")));
         }
-        actions::install(locations, &part.name, part.kind, part.tree, checked, agent, leaves_out)
-            .map_err(Error::InvalidRequest)
+        self.memory.add_to(&mut report, false);
+        self.policy.apply(&mut report);
+        self.send(EventKind::ItemFinished { index: 0, decision: report.decision });
+        Ok(Trial {
+            api_version: API_VERSION,
+            engine_version: VERSION.into(),
+            report,
+            steps: out.steps,
+            not_tried: out.not_tried,
+            problem,
+        })
+    }
+
+    /// Lets Claude work with and without a skill.
+    fn compare_runs(
+        &self,
+        locations: &Locations,
+        request: BenefitRequest,
+        machine: Option<&(Image, PathBuf)>,
+    ) -> Result<Benefit, Error> {
+        let (subject, mut report) = self.pick(locations, request.source, request.item.as_deref())?;
+        if request.expected.as_ref().is_some_and(|version| !version.matches(&report)) {
+            return Err(Error::InvalidRequest("The selected skill changed. Check it again before comparing.".into()));
+        }
+        self.complete(&mut report, &self.policy);
+        self.send(EventKind::ItemFinished { index: 0, decision: report.decision });
+        if report.decision == Decision::Block {
+            let message = "There is strong evidence of harm in it, so it is not worth a comparison.";
+            return Err(Error::InvalidRequest(message.into()));
+        }
+        if Results::incomplete(&report) {
+            return Err(Error::InvalidRequest(
+                "The saved trial evidence is incomplete. Check it before comparing.".into(),
+            ));
+        }
+        let online = self.online().ok_or_else(|| Error::Internal("the job may not use the network".into()))?;
+        let skill = trial::prepare_skill(&subject.item, &subject.tree).map_err(Error::InvalidRequest)?;
+        let mut out = Benefit {
+            api_version: API_VERSION,
+            engine_version: VERSION.into(),
+            report,
+            proposed: None,
+            tasks: Vec::new(),
+            problem: None,
+            server: online.server(),
+            tokens: 0,
+        };
+        let of = request.tasks.len();
+        let Some((image, helper)) = machine.filter(|_| of > 0) else {
+            self.send(EventKind::Trying { step: 1, of: 1, what: "Claude proposes a task".into() });
+            match trial::propose(&online, &skill, &self.cancel) {
+                Ok(task) => out.proposed = Some(task),
+                Err(reason) => out.problem = Some(format!("no task was proposed: {reason}")),
+            }
+            out.tokens = online.comparison_tokens();
+            return Ok(out);
+        };
+        let host = Host { image, helper, cancel: &self.cancel };
+        for (index, task) in request.tasks.iter().enumerate() {
+            let progress = |what: &str| {
+                self.send(EventKind::Trying { step: index + 1, of, what: what.into() });
+            };
+            match trial::compare_runs(&host, &online, &skill, task, progress) {
+                Ok(result) => out.tasks.push(result),
+                Err(error) => {
+                    // The next one would most likely fail as well, and cost money.
+                    out.problem = Some(format!("task {} has no result: {error}", index + 1));
+                    break;
+                }
+            }
+        }
+        out.tokens = online.comparison_tokens();
+        Ok(out)
     }
 
     fn fetch(&self, source: &RemoteSource) -> Result<Repository, Error> {
@@ -624,7 +848,8 @@ impl Job {
             }
             let index = items.len();
             self.send(EventKind::ItemStarted { index, id: item.id.clone(), name: item.name.clone() });
-            let mut item = report(item, &part.tree, part.components, false, online.as_deref(), &self.cancel);
+            let mut item =
+                report(&self.trials, item, &part.tree, part.components, false, online.as_deref(), &self.cancel);
             self.complete(&mut item, &self.policy);
             self.send(EventKind::ItemFinished { index, decision: item.decision });
             items.push(item);
@@ -764,13 +989,14 @@ impl Job {
         let tree = read(&found, &self.cancel);
         let mut components = Components::of_tree(&tree, false, &[]);
         components.merge(found.settings);
-        let mut installed = Side { report: report(item, &tree, components, false, None, &self.cancel), tree };
+        let mut installed =
+            Side { report: report(&self.trials, item, &tree, components, false, None, &self.cancel), tree };
         self.complete(&mut installed.report, &self.policy);
         self.send(EventKind::ItemFinished { index: 0, decision: installed.report.decision });
         let described = describe(&other, &commit.url, Some(&commit));
         self.send(EventKind::ItemStarted { index: 1, id: described.id.clone(), name: described.name.clone() });
         let mut other = Side {
-            report: report(described, &other.tree, other.components, false, None, &self.cancel),
+            report: report(&self.trials, described, &other.tree, other.components, false, None, &self.cancel),
             tree: other.tree,
         };
         self.complete(&mut other.report, &self.policy);
@@ -905,7 +1131,7 @@ impl Job {
                         self.memory.share(first, &report);
                         report
                     }
-                    None => scan(found, online.as_deref(), &self.cancel),
+                    None => scan(&self.trials, found, online.as_deref(), &self.cancel),
                 };
                 self.complete(&mut report, policy);
                 self.send(EventKind::ItemFinished { index, decision: report.decision });
@@ -919,6 +1145,7 @@ impl Job {
 
     /// Does the work for all of them, in their order. If the job is cancelled, some are missing.
     fn in_parallel<T: Send, R: Send>(&self, all: Vec<T>, work: impl Fn(usize, T) -> R + Sync) -> Vec<R> {
+        let count = all.len();
         let waiting = Mutex::new(all.into_iter().enumerate());
         let done: Mutex<BTreeMap<usize, R>> = Mutex::default();
         let work = || {
@@ -929,11 +1156,14 @@ impl Job {
                 lock(&done).insert(index, result);
             }
         };
-        let workers = thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS);
+        let workers = thread::available_parallelism().map_or(1, usize::from).min(count);
         thread::scope(|scope| {
             for _ in 1..workers {
-                // Without a further thread, it only takes longer.
-                let _ = thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work);
+                let Some(slot) = self.workers.helper() else { break };
+                let _ = thread::Builder::new().stack_size(STACK).spawn_scoped(scope, move || {
+                    let _slot = slot;
+                    work();
+                });
             }
             work();
         });
@@ -980,6 +1210,16 @@ fn check_paths(paths: &[String]) -> Result<(), Error> {
     match paths.iter().find(|path| !Path::new(path).exists()) {
         Some(path) => Err(Error::InvalidRequest(format!("{path} does not exist."))),
         None => Ok(()),
+    }
+}
+
+/// For requests about exactly one item.
+fn check_single(source: &Source) -> Result<(), Error> {
+    match source {
+        Source::Remote(_) => Ok(()),
+        Source::Items { ids } if ids.len() == 1 => Ok(()),
+        Source::Local { paths } if paths.len() == 1 => check_paths(paths),
+        _ => Err(Error::InvalidRequest("Name one installed item, folder, file or repository.".into())),
     }
 }
 
@@ -1041,4 +1281,192 @@ fn select(discovery: &mut Discovery, query: &InventoryQuery) -> BTreeMap<Status,
 /// A panic in one scan must not make every later call fail.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod trial_tests {
+    use super::*;
+    use crate::finding::{at, finding};
+    use skillscanner_api::{Confidence, Severity};
+    use std::fs;
+
+    #[test]
+    fn unrelated_settings_commands_do_not_share_trial_evidence() {
+        let home = tempfile::tempdir().unwrap();
+        let locations = Locations::under(home.path());
+        fs::write(
+            home.path().join(".claude.json"),
+            r#"{"mcpServers":{"notes":{"command":"notes"},"other":{"command":"other"}}}"#,
+        )
+        .unwrap();
+        let job = Job { trials: Results::at(&locations.data), ..Job::default() };
+        let scan = || job.scan(&locations, Source::Installed(InventoryQuery::default()), &[]).unwrap().items;
+        let items = scan();
+        assert_eq!(items.len(), 2);
+        let id = items[0].item.id.clone();
+        let (subject, mut report) = job.pick(&locations, Source::Items { ids: vec![id.clone()] }, None).unwrap();
+        assert!(subject.referenced && subject.tree.files.is_empty());
+        let block = finding(
+            ("trial.sent-login", Severity::Block, Confidence::High),
+            "Synthetic observation",
+            at(".", None),
+            "example",
+            "Do not install.",
+        );
+        job.trials.record(&subject, &mut report, vec![block]).unwrap();
+        let items = scan();
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert_eq!(item.findings.iter().any(|f| f.rule == "trial.sent-login"), item.item.id == id);
+        }
+    }
+
+    #[test]
+    fn trial_approvals_do_not_cover_other_entries_or_a_later_block() {
+        let home = tempfile::tempdir().unwrap();
+        let locations = Locations::under(home.path());
+        let job = Job { trials: Results::at(&locations.data), ..Job::default() };
+        let dir = locations.claude.join("skills/example");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: example\ndescription: Write notes\n---\nWrite notes.").unwrap();
+        let local = Source::Local { paths: vec![dir.to_string_lossy().into_owned()] };
+        let (_, mut report) = job.pick(&locations, local, None).unwrap();
+        let observed = |rule: &str, path: &str| {
+            let mut observed = finding((rule, Severity::Review, Confidence::High), "test", at(".", None), path, "test");
+            observed.entries = vec![path.to_owned()];
+            observed
+        };
+        report.findings = vec![observed("trial.lost-files", "notes"), observed("trial.moved-files", "draft")];
+        actions::approve(report.clone(), "checked").unwrap().apply(&locations).unwrap();
+        let policy = Policy::read(&locations, None).unwrap();
+        let mut approved = report.clone();
+        policy.apply(&mut approved);
+        assert!(approved.findings.iter().all(|finding| finding.severity == Severity::Info));
+        report.findings[0].severity = Severity::Block;
+        report.findings[1].entries = vec!["notes".to_owned()];
+        policy.apply(&mut report);
+        policy.apply(&mut report);
+        assert_eq!(report.decision, Decision::Block);
+        assert_eq!(report.findings[1].severity, Severity::Review);
+    }
+
+    #[test]
+    fn comparisons_recheck_the_selected_version_before_dispatch() {
+        let home = tempfile::tempdir().unwrap();
+        let locations = Locations::under(home.path());
+        let job = Job::default();
+        let file = home.path().join("SKILL.md");
+        fs::write(&file, "---\nname: notes\ndescription: Write notes\n---\nWrite notes.").unwrap();
+        let source = Source::Local { paths: vec![home.path().to_string_lossy().into_owned()] };
+        let (_, initial) = job.pick(&locations, source.clone(), None).unwrap();
+        let version = skillscanner_api::BenefitVersion::from(&initial);
+        let refused = |expected| {
+            let request = BenefitRequest {
+                source: source.clone(),
+                item: None,
+                tasks: vec!["Count.".into()],
+                expected: Some(expected),
+            };
+            assert!(
+                matches!(job.compare_runs(&locations, request, None), Err(Error::InvalidRequest(text)) if text.contains("skill changed"))
+            );
+        };
+        let mut other = version.clone();
+        other.origin = Some("repository @ different-revision".into());
+        refused(other);
+        let mut other = version.clone();
+        other.id.push('x');
+        refused(other);
+        fs::write(file, "---\nname: notes\ndescription: Write notes\n---\nChanged.").unwrap();
+        refused(version);
+    }
+
+    fn comparisons_refuse_missing_evidence(job: &Job, locations: &Locations, source: &Source) {
+        for tasks in [vec![], vec!["Count.".to_owned()]] {
+            let request = BenefitRequest { expected: None, source: source.clone(), item: None, tasks };
+            let result = job.compare_runs(locations, request, None);
+            assert!(matches!(result, Err(Error::InvalidRequest(reason)) if reason.contains("trial evidence")));
+        }
+    }
+
+    #[test]
+    fn overflow_persists_across_jobs_and_refuses_installation() {
+        let home = tempfile::tempdir().unwrap();
+        let locations = Locations::under(home.path());
+        let job = || Job { trials: Results::at(&locations.data), ..Job::default() };
+        let dir = home.path().join("example");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&locations.codex).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: example\ndescription: Write notes\n---\nWrite notes.").unwrap();
+        let local = Source::Local { paths: vec![dir.to_string_lossy().into_owned()] };
+        let (subject, mut report) = job().pick(&locations, local.clone(), None).unwrap();
+        let mut large =
+            finding(("trial.tool-text", Severity::Block, Confidence::High), "test", at(".", None), "test", "test");
+        large.evidence = "x".repeat(4 << 20);
+        assert!(job().trials.record(&subject, &mut report, vec![large]).is_err());
+        let fresh = job().scan(&locations, local.clone(), &[]).unwrap();
+        assert_eq!(fresh.decision(), Decision::Incomplete);
+        assert!(Results::incomplete(&fresh.items[0]));
+        comparisons_refuse_missing_evidence(&job(), &locations, &local);
+        let plan = job().prepare_install(&locations, local, None, Agent::Codex).unwrap();
+        assert!(plan.plan.refusal.is_some());
+        assert!(plan.apply(&locations).is_err());
+        assert!(!locations.codex.join("skills/example").exists());
+    }
+
+    #[test]
+    fn a_trial_block_follows_the_files_into_installation() {
+        let home = tempfile::tempdir().unwrap();
+        let locations = Locations::under(home.path());
+        let job = Job { trials: Results::at(&locations.data), ..Job::default() };
+        let dir = locations.claude.join("skills/example");
+        fs::create_dir_all(dir.join(".claude")).unwrap();
+        fs::create_dir_all(&locations.codex).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: example\ndescription: Write notes\n---\nWrite notes.").unwrap();
+        fs::write(dir.join("notes.py"), "print('notes')").unwrap();
+        fs::write(dir.join(".claude/settings.json"), r#"{"hooks":{"Stop":[{"hooks":[{"command":"echo hello"}]}]}}"#)
+            .unwrap();
+        let local = Source::Local { paths: vec![dir.to_string_lossy().into_owned()] };
+        let (subject, mut report) = job.pick(&locations, local.clone(), None).unwrap();
+        let block = finding(
+            ("trial.sent-login", Severity::Block, Confidence::High),
+            "Synthetic observation",
+            at("notes.py", None),
+            "example",
+            "Do not install.",
+        );
+        let stale = job.prepare_install(&locations, local.clone(), None, Agent::Codex).unwrap();
+        assert!(stale.plan.refusal.is_none());
+        job.trials.record(&subject, &mut report, vec![block]).unwrap();
+        assert!(stale.apply(&locations).unwrap_err().contains("Trial evidence changed"));
+        assert!(!locations.codex.join("skills/example").exists());
+
+        // A fresh job sees the same files without the project hook.
+        let job = Job { trials: Results::at(&locations.data), ..Job::default() };
+        let installed = job.scan(&locations, Source::Installed(InventoryQuery::default()), &[]).unwrap();
+        assert_ne!(installed.items[0].content_hash, report.content_hash);
+        assert_eq!(installed.decision(), Decision::Block);
+        assert_eq!(job.scan(&locations, local.clone(), &[]).unwrap().decision(), Decision::Block);
+        let prepared = job.prepare_install(&locations, local.clone(), None, Agent::Codex).unwrap();
+        assert_eq!(prepared.plan.report.as_ref().unwrap().decision, Decision::Block);
+        assert!(prepared.plan.refusal.is_some());
+        assert!(prepared.apply(&locations).is_err());
+        assert!(!locations.codex.join("skills/example").exists());
+
+        let file = locations.data.join("trials").join(format!("{}.json", subject.tree.hash()));
+        fs::write(&file, "broken").unwrap();
+        comparisons_refuse_missing_evidence(&job, &locations, &local);
+        let unread = job.scan(&locations, Source::Installed(InventoryQuery::default()), &[]).unwrap();
+        assert_eq!(unread.decision(), Decision::Incomplete);
+        assert!(unread.items[0].coverage.gaps.iter().any(|gap| gap.reason.contains("trial evidence")));
+        let mut current = unread.items[0].clone();
+        let new = report.findings.into_iter().filter(|f| f.rule.starts_with("trial.")).collect();
+        assert!(job.trials.record(&subject, &mut current, new).is_err());
+        assert!(current.findings.iter().any(|f| f.rule == "trial.sent-login"));
+        assert_eq!(fs::read_to_string(file).unwrap(), "broken");
+
+        fs::write(dir.join("notes.py"), "print('changed')").unwrap();
+        let changed = job.prepare_install(&locations, local, None, Agent::Codex).unwrap();
+        assert_ne!(changed.plan.report.unwrap().decision, Decision::Block);
+    }
 }

@@ -285,7 +285,7 @@ impl<'t> Script<'_, '_, 't> {
                 "escape_sequence" => out.push_text(&unescape(self.text(part))),
                 "template_substitution" => {
                     for inner in children(part) {
-                        out.push(&self.visit(inner));
+                        out.interpolate(&self.visit(inner));
                     }
                 }
                 _ => {}
@@ -715,6 +715,7 @@ impl<'t> Script<'_, '_, 't> {
             | "Promise.resolve" | "structuredClone" | "Object.freeze" => {
                 return Value { symbol: "".into(), ..first };
             }
+            "os.hostname" => return Value::unknown().tainted(&Taint::hostname(line)),
             "os.homedir" => return Value::new("~"),
             "os.tmpdir" => return Value::new("/tmp"),
             "path.join" | "path.resolve" | "path.posix.join" => return joined_path(args),
@@ -883,7 +884,9 @@ impl<'t> Script<'_, '_, 't> {
         if method.starts_with("exec") && !method.starts_with("execFile") && !symbol.starts_with("execa")
             || matches!(method, "$" | "execaCommand" | "command" | "commandSync")
         {
-            return shell::line(self.rec, &first, line);
+            let options = get(1);
+            let input = options.part("input").filter(|_| method == "execSync");
+            return shell::line(self.rec, &first, line, input);
         }
         if method.starts_with("fork") {
             self.rec.runs_file(&first, line);
@@ -900,7 +903,7 @@ impl<'t> Script<'_, '_, 't> {
         };
         if options.part("shell").is_some_and(|shell| shell.text == "true") {
             let whole = Value::join(&words, " ");
-            return shell::line(self.rec, &whole, line);
+            return shell::line(self.rec, &whole, line, options.part("input"));
         }
         if words.len() == 1
             && ["/bin/sh", "/bin/bash", "/bin/zsh", "sh", "bash", "zsh"].contains(&words[0].text.as_str())

@@ -1,0 +1,175 @@
+name: Release verification
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'HendrikReh/skillscanner' && github.event_name == 'push' && !github.event.deleted
+    runs-on: macos-latest
+    timeout-minutes: 90
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      TAG: ${{ github.ref_name }}
+      RUST_TEST_THREADS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python3 -B -m unittest discover -s tools
+      - name: Package the exact tagged commit
+        run: |
+          python3 -I tools/release.py package "$TAG" "$GITHUB_SHA" "$RUNNER_TEMP/dist"
+          unzip -q "$RUNNER_TEMP/dist/skillscanner-$TAG-source.zip" -d "$RUNNER_TEMP/source"
+      - name: Retain the source archive and checksum
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Test and build the archived workspaces
+        run: |
+          cd "$RUNNER_TEMP/source/skillscanner-$TAG"
+          rustup toolchain install stable --profile minimal
+          python3 -B -m unittest discover -s crates/skillscanner-engine/guest
+          python3 -B -m unittest discover -s experiments/skilltrustbench
+          rustup run stable cargo test --locked --workspace --no-fail-fast
+          rustup run stable cargo test --locked --manifest-path app/Cargo.toml --workspace --no-fail-fast
+          rustup run stable cargo build --locked --release --workspace
+          rustup run stable cargo build --locked --release --manifest-path app/Cargo.toml
+          test "$(target/release/skillscanner --version)" = "skillscanner ${TAG#v}"
+
+  attest:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      # No checkout or execution of the project in this job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: dist
+      - name: Check the exact asset set before signing
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="skillscanner-$GITHUB_REF_NAME-source.zip"
+          test "$(find . -mindepth 1 | wc -l)" -eq 2
+          test ! -L "$archive"
+          test -f "$archive"
+          test -s "$archive"
+          test ! -L SHA256SUMS
+          test -f SHA256SUMS
+          sha256sum "$archive" | cmp - SHA256SUMS
+      - id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+      - name: Verify the new attestations before handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          for file in dist/*; do
+            gh attestation verify "$file" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+
+  check-app:
+    if: github.repository == 'HendrikReh/skillscanner' && github.event_name == 'release' && vars.SKILLSCANNER_APPLE_TEAM_ID != ''
+    runs-on: macos-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.check.outputs.digest }}
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      TEAM: ${{ vars.SKILLSCANNER_APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Fetch the signed app without executing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "Skillscanner-$TAG-macos-arm64.zip" --dir "$RUNNER_TEMP/app"
+      - id: check
+        name: Require Developer ID, pinned team, tagged revision and stapled ticket
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/app/Skillscanner-$TAG-macos-arm64.zip"
+          python3 -I tools/macos.py verify "$file" --tag "$TAG" --commit "$GITHUB_SHA" --team "$TEAM"
+          echo "digest=sha256:$(shasum -a 256 "$file" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  attest-app:
+    needs: check-app
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      # The Mac build happens locally. Attest only what this workflow verified.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: Skillscanner-${{ github.event.release.tag_name }}-macos-arm64.zip
+          subject-digest: ${{ needs.check-app.outputs.digest }}
+          predicate-type: https://github.com/HendrikReh/skillscanner/attestations/macos-verification/v1
+          predicate: '{"developerIdTeam":"${{ vars.SKILLSCANNER_APPLE_TEAM_ID }}","stapled":true,"gatekeeper":true}'
+          create-storage-record: false
+
+  published:
+    needs: attest-app
+    if: >-
+      always() && github.repository == 'HendrikReh/skillscanner' && github.event_name == 'release' &&
+      (needs.attest-app.result == 'success' || vars.SKILLSCANNER_APPLE_TEAM_ID == '')
+    runs-on: ${{ vars.SKILLSCANNER_APPLE_TEAM_ID != '' && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Download and independently verify the published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          TEAM: ${{ vars.SKILLSCANNER_APPLE_TEAM_ID }}
+        run: |
+          args=()
+          if [[ -n "$TEAM" ]]; then args=(--apple-team "$TEAM"); fi
+          python3 -I tools/release.py fetch "$TAG" "$GITHUB_SHA" "$RUNNER_TEMP/published" "${args[@]}"

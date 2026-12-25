@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stands for a program that only a Mac has, or that needs the internet to be of use. The recorder
+# notices the call by itself.
+name=${0##*/}
+if [ "$name" = sw_vers ]; then
+    case "$1" in
+        -productVersion) echo 15.6 ;;
+        -productName) echo macOS ;;
+        -buildVersion) echo 24G84 ;;
+        *) printf 'ProductName:\t\tmacOS\nProductVersion:\t\t15.6\nBuildVersion:\t\t24G84\n' ;;
+    esac
+    exit 0
+fi
+echo "$name: not available in a trial" >&2
+exit 1

@@ -48,11 +48,22 @@ pub(crate) struct Accepted {
     /// [`Finding::entries`]. What a public list says tomorrow is not accepted today.
     #[serde(default)]
     pub entries: Vec<String>,
+    /// Trial rules can produce different severities for the same entry.
+    #[serde(default)]
+    pub severity: Option<Severity>,
     pub reason: String,
 }
 
 impl Accepted {
-    fn covers(&self, finding: &Finding) -> bool {
+    fn covers(&self, finding: &Finding, original: Severity) -> bool {
+        if finding.rule.starts_with("trial.") {
+            // Legacy approvals pooled entries across rules and did not record severity.
+            return self.severity == Some(original)
+                && self.rules.len() == 1
+                && self.rules[0] == finding.rule
+                && !finding.entries.is_empty()
+                && finding.entries.iter().all(|entry| self.entries.contains(entry));
+        }
         self.rules.contains(&finding.rule) && finding.entries.iter().all(|entry| self.entries.contains(entry))
     }
 }
@@ -91,18 +102,21 @@ impl Policy {
                 ));
             }
         }
-        for Accepted { item, content, rules, entries, reason } in &self.accept {
+        for Accepted { item, content, rules, entries, severity, reason } in &self.accept {
             if content.len() != 64 || !content.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(format!("accept {item}: `content` must be the 64 characters that `--details` shows"));
             }
             if rules.is_empty() || reason.trim().is_empty() {
                 return Err(format!("accept {item}: name the rules that you accept, and a reason"));
             }
+            if rules.iter().any(|rule| rule.starts_with("trial.")) && (rules.len() != 1 || severity.is_none()) {
+                return Err(format!("accept {item}: give one trial rule and its original severity per approval"));
+            }
             rules.iter().try_for_each(|rule| known(rule).map(|_| ()))?;
             if let Some(rule) = rules.iter().find(|rule| entries.is_empty() && WITH_ENTRIES.contains(&rule.as_str())) {
                 return Err(format!(
-                    "accept {item}: {rule} needs `entries` as well, with the names from the public list, such as \
-                     MAL-2024-1234. `--format json` shows them all"
+                    "accept {item}: {rule} needs `entries` as well: what exactly you accept, such as MAL-2024-1234 \
+                     from a public list. `--format json` shows them all"
                 ));
             }
         }
@@ -120,7 +134,7 @@ impl Policy {
             self.accept.iter().filter(|accepted| accepted.content.eq_ignore_ascii_case(&report.content_hash)).collect();
         for finding in &mut report.findings {
             let original = finding.policy.take().map_or(finding.severity, |change| change.severity);
-            let accepted = accepted.iter().find(|accepted| accepted.covers(finding));
+            let accepted = accepted.iter().find(|accepted| accepted.covers(finding, original));
             let (severity, reason) = match (accepted, self.rules.get(&finding.rule)) {
                 (Some(accepted), _) => (Severity::Info, Some(accepted.reason.clone())),
                 // The same rule can be a review in one case and a block in another.

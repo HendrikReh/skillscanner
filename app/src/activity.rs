@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -57,6 +58,18 @@ impl EventEmitter<CheckInstalled> for Activity {}
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// Claude Code persists the executable path and refuses skills if it goes
+/// missing. Finder can run a download from a temporary AppTranslocation path.
+fn stable_hook_path(program: &Path, home: &Path) -> bool {
+    let relative = Path::new("Skillscanner.app/Contents/MacOS/skillscanner-app");
+    if program.parent().is_some_and(|p| p.ends_with("Contents/MacOS")) {
+        return program == Path::new("/Applications").join(relative)
+            || program == home.join("Applications").join(relative);
+    }
+    // Preserve the existing standalone cargo install workflow.
+    !program.components().any(|c| c.as_os_str() == "AppTranslocation")
 }
 
 impl Activity {
@@ -190,12 +203,21 @@ impl Activity {
         let text = "Claude Code can ask Skillscanner each time before it uses a skill. Skills with strong evidence of \
                     harm are refused, and you are asked about those that you should look at first. This needs Claude \
                     Code 2.1.295 or later.";
-        let set_up = Button::new("guard").small().outline().label("Set it up…").on_click(cx.listener(|_, _, _, cx| {
-            // This same program also answers Claude Code; see `main`.
-            let Ok(program) = env::current_exe() else { return };
+        let set_up = Button::new("guard").small().outline().label("Set it up…").on_click(cx.listener(|this, _, _, cx| {
+            // Resolve links at click time, before constructing a persistent hook.
+            let program = env::current_exe().and_then(|path| path.canonicalize()).ok();
+            let home = env::home_dir().and_then(|path| path.canonicalize().ok());
+            let Some(program) = program.as_deref()
+                .filter(|path| home.as_ref().is_some_and(|home| stable_hook_path(path, home)))
+                .and_then(Path::to_str)
+            else {
+                this.error = Some("Move Skillscanner.app to Applications or ~/Applications, then reopen it before setting up Claude Code.".into());
+                cx.notify();
+                return;
+            };
             let request = ActionRequest::Guard {
                 agent: Agent::Claude,
-                program: program.to_string_lossy().into_owned(),
+                program: program.to_owned(),
                 arguments: vec!["hook".into(), "claude".into()],
             };
             cx.emit(Ask(Start::Plan { title: "Ask before Claude Code uses a skill".into(), request }));
@@ -287,5 +309,33 @@ impl Render for Activity {
             })
             .children(problems);
         div().id("activity").size_full().overflow_y_scrollbar().child(body.pr_3().pb_4())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn guard_keeps_a_stable_program_across_app_updates() {
+        let home = Path::new("/Users/person");
+        let binary = "Skillscanner.app/Contents/MacOS/skillscanner-app";
+        for root in ["/Applications", "/Users/person/Applications"] {
+            assert!(super::stable_hook_path(&Path::new(root).join(binary), home));
+        }
+        for root in [
+            "/Users/person/Downloads",
+            "/private/tmp",
+            "/Volumes/Skillscanner",
+            "/private/var/folders/x/AppTranslocation/UUID/d",
+            "/Users/someone/Applications",
+        ] {
+            assert!(!super::stable_hook_path(&Path::new(root).join(binary), home));
+        }
+        assert!(!super::stable_hook_path(
+            Path::new("/Applications/Skillscanner 2.app/Contents/MacOS/skillscanner-app"),
+            home
+        ));
+        assert!(super::stable_hook_path(&home.join(".cargo/bin/skillscanner-app"), home));
     }
 }

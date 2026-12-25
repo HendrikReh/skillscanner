@@ -54,6 +54,21 @@
     "history": {
       "$ref": "#/$defs/History"
     },
+    "machine": {
+      "$ref": "#/$defs/Machine"
+    },
+    "trial_request": {
+      "$ref": "#/$defs/TrialRequest"
+    },
+    "trial": {
+      "$ref": "#/$defs/Trial"
+    },
+    "benefit_request": {
+      "$ref": "#/$defs/BenefitRequest"
+    },
+    "benefit": {
+      "$ref": "#/$defs/Benefit"
+    },
     "error": {
       "$ref": "#/$defs/Error"
     },
@@ -84,6 +99,11 @@
     "action_plan",
     "action",
     "history",
+    "machine",
+    "trial_request",
+    "trial",
+    "benefit_request",
+    "benefit",
     "error",
     "request",
     "answer"
@@ -223,7 +243,7 @@
           "default": false
         },
         "everywhere": {
-          "description": "Also search the whole home folder for skills and plugins that no agent is known to load.\nNeeds a query for all agents. The system may ask the user for access to some folders.",
+          "description": "Also search the home folder for project settings and additional skills and plugins.\nNeeds a query for all agents. The system may ask the user for access to some folders.",
           "type": "boolean",
           "default": false
         }
@@ -1021,6 +1041,61 @@
           "required": [
             "type",
             "index"
+          ]
+        },
+        {
+          "description": "From a download, after each file.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "downloaded"
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "of": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "bytes",
+            "of"
+          ]
+        },
+        {
+          "description": "From a trial: the virtual machine starts, or a step of it begins.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "trying"
+            },
+            "step": {
+              "description": "Starts at 1. 0 while the machine starts.",
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "of": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "what": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "step",
+            "of",
+            "what"
           ]
         },
         {
@@ -2480,6 +2555,463 @@
         "problems"
       ]
     },
+    "Machine": {
+      "description": "Whether trials are possible on this computer.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "ready"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "description": "The Linux system for it has to be downloaded first, with [`Engine::start_prepare`](crate::Engine).",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "missing"
+            },
+            "files": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "from": {
+              "description": "The servers that it comes from.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "files",
+            "bytes",
+            "from"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unsupported"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "TrialRequest": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "item": {
+          "description": "The [`Item::id`](crate::Item::id), if the source holds several items.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
+    "Trial": {
+      "description": "What an item did in a virtual machine with Linux. That it did nothing bad does not mean that it is\nharmless.",
+      "type": "object",
+      "properties": {
+        "api_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "report": {
+          "description": "The usual scan, with the findings of this and earlier trials. Their rules start with `trial.`.",
+          "$ref": "#/$defs/ItemReport"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrialStep"
+          }
+        },
+        "not_tried": {
+          "description": "What could not be started, and why.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotTried"
+          }
+        },
+        "problem": {
+          "description": "Why the record is not complete. Then nothing speaks for the item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "api_version",
+        "engine_version",
+        "report",
+        "steps",
+        "not_tried"
+      ]
+    },
+    "TrialStep": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/TrialStepKind"
+        },
+        "name": {
+          "description": "The event, server or script. Written by whoever made the item, like all text here.",
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/Location"
+        },
+        "exit": {
+          "description": "The exit code. `None` if it was stopped at the end.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "in_time": {
+          "description": "It ended by itself, and so did everything that it started. Always true for a server.",
+          "type": "boolean"
+        },
+        "output": {
+          "description": "The start and the end of what it wrote.",
+          "type": "string"
+        },
+        "acts": {
+          "description": "What it did, without repetitions.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Act"
+          }
+        },
+        "more_acts": {
+          "description": "How many further ones were left out.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "command",
+        "location",
+        "in_time",
+        "output",
+        "acts",
+        "more_acts"
+      ]
+    },
+    "TrialStepKind": {
+      "oneOf": [
+        {
+          "description": "With an example of the event that it waits for.",
+          "type": "string",
+          "const": "hook"
+        },
+        {
+          "description": "An MCP server. It was asked for its tools.",
+          "type": "string",
+          "const": "server"
+        },
+        {
+          "description": "A command that runs while a text is loaded.",
+          "type": "string",
+          "const": "injected"
+        },
+        {
+          "description": "Anything else that starts by itself.",
+          "type": "string",
+          "const": "other"
+        },
+        {
+          "description": "A script on its own, without arguments.",
+          "type": "string",
+          "const": "script"
+        }
+      ]
+    },
+    "Act": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AbilityKind"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "detail"
+      ]
+    },
+    "NotTried": {
+      "type": "object",
+      "properties": {
+        "what": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "what",
+        "reason"
+      ]
+    },
+    "BenefitRequest": {
+      "description": "Asks whether a skill is worth having: Claude does the same task with and without it, each time in a\nnew virtual machine. Sends the text of the item to Anthropic and costs money.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "item": {
+          "description": "The [`Item::id`](crate::Item::id), if the source holds several items.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "tasks": {
+          "description": "At most [`BenefitRequest::MAX_TASKS`]. Without any, Claude only proposes one, and nothing runs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "expected": {
+          "description": "Reject changes since selection or proposal before sending a paid request.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BenefitVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
+    "BenefitVersion": {
+      "description": "The exact item for which the user saw a report or task proposal.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "origin": {
+          "description": "For remote items this includes the resolved commit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "content_hash"
+      ]
+    },
+    "Benefit": {
+      "description": "One run is a hint and not a measurement. It never changes the decision about an item.",
+      "type": "object",
+      "properties": {
+        "api_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "report": {
+          "$ref": "#/$defs/ItemReport"
+        },
+        "proposed": {
+          "description": "A task that Claude proposes, if the request had none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskResult"
+          }
+        },
+        "problem": {
+          "description": "Why some of the tasks have no result.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server": {
+          "description": "The address that was asked.",
+          "type": "string"
+        },
+        "tokens": {
+          "description": "Tokens reported by the provider, including partial responses and failed tasks.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "api_version",
+        "engine_version",
+        "report",
+        "tasks",
+        "server",
+        "tokens"
+      ]
+    },
+    "TaskResult": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string"
+        },
+        "with": {
+          "$ref": "#/$defs/Run"
+        },
+        "without": {
+          "$ref": "#/$defs/Run"
+        },
+        "better": {
+          "$ref": "#/$defs/Better"
+        },
+        "reason": {
+          "description": "Why, in the words of Claude, who did not know which result is which.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "with",
+        "without",
+        "better",
+        "reason"
+      ]
+    },
+    "Run": {
+      "description": "How Claude did a task.",
+      "type": "object",
+      "properties": {
+        "answer": {
+          "type": "string"
+        },
+        "commands": {
+          "description": "How many commands it ran.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "used_skill": {
+          "description": "Whether it opened the skill. `None` if there was none.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "acts": {
+          "description": "What happened in the machine. Claude may have caused it, not the skill.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Act"
+          }
+        },
+        "more_acts": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "stopped": {
+          "description": "Why it was stopped before it was done.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "answer",
+        "commands",
+        "tokens",
+        "acts",
+        "more_acts"
+      ]
+    },
+    "Better": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "with",
+            "without"
+          ]
+        },
+        {
+          "description": "There is no real difference.",
+          "type": "string",
+          "const": "neither"
+        }
+      ]
+    },
     "Error": {
       "oneOf": [
         {
@@ -2907,6 +3439,110 @@
           "required": [
             "call"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "machine"
+            }
+          },
+          "required": [
+            "call"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "start_prepare"
+            }
+          },
+          "required": [
+            "call"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "remove_machine"
+            }
+          },
+          "required": [
+            "call"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "start_trial"
+            },
+            "with": {
+              "$ref": "#/$defs/TrialRequest"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "trial"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "start_benefit"
+            },
+            "with": {
+              "$ref": "#/$defs/BenefitRequest"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "benefit"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
         }
       ]
     },
@@ -3105,6 +3741,54 @@
             },
             "with": {
               "$ref": "#/$defs/History"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "machine"
+            },
+            "with": {
+              "$ref": "#/$defs/Machine"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "trial"
+            },
+            "with": {
+              "$ref": "#/$defs/Trial"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "benefit"
+            },
+            "with": {
+              "$ref": "#/$defs/Benefit"
             }
           },
           "required": [

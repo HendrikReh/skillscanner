@@ -5,6 +5,7 @@ mod claude;
 mod osv;
 #[cfg(test)]
 mod tests;
+mod worker;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -23,6 +24,7 @@ use crate::{analyse::Needs, tree::Tree};
 use claude::Claude;
 pub(crate) use claude::Reviews;
 use osv::Osv;
+pub(crate) use worker::{Verdict, Winner, Worked};
 
 /// The permission to use the network, and the ways to use it. Everything that contacts a server asks
 /// for it, git included. Only [`LocalEngine`](crate::LocalEngine) makes one, and never when it is
@@ -45,6 +47,8 @@ type Key = (String, String);
 type Known = BTreeMap<OnlineCheck, (Lookup, Vec<Finding>)>;
 
 const MAX_KNOWN: usize = 10_000;
+/// How long a download may stand still.
+const CONNECT: Duration = Duration::from_secs(30);
 
 impl Memory {
     fn of(&self, report: &ItemReport) -> Known {
@@ -111,6 +115,63 @@ impl Online {
         }
         self.memory = memory.clone();
         self
+    }
+
+    /// Gets a file of a known size. Whoever asks has to check its sum.
+    pub fn download(&self, url: &str, size: usize, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+        let client = reqwest::Client::builder().https_only(true).connect_timeout(CONNECT).read_timeout(CONNECT);
+        let client = client.build().map_err(|error| error.to_string())?;
+        let text = |error: reqwest::Error| error.without_url().to_string();
+        let answer = async {
+            let mut answer =
+                client.get(url).send().await.and_then(reqwest::Response::error_for_status).map_err(text)?;
+            let mut data = Vec::with_capacity(size);
+            while let Some(part) = answer.chunk().await.map_err(text)? {
+                if data.len() + part.len() > size {
+                    return Err("it is longer than expected".to_owned());
+                }
+                data.extend(part);
+            }
+            Ok(data)
+        };
+        self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer))
+    }
+
+    fn claude(&self) -> Result<&Claude, String> {
+        self.claude.as_ref().ok_or_else(|| "nobody has allowed to ask Claude".into())
+    }
+
+    /// The address that Claude is asked at.
+    pub fn server(&self) -> String {
+        self.claude.as_ref().map(Claude::server).unwrap_or_default()
+    }
+
+    pub fn comparison_tokens(&self) -> u64 {
+        self.claude.as_ref().map_or(0, |client| client.comparison_tokens.load(Ordering::Relaxed))
+    }
+
+    /// Claude does a task with commands that `run` runs. `skill` is what it knows about one.
+    pub fn work(
+        &self,
+        task: &str,
+        skill: Option<&str>,
+        cancel: &AtomicBool,
+        run: impl FnMut(&str) -> Result<String, String>,
+    ) -> Result<Worked, String> {
+        let answer = self.claude()?.work(task, skill, run);
+        self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer))
+    }
+
+    /// Returns a task for a skill, and the tokens.
+    pub fn propose(&self, text: &str, cancel: &AtomicBool) -> Result<(String, u64), String> {
+        let answer = self.claude()?.propose(text);
+        self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer))
+    }
+
+    /// Says which of two results is better, and returns the tokens.
+    pub fn judge(&self, text: &str, cancel: &AtomicBool) -> Result<(Verdict, u64), String> {
+        let answer = self.claude()?.judge(text);
+        self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer))
     }
 
     pub fn has(&self, check: OnlineCheck) -> bool {

@@ -1,7 +1,7 @@
 //! Works out what an action would do. The [`Store`] then does it.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -19,6 +19,7 @@ use crate::{
     scan::is_complete,
     store::{NEW, Record, Step, Store},
     tree::Tree,
+    trial::Results,
 };
 
 /// Claude Code waits this long for an answer. A large plugin takes a few seconds.
@@ -139,29 +140,45 @@ pub(crate) fn approve(report: ItemReport, reason: &str) -> Result<Prepared, Stri
         return Err("Say why you approve it.".into());
     }
     let open: Vec<_> = report.findings.iter().filter(|finding| finding.severity > Severity::Info).collect();
-    let rules: BTreeSet<_> = open.iter().map(|finding| finding.rule.clone()).collect();
-    let entries: BTreeSet<_> = open.iter().flat_map(|finding| finding.entries.clone()).collect();
-    if rules.is_empty() {
+    if open.is_empty() {
         return Err(format!("There is nothing to approve: {name} has no findings that need your attention."));
     }
     let mut notes = vec!["This only counts for its present content. After any change, the findings are back.".into()];
     if report.decision == Decision::Block {
         notes.push("There is strong evidence of harm. Approve it only if you are sure that it is wrong.".into());
     }
-    if !entries.is_empty() {
-        notes.push("What a public list says about its packages later is not approved.".into());
+    if open.iter().any(|finding| !finding.entries.is_empty()) {
+        notes.push("Anything else that a public list or a trial says about it later is not approved.".into());
     }
     if !is_complete(&report) {
         notes.push("Parts of it could not be checked, so it will still be incomplete.".into());
     }
-    let (rules, entries) = (rules.into_iter().collect(), entries.into_iter().collect());
-    let step = Step::Accept { content: report.content_hash.clone(), rules, entries };
+    // Each trial approval is scoped to one rule and its pre-policy severity.
+    let mut groups = BTreeMap::new();
+    for finding in open {
+        let scope = finding.rule.starts_with("trial.").then(|| {
+            let original = finding.policy.as_ref().map_or(finding.severity, |change| change.severity);
+            (&finding.rule, original)
+        });
+        let (names, values) = groups.entry(scope).or_insert_with(|| (BTreeSet::new(), BTreeSet::new()));
+        names.insert(finding.rule.clone());
+        values.extend(finding.entries.iter().cloned());
+    }
+    let steps = groups
+        .into_iter()
+        .map(|(scope, (names, values))| Step::Accept {
+            content: report.content_hash.clone(),
+            rules: names.into_iter().collect(),
+            entries: values.into_iter().collect(),
+            severity: scope.map(|(_, level)| level),
+        })
+        .collect();
     let record = Record {
         name: report.item.name.clone(),
         agents: report.item.agent.into_iter().collect(),
         reason: Some(reason.to_owned()),
         decision: Some(report.decision),
-        ..empty(ActionKind::Approve, vec![step])
+        ..empty(ActionKind::Approve, steps)
     };
     let mut prepared = Prepared::new(record, notes);
     prepared.plan.report = Some(Box::new(report));
@@ -209,6 +226,9 @@ pub(crate) fn install(
     notes.push(format!("{label} can use it from the next session on."));
     let refusal = match report.decision {
         Decision::Block => Some("There is strong evidence of harm, so it is not installed.".to_owned()),
+        _ if Results::incomplete(&report) => {
+            Some("The saved trial evidence is incomplete. Check it before installing.".into())
+        }
         _ => tree.check().err().map(|why| format!("It is not installed: {why}")),
     };
     steps.push(Step::Place { path, new: Path::new(NEW).join(name), inode: None, what: install::describe(&tree) });
@@ -303,6 +323,18 @@ pub(crate) fn undo(locations: &Locations, id: ActionId) -> Result<Prepared, Stri
 }
 
 impl Prepared {
+    /// Payload retained alongside the visible plan until the user applies it.
+    pub fn retained_bytes(&self) -> u64 {
+        let mut size = crate::engine::jobs::size(&self.plan);
+        if let Work::New(new) = &self.work {
+            size = size.saturating_add(crate::engine::jobs::size(&(&new.record, &new.off)));
+            if let Some(tree) = &new.tree {
+                size = size.saturating_add(tree.bytes);
+            }
+        }
+        size
+    }
+
     fn new(record: Record, notes: Vec<String>) -> Self {
         Self::with(New { record, tree: None, off: Vec::new() }, notes)
     }
@@ -325,6 +357,16 @@ impl Prepared {
         if let Some(refusal) = &self.plan.refusal {
             return Err(refusal.clone());
         }
+        // Keep the evidence lock through installation so a writer cannot change
+        // what was checked between the last check and placing the files.
+        let _evidence = if let Work::New(new) = &self.work
+            && let Some(tree) = &new.tree
+        {
+            let report = self.plan.report.as_deref().ok_or("Missing installation report.")?;
+            Some(Results::at(&locations.data).verify_install(report, tree)?)
+        } else {
+            None
+        };
         let store = Store::at(&locations.data);
         match &self.work {
             Work::Undo(id) => store.undo(id.0),

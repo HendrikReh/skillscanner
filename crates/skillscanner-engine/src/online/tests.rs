@@ -741,6 +741,123 @@ fn what_claude_did_not_read_is_named() {
     assert_eq!(server.asked().len(), 1);
 }
 
+/// An answer in which Claude wants to run commands.
+fn calls(commands: &[&str], sent: i64) -> String {
+    let mut out = String::new();
+    let mut event = |value: Value| {
+        out.push_str(&format!("event: {}\ndata: {value}\n\n", value["type"].as_str().unwrap()));
+    };
+    event(json!({"type": "message_start", "message": {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6", "content": [],
+        "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": sent, "output_tokens": 1}}}));
+    for (index, command) in commands.iter().enumerate() {
+        let id = format!("toolu_{index}");
+        event(json!({"type": "content_block_start", "index": index,
+            "content_block": {"type": "tool_use", "id": id, "name": "run", "input": {}}}));
+        let input = json!({"command": command}).to_string();
+        event(json!({"type": "content_block_delta", "index": index,
+            "delta": {"type": "input_json_delta", "partial_json": input}}));
+        event(json!({"type": "content_block_stop", "index": index}));
+    }
+    event(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null},
+        "usage": {"output_tokens": 10}}));
+    event(json!({"type": "message_stop"}));
+    out
+}
+
+fn working(server: &Server) -> Online {
+    online("http://127.0.0.1:9", Some(claude(server)))
+}
+
+#[test]
+fn claude_works_with_commands() {
+    let server = Server::new(|_, body| {
+        let turns = body["messages"].as_array().unwrap().len();
+        (200, if turns == 1 { calls(&["ls", "pwd"], 100) } else { message("All done.", "end_turn") })
+    });
+    let mut ran = Vec::new();
+    let worked =
+        working(&server).work("Count the words.", Some("There is a skill."), &AtomicBool::new(false), |line| {
+            ran.push(line.to_owned());
+            Ok(format!("output of {line}"))
+        });
+    let worked = worked.unwrap();
+    assert_eq!((worked.answer.as_str(), worked.commands, &worked.stopped), ("All done.", 2, &None));
+    assert_eq!(ran, ["ls", "pwd"]);
+    assert!(worked.tokens >= 110, "{worked:?}");
+    let asked = server.asked();
+    let [(head, first), (_, second)] = &asked[..] else { panic!("{asked:?}") };
+    assert!(head.contains("server-side-fallback-2026-07-01"), "{head}");
+    assert_eq!((&first["model"], &first["fallbacks"]), (&json!("claude-opus-5-6"), &json!("default")));
+    assert_eq!(first["output_config"]["effort"], "high");
+    assert_eq!(first["tools"][0]["eager_input_streaming"], true);
+    assert!(first["system"].to_string().contains("There is a skill."));
+    // The answers are in one message, and what was said before stays as it was.
+    assert_eq!(second["messages"][0]["content"], first["messages"][0]["content"]);
+    let results = second["messages"][2]["content"].as_array().unwrap();
+    assert_eq!((results.len(), &results[1]["tool_use_id"]), (2, &json!("toolu_1")));
+    assert!(results[0].to_string().contains("output of ls"));
+}
+
+#[test]
+fn a_run_has_limits() {
+    // It never stops by itself.
+    let server = Server::new(|_, _| (200, calls(&["ls", "ls", "ls"], 100)));
+    let mut count = 0;
+    let worked = working(&server).work("Go on.", None, &AtomicBool::new(false), |_| {
+        count += 1;
+        Ok(String::new())
+    });
+    let worked = worked.unwrap();
+    assert_eq!((count, worked.commands), (20, 20));
+    assert!(worked.stopped.unwrap().contains("20 commands"));
+    assert!(server.asked().len() <= 8);
+
+    let server = Server::new(|_, _| (200, calls(&["ls"], 90_000)));
+    let worked = working(&server).work("Go on.", None, &AtomicBool::new(false), |_| Ok(String::new())).unwrap();
+    assert!(worked.stopped.unwrap().contains("tokens"));
+    assert_eq!(server.asked().len(), 2);
+
+    // A long output counts before it is sent.
+    let server = Server::new(|_, _| (200, calls(&["ls"], 100)));
+    let long = "x".repeat(700_000);
+    let worked = working(&server).work("Go on.", None, &AtomicBool::new(false), |_| Ok(long.clone())).unwrap();
+    assert!(worked.stopped.unwrap().contains("tokens"));
+    assert_eq!(server.asked().len(), 1);
+}
+
+#[test]
+fn no_command_runs_after_an_incomplete_answer() {
+    for stop in ["max_tokens", "refusal"] {
+        let server = Server::new(move |_, _| {
+            (200, calls(&["ls"], 100).replace(r#""stop_reason":"tool_use""#, &format!(r#""stop_reason":"{stop}""#)))
+        });
+        let worked = working(&server).work("Go on.", None, &AtomicBool::new(false), |_| panic!("ran")).unwrap();
+        assert!(worked.stopped.is_some());
+    }
+    let server = Server::new(|_, _| {
+        (401, r#"{"type":"error","error":{"type":"authentication_error","message":"bad key"}}"#.into())
+    });
+    assert!(working(&server).work("Go on.", None, &AtomicBool::new(false), |_| panic!("ran")).is_err());
+    // Without permission, nothing is asked.
+    assert!(online("http://127.0.0.1:9", None).judge("x", &AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn claude_proposes_and_judges() {
+    let server = Server::new(|_, body| {
+        let is_judge = body["system"].to_string().contains("Two assistants");
+        let answer =
+            if is_judge { r#"{"better":"second","reason":"It is complete."}"# } else { r#"{"task":"Count."}"# };
+        (200, message(answer, "end_turn"))
+    });
+    let online = working(&server);
+    let stop = AtomicBool::new(false);
+    assert_eq!(online.propose("the skill", &stop).unwrap().0, "Count.");
+    let (verdict, tokens) = online.judge("both", &stop).unwrap();
+    assert!(verdict.better == Winner::Second && verdict.reason == "It is complete." && tokens > 0);
+}
+
 #[test]
 fn only_this_folder_and_git_use_the_network() {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -759,4 +876,139 @@ fn only_this_folder_and_git_use_the_network() {
             }
         }
     }
+}
+
+#[test]
+fn comparisons_check_nested_paths_and_sensitive_names_before_dispatch() {
+    let mut item = report(ItemKind::Skill).item;
+    let token = format!("ghp_{}", "a1".repeat(18));
+    let skill = ("SKILL.md", "Take notes.");
+    for path in ["../other.md", "/other.md", "a/../other.md", &format!("{token}.md")] {
+        assert!(crate::trial::prepare_skill(&item, &tree(&[skill, (path, "notes")])).is_err());
+    }
+    item.name = token;
+    assert!(crate::trial::prepare_skill(&item, &tree(&[skill])).is_err());
+}
+
+#[test]
+fn comparison_requests_mask_all_user_and_guest_fields() {
+    let server = Server::new(|_, body| {
+        let system = body["system"].to_string();
+        let reply = if system.contains("Two assistants") {
+            message(r#"{"better":"second","reason":"Complete."}"#, "end_turn")
+        } else if body.get("tools").is_none() {
+            message(r#"{"task":"Count."}"#, "end_turn")
+        } else if body["messages"].as_array().unwrap().len() == 1 {
+            calls(&["ls"], 100)
+        } else {
+            message("Done.", "end_turn")
+        };
+        (200, reply)
+    });
+    let online = working(&server);
+    let stop = AtomicBool::new(false);
+    let token = format!("ghp_{}", "a1".repeat(18));
+    online.propose(&token, &stop).unwrap();
+    online.work(&token, Some(&token), &stop, |_| Ok(token.clone())).unwrap();
+    online.judge(&format!("File {token}.md"), &stop).unwrap();
+    let requests = server.asked();
+    assert_eq!(requests.len(), 4);
+    for (_, body) in requests {
+        let sent = body.to_string();
+        assert!(!sent.contains("a1a1") && sent.contains("***"));
+    }
+}
+
+#[test]
+fn serialized_payloads_count_before_dispatch() {
+    let server = Server::new(|_, _| (200, calls(&["ls"], 100)));
+    let online = working(&server);
+    let cancel = AtomicBool::new(false);
+    // Escaping alone takes this past the limit.
+    let large = "\\".repeat(101_000);
+    assert!(online.propose(&large, &cancel).is_err());
+    assert!(online.judge(&large, &cancel).is_err());
+    let stopped = online.work("task", Some(&large), &cancel, |_| panic!("unexpected command")).unwrap();
+    assert!(stopped.stopped.is_some());
+    assert!(server.asked().is_empty());
+    let stopped = online.work("task", None, &cancel, |_| Ok(large.clone())).unwrap();
+    assert!(stopped.stopped.is_some());
+    assert_eq!(server.asked().len(), 1);
+}
+
+#[test]
+fn failed_comparisons_keep_reported_usage() {
+    let cancel = AtomicBool::new(false);
+    let server = Server::new(|_, _| (200, calls(&["ls"], 100)));
+    let online = working(&server);
+    assert!(online.work("task", None, &cancel, |_| Err("lost recorder".into())).is_err());
+    assert_eq!(online.comparison_tokens(), 110);
+
+    let server = Server::new(|_, _| (200, message("invalid", "end_turn")));
+    let online = working(&server);
+    assert!(online.judge("result", &cancel).is_err());
+    assert_eq!(online.comparison_tokens(), 2 * (1200 + 34 + 9));
+
+    let server = Server::new(|_, _| {
+        let reply = message("partial", "end_turn");
+        (200, reply.split("event: content_block_start").next().unwrap().to_owned())
+    });
+    let online = working(&server);
+    assert!(online.propose("skill", &cancel).is_err());
+    assert_eq!(online.comparison_tokens(), 1200 + 34 + 1);
+}
+
+/// Same signed helper and pinned image as tests/trial.rs. No external API or credentials.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "starts virtual machines with a local comparison server"]
+fn comparison_with_real_recorders_and_a_local_provider() {
+    use crate::{
+        store::private_folder,
+        trial::{Host, Image, compare_runs, prepare_skill},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let image = Image::at(&data);
+    private_folder(&data).unwrap();
+    private_folder(image.folder()).unwrap();
+    let path = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    for name in ["kernel", "system"] {
+        std::fs::copy(path("SKILLSCANNER_IMAGE").join(name), image.folder().join(name)).unwrap();
+    }
+    let helper =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(path("SKILLSCANNER_VM")).canonicalize().unwrap();
+    let host = Host { image: &image, helper: &helper, cancel: &GO };
+    let skill = prepare_skill(&report(ItemKind::Skill).item, &tree(&[("SKILL.md", "Print hello.")])).unwrap();
+    let server = Server::new(|_, body| {
+        let reply = if body["system"].to_string().contains("Two assistants") {
+            message(r#"{"better":"neither","reason":"Both finished."}"#, "end_turn")
+        } else if body["messages"].as_array().unwrap().len() == 1 {
+            calls(&["printf hello"], 100)
+        } else {
+            message("Done.", "end_turn")
+        };
+        (200, reply)
+    });
+    let online = working(&server);
+    let result = compare_runs(&host, &online, &skill, "Print hello.", |_| {}).unwrap();
+    assert_eq!(result.better, skillscanner_api::Better::Neither);
+    let requests = server.asked();
+    assert_eq!(requests.len(), 5);
+    for (_, body) in [&requests[1], &requests[3]] {
+        assert!(body["messages"][2].to_string().contains("hello"));
+    }
+    assert_eq!(online.comparison_tokens(), 2 * 110 + 3 * 1243);
+}
+
+#[test]
+fn retry_reserves_the_previous_input_charge() {
+    let server = Server::new(|_, _| {
+        let reply = message("invalid", "end_turn").replace(r#""input_tokens":1200"#, r#""input_tokens":110000"#);
+        (200, reply)
+    });
+    let online = working(&server);
+    assert!(online.propose("task", &GO).unwrap_err().contains("budget"));
+    assert_eq!(server.asked().len(), 1);
+    assert_eq!(online.comparison_tokens(), 110_000 + 34 + 9);
 }

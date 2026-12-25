@@ -125,3 +125,15 @@ fn an_update_is_a_change() {
     assert_eq!(watch.next(), "changed p: pass pass");
     watch.stop();
 }
+
+#[test]
+fn the_first_editor_approval_and_a_change_to_its_scope_are_noticed() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = LocalEngine::new(Locations::under(home.path()));
+    let (mut watch, _) = Watch::start(&engine);
+    write(&home, ".cursor/permissions.json", r#"{"mcpAllowlist":["one:tool"]}"#);
+    assert_eq!(watch.next(), "new Safety settings: - review");
+    write(&home, ".cursor/permissions.json", r#"{"mcpAllowlist":["*:*"]}"#);
+    assert_eq!(watch.next(), "changed Safety settings: review review");
+    watch.stop();
+}

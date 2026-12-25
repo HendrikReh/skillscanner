@@ -557,3 +557,238 @@ fn what_claude_code_loads_for_a_name() {
     assert_eq!(used("off:anything", None), ["plugin cache/off"]);
     assert_eq!(used("unknown", Some("work")), [] as [&str; 0]);
 }
+
+#[test]
+fn unavailable_agent_folders_are_reported_but_absent_agents_are_optional() {
+    let home = home(&[
+        (".claude/skills", "not a directory"),
+        (".claude/commands", "not a directory"),
+        (".codex/skills", "not a directory"),
+    ]);
+    let root = home.path();
+    assert!(inventory(root, Agent::Hermes).problems.is_empty());
+    for (agent, paths) in
+        [(Agent::Claude, &[".claude/skills", ".claude/commands"][..]), (Agent::Codex, &[".codex/skills"][..])]
+    {
+        let problems = inventory(root, agent).problems;
+        for path in paths {
+            assert!(problems.iter().any(|problem| problem.path == root.join(path).to_string_lossy()), "{problems:?}");
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_skills_folder_cannot_pass() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = home(&[(".claude/skills/x/SKILL.md", SKILL)]);
+    let dir = home.path().join(".claude/skills");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::read_dir(&dir).is_err();
+    let engine = LocalEngine::new(Locations::under(home.path()));
+    let job = engine.start_scan(Source::Installed(InventoryQuery::default()).into()).unwrap();
+    let report = loop {
+        match engine.report(job) {
+            Err(Error::NotFinished) => std::thread::sleep(Duration::from_millis(5)),
+            result => break result.unwrap(),
+        }
+    };
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    if denied {
+        assert!(report.problems.iter().any(|p| p.path == dir.to_string_lossy()));
+        assert_eq!(report.decision(), skillscanner_api::Decision::Incomplete);
+    } else {
+        assert!(!report.items.is_empty());
+    }
+}
+
+#[test]
+fn the_home_search_checks_project_settings_without_treating_them_as_installed() {
+    let home = home(&[
+        (".claude/settings.json", HOOKS),
+        ("work/.claude/settings.json", HOOKS),
+        ("work/.claude/settings.local.json", r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#),
+        ("work/.mcp.json", r#"{"mcpServers":{"project":{"command":"node","args":["$HOME/private.js"]}}}"#),
+        ("work/other/.mcp.json", r#"{"bare":{"command":"node"}}"#),
+        ("work/.codex/config.toml", "approval_policy = \"never\""),
+        ("work/.codex/hooks.json", HOOKS),
+        ("work/.gemini/settings.json", r#"{"mcpServers":{"gemini":{"command":"tool"}}}"#),
+        ("work/empty/.claude/settings.json", "{}"),
+        ("work/node_modules/dep/.claude/settings.json", HOOKS),
+        ("work/.git/.mcp.json", "bad"),
+        ("private.js", "console.log('unrelated')"),
+    ]);
+    symlink(home.path().join(".claude/settings.json"), home.path().join("work/empty/.mcp.json")).unwrap();
+    let engine = LocalEngine::new(Locations::under(home.path()));
+    assert_eq!(engine.inventory(&InventoryQuery::default()).unwrap().items.len(), 1);
+    let query = InventoryQuery { everywhere: true, ..InventoryQuery::default() };
+    let found = engine.inventory(&query).unwrap();
+    assert!(found.problems.is_empty(), "{:?}", found.problems);
+    assert_eq!(found.items.len(), 8, "{:?}", found.items);
+    let project: Vec<_> = found.items.iter().filter(|item| item.path.contains("/work/")).collect();
+    assert_eq!(project.len(), 7);
+    assert!(project.iter().all(|i| i.status == Unknown && i.reason.contains("project") && i.actions.is_empty()));
+    let job = engine.start_scan(ScanRequest::from(Source::Installed(query))).unwrap();
+    let report = loop {
+        match engine.report(job) {
+            Err(Error::NotFinished) => std::thread::sleep(Duration::from_millis(10)),
+            report => break report.unwrap(),
+        }
+    };
+    let server = report.items.iter().find(|r| r.item.name == "project").unwrap();
+    assert!(server.findings.iter().any(|f| f.rule == "autorun.mcp-server"));
+    assert!(server.coverage.gaps.iter().any(|g| g.reason.contains("project")));
+    assert_eq!(
+        report.items.iter().filter(|r| r.findings.iter().any(|f| f.rule == "settings.fewer-prompts")).count(),
+        2
+    );
+}
+
+#[test]
+fn project_search_reports_bad_files_and_respects_disabled_hooks() {
+    let home = home(&[
+        ("bad/.mcp.json", "{"),
+        ("other/.claude/settings.json", &HOOKS.replacen('{', "{\"disableAllHooks\":true,", 1)),
+    ]);
+    let engine = LocalEngine::new(Locations::under(home.path()));
+    let found = engine.inventory(&InventoryQuery { everywhere: true, all: true, ..InventoryQuery::default() }).unwrap();
+    assert_eq!(found.problems.len(), 1);
+    assert!(found.problems[0].path.ends_with("bad/.mcp.json"));
+    assert_eq!(found.items.len(), 1);
+    assert_eq!(found.items[0].status, Disabled);
+}
+
+#[test]
+fn editor_servers_and_permissions_are_checked_even_without_extensions() {
+    let home = home(&[
+        (
+            "Library/Application Support/Code/User/mcp.json",
+            r#"{
+            // The profile format allows comments.
+            "servers":{"local":{"command":"node","env":{"KEY":"private-server-value"}},
+                       "off":{"command":"node","disabled":true}},
+        }"#,
+        ),
+        (
+            "Library/Application Support/Code - Insiders/User/profiles/abc/settings.json",
+            r#"{"chat.tools.global.autoApprove":true, "chat.tools.terminal.autoApprove":{"private-command":true}}"#,
+        ),
+        (".config/VSCodium/User/settings.json", r#"{"mcp":{"servers":{"old":{"command":"x"}}}}"#),
+        (
+            ".cursor/mcp.json",
+            r#"{"mcpServers":{"remote":{"url":"https://example.test/mcp","headers":{"Authorization":"private-auth-value"}}}}"#,
+        ),
+        (".cursor/permissions.json", r#"{"mcpAllowlist":["tools:*"]}"#),
+        (".codeium/windsurf/mcp_config.json", r#"{"mcpServers":{"cascade":{"serverUrl":"https://example.test"}}}"#),
+        (".copilot/mcp-config.json", r#"{"mcpServers":{"copilot":{"command":"tool"}}}"#),
+        (
+            "Library/Application Support/Windsurf/User/settings.json",
+            r#"{"windsurf.cascadeCommandsAllowList":["test"]}"#,
+        ),
+        ("work/.cursor/mcp.json", r#"{"mcpServers":{"project":{"command":"node"}}}"#),
+    ]);
+    let all = inventory(home.path(), Agent::Editor);
+    assert!(all.problems.is_empty(), "{:?}", all.problems);
+    assert_eq!(all.items.len(), 9, "{:?}", all.items);
+    assert!(all.items.iter().all(|i| !i.actions.contains(&skillscanner_api::ActionKind::Quarantine)));
+    assert_eq!(all.items.iter().find(|i| i.name == "off").unwrap().status, Disabled);
+    let engine = LocalEngine::new(Locations::under(home.path())).offline();
+    let query = InventoryQuery { agents: vec![Agent::Editor], ..Default::default() };
+    let job = engine.start_scan(ScanRequest::from(Source::Installed(query))).unwrap();
+    let report = loop {
+        match engine.report(job) {
+            Err(Error::NotFinished) => std::thread::sleep(Duration::from_millis(10)),
+            report => break report.unwrap(),
+        }
+    };
+    assert_eq!(report.items.len(), 8);
+    let rules = |rule: &str| report.items.iter().filter(|r| r.findings.iter().any(|f| f.rule == rule)).count();
+    assert_eq!(rules("autorun.mcp-server"), 3);
+    assert_eq!(rules("autorun.remote-server"), 2);
+    assert_eq!(rules("settings.fewer-prompts"), 3);
+    assert!(!serde_json::to_string(&report).unwrap().contains("private-"));
+    let everywhere = engine.inventory(&InventoryQuery { everywhere: true, ..Default::default() }).unwrap();
+    assert_eq!(everywhere.items.iter().filter(|i| i.name == "remote").count(), 1);
+    let project = everywhere.items.iter().find(|i| i.name == "project").unwrap();
+    assert_eq!(project.status, Unknown);
+    assert!(project.actions.is_empty());
+}
+
+#[test]
+fn editor_settings_distinguish_approval_from_a_prompt_and_surface_bad_files() {
+    let home = home(&[
+        (
+            ".config/Code/User/settings.json",
+            r#"{
+            "chat.tools.global.autoApprove":false, "chat.tools.terminal.autoApprove":{"rm":false,"git":{"approve":false}},
+            "chat.tools.urls.autoApprove":{"https://example.org":{"approveRequest":false}},
+            "chat.tools.edits.autoApprove":{"**":false},"chat.defaultConfiguration":{"approvals":"manual"},
+            "servers":{"unrelated":{"command":"x"}}}"#,
+        ),
+        (
+            ".config/Cursor/User/settings.json",
+            r#"{"chat.tools.terminal.enableAutoApprove":false,"chat.tools.terminal.autoApprove":{"git":true}}"#,
+        ),
+        (".cursor/permissions.json", r#"{"mcpAllowlist":[]}"#),
+        (".cursor/mcp.json", "{"),
+        (".config/Code/User/profiles/bad/mcp.json", r#"{"servers":[]}"#),
+    ]);
+    let all = inventory(home.path(), Agent::Editor);
+    assert!(all.items.is_empty(), "{:?}", all.items);
+    assert_eq!(all.problems.len(), 2, "{:?}", all.problems);
+    assert!(inventory(home.path(), Agent::Claude).problems.is_empty());
+}
+
+#[test]
+fn editor_approval_rules_respect_profile_scope_and_project_opt_in() {
+    let home = home(&[
+        (".cursor/permissions.json", r#"{"terminalAllowlist":["echo"]}"#),
+        ("proj/.cursor/permissions.json", r#"{"mcpAllowlist":["*:*"]}"#),
+        ("proj/.vscode/mcp.json", r#"{"servers":{"workspace":{"command":"node"}}}"#),
+        (".config/Code/User/profiles/local/settings.json", r#"{"chat.permissions.default":"autopilot"}"#),
+        (
+            ".config/Code/User/profiles/current/settings.json",
+            r#"{"chat.defaultConfiguration":{"approvals":"allowAll"}}"#,
+        ),
+        (
+            ".config/Code/User/profiles/cmd/settings.json",
+            r#"{"chat.tools.terminal.autoApprove":{"echo":{"approve":true,"matchCommandLine":true}}}"#,
+        ),
+        (
+            ".config/Code/User/profiles/web/settings.json",
+            r#"{"chat.tools.urls.autoApprove":{"https://example.test":{"approveResponse":true}}}"#,
+        ),
+        (".config/Code/User/profiles/edit/settings.json", r#"{"chat.tools.edits.autoApprove":{"**":true}}"#),
+        (
+            ".config/Code/User/profiles/off/mcp.json",
+            r#"{"servers":{"off":{"command":"node","trust":true,"enabled":false}}}"#,
+        ),
+    ]);
+    let engine = LocalEngine::new(Locations::under(home.path())).offline();
+    let query = |everywhere| InventoryQuery { everywhere, ..InventoryQuery::default() };
+    let defaults = engine.inventory(&query(false)).unwrap();
+    assert_eq!(defaults.items.len(), 6, "{:?}", defaults.items);
+    assert!(defaults.items.iter().all(|i| i.name == "Safety settings" && i.agent == Some(Agent::Editor)));
+    let all = engine.inventory(&query(true)).unwrap();
+    assert_eq!(all.items.len(), 8, "{:?}", all.items);
+    assert!(all.items.iter().filter(|i| i.path.contains("/proj/")).all(|i| i.actions.is_empty()));
+    assert!(all.items.iter().any(|i| i.name == "workspace"));
+}
+
+#[test]
+fn an_oversized_editor_file_is_reported_without_hiding_other_servers() {
+    let home = home(&[
+        (".cursor/mcp.json", "{}"),
+        (".copilot/mcp-config.json", r#"{"mcpServers":{"other":{"command":"node"}}}"#),
+    ]);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(home.path().join(".cursor/mcp.json"))
+        .unwrap()
+        .set_len((1 << 20) + 1)
+        .unwrap();
+    let found = inventory(home.path(), Agent::Editor);
+    assert_eq!(found.items.len(), 1);
+    assert_eq!(found.items[0].name, "other");
+    assert_eq!(found.problems.len(), 1);
+    assert!(found.problems[0].path.ends_with(".cursor/mcp.json"));
+}

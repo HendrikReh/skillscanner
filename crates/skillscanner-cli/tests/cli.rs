@@ -378,3 +378,40 @@ fn a_watch_reports_what_has_changed() {
     assert!(line.starts_with(r#"{"kind":"new""#) && line.contains(r#""name":"good""#), "{line}");
     end(child);
 }
+
+/// The program that starts virtual machines is a separate one. Without it, the user learns why there
+/// is no trial, and nothing runs.
+#[test]
+fn a_trial_needs_its_machine() {
+    let home = home();
+    let program = home.path().join("bin/skillscanner");
+    fs::create_dir(home.path().join("bin")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_skillscanner"), &program).unwrap();
+    let run = |args: &[&str]| {
+        let mut command = Command::new(&program);
+        command.args(args).current_dir(home.path()).env_clear().env("HOME", home.path());
+        let Output { status, stdout, stderr } = command.output().unwrap();
+        (status.code(), String::from_utf8(stdout).unwrap(), String::from_utf8(stderr).unwrap())
+    };
+    let (code, text, _) = run(&["vm"]);
+    assert_eq!(code, Some(3));
+    let reason = if cfg!(all(target_os = "macos", target_arch = "aarch64")) { "is missing" } else { "Apple" };
+    assert!(text.contains(reason), "{text}");
+    for args in [&["try", "data"][..], &["try", "data", "--ai", "--yes"], &["vm", "prepare", "--yes"]] {
+        let (code, _, text) = run(args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(text.contains(reason), "{args:?}: {text}");
+    }
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        fs::write(home.path().join("bin/skillscanner-vm"), "").unwrap();
+        assert!(run(&["vm"]).1.contains("vm prepare"));
+        assert!(run(&["try", "data"]).2.contains("vm prepare"));
+        // Nobody can be asked.
+        let (code, text, error) = run(&["vm", "prepare"]);
+        assert_eq!(code, Some(2), "{error}");
+        assert!(text.contains("MB") && error.contains("Nothing was downloaded"), "{text}{error}");
+    }
+    // Several items, or none.
+    assert_eq!(run(&["try", "missing"]).0, Some(2));
+    assert_eq!(run(&["vm", "remove"]).0, Some(0));
+}

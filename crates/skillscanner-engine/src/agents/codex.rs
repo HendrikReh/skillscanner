@@ -5,10 +5,7 @@ use std::{cmp::Ordering, path::Path};
 use serde_json::{Value, json};
 use skillscanner_api::{Agent, ItemKind, RemoteSource, Status, Upstream, Version};
 
-use super::{
-    Content, Discovery, Entry, Locations, Origin, Settings, Switch, at_commit, files, folders, is_same, name_of,
-    nested_skills,
-};
+use super::{Content, Discovery, Entry, Locations, Origin, Settings, Switch, at_commit, is_same, name_of};
 use crate::{
     components::{Components, Start, StartKind},
     edit::{Change, Key},
@@ -34,12 +31,12 @@ pub(super) fn codex(locations: &Locations, out: &mut Discovery) {
     }
     skills(root, config_value, out);
     plugins(root, config_value, out);
-    for path in files(&root.join("prompts"), &["md"]) {
+    for path in out.files(&root.join("prompts"), &["md"]) {
         let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
         let (kind, status, reason) = (ItemKind::Command, Status::Active, "in your prompts folder");
         out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
     }
-    for dir in folders(&root.join("automations"), false) {
+    for dir in out.folders(&root.join("automations"), false) {
         automation(&dir.join("automation.toml"), out);
     }
     out.leftovers(AGENT, root, |dir| {
@@ -89,7 +86,7 @@ pub(super) fn hook_switch(settings: &Settings, starts: &[Start]) -> Switch {
 fn skills(root: &Path, config: &Value, out: &mut Discovery) {
     let system = root.join("skills/.system");
     let bundled_off = config["skills"]["bundled"]["enabled"] == Value::Bool(false);
-    for dir in nested_skills(&root.join("skills"), &[]) {
+    for dir in out.nested_skills(&root.join("skills"), &[]) {
         let name = name_of(&dir);
         let bundled = dir.starts_with(&system);
         let (status, reason) = if is_switched_off(config, &name, &dir) || bundled && bundled_off {
@@ -118,13 +115,13 @@ fn is_switched_off(config: &Value, name: &str, dir: &Path) -> bool {
 
 /// `plugins/cache/<marketplace>/<plugin>/<version>`; one version per plugin is in use.
 fn plugins(root: &Path, config: &Value, out: &mut Discovery) {
-    for marketplace in folders(&root.join("plugins/cache"), false) {
+    for marketplace in out.folders(&root.join("plugins/cache"), false) {
         // Codex updates marketplaces by itself, but then `last_revision` in its settings stays as it was.
         let record = root.join(".tmp/marketplaces").join(name_of(&marketplace)).join(".codex-marketplace-install.json");
         let record = out.settings(&record);
         let current = record.as_ref().and_then(|record| record.get("/revision").as_str());
-        for plugin in folders(&marketplace, false) {
-            let versions = folders(&plugin, true);
+        for plugin in out.folders(&marketplace, false) {
+            let versions = out.folders(&plugin, true);
             let Some(path) = versions.iter().max_by(|a, b| compare_versions(&name_of(a), &name_of(b))) else {
                 continue;
             };
@@ -199,6 +196,7 @@ fn automation(path: &Path, out: &mut Discovery) {
         location: at(&name_of(path), line_of(&settings.text, "rrule")),
         index: (0, 0),
         place: Vec::new(),
+        program: None,
     };
     let entry = Entry { agent: AGENT, kind: ItemKind::Background, name: &name, path, status, reason, origin: None };
     let components = Components { starts: vec![start], ..Components::default() };
@@ -222,7 +220,7 @@ pub(super) fn shared(locations: &Locations, out: &mut Discovery) {
     } else {
         (Status::Active, format!("read by {}", readers.join(", ")))
     };
-    for dir in nested_skills(&root.join("skills"), &[]) {
+    for dir in out.nested_skills(&root.join("skills"), &[]) {
         let name = name_of(&dir);
         let record = lock.as_ref().map_or(&Value::Null, |lock| &lock.value["skills"][&name]);
         let commit = record["commit"].as_str();

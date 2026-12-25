@@ -7,12 +7,13 @@ mod codex;
 mod editors;
 mod gemini;
 mod hermes;
+mod projects;
 
 use std::{
     collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
-    fmt, fs,
+    fmt, fs, io,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -228,6 +229,8 @@ pub(crate) struct Found {
     pub switch: Option<Switch>,
     /// The agent fetches the files again if they are gone, unless the item is switched off.
     pub comes_back: bool,
+    /// A checkout is untrusted. Do not edit it or follow its commands to other files.
+    pub project_setting: bool,
 }
 
 /// How to take an item away from its agent.
@@ -272,6 +275,8 @@ pub(crate) struct Discovery {
     pub problems: Vec<Problem>,
     pub moved: Vec<MovedFolder>,
     pub not_searched: Vec<String>,
+    /// Include missing settings and profile directories so the watch sees their creation.
+    pub editor_files: Vec<PathBuf>,
     claimed: HashSet<PathBuf>,
 }
 
@@ -304,11 +309,14 @@ pub(crate) fn discover(locations: &Locations, query: &InventoryQuery, cancel: &A
     if query.agents.is_empty() {
         out.extra_folders(&locations.extra_folders);
         if query.everywhere {
-            out.everywhere(&locations.home, &locations.data, cancel);
+            out.everywhere(locations, cancel);
         }
     }
     locations.report_moves(wanted, &mut out);
-    for Found { item, removal, switch, .. } in &mut out.found {
+    for Found { item, removal, switch, project_setting, .. } in &mut out.found {
+        if *project_setting {
+            continue;
+        }
         if !matches!(removal, Removal::No(_)) {
             item.actions.push(ActionKind::Quarantine);
         }
@@ -465,6 +473,7 @@ impl Discovery {
             removal,
             switch: None,
             comes_back: false,
+            project_setting: false,
         });
         let last = self.found.len() - 1;
         &mut self.found[last]
@@ -482,8 +491,12 @@ impl Discovery {
     /// `None` if the file does not exist. Anything else that goes wrong is reported.
     pub fn settings(&mut self, path: &Path) -> Option<Settings> {
         // Dotfile managers often link settings files, and the agents follow those links.
-        let real = path.canonicalize().ok()?;
-        let parsed = read_file(&real, MAX_SETTINGS_BYTES)
+        let real = self.optional(path, path.canonicalize())?;
+        self.read_settings(path, &real, MAX_SETTINGS_BYTES)
+    }
+
+    fn read_settings(&mut self, path: &Path, real: &Path, limit: u64) -> Option<Settings> {
+        let parsed = read_file(real, limit)
             .map_err(|error| format!("could not be read: {error}"))
             .and_then(|(data, _)| String::from_utf8(data).map_err(|_| "is not valid UTF-8".into()))
             .and_then(|text| {
@@ -500,7 +513,16 @@ impl Discovery {
         settings: &Settings,
         status: impl Fn(&Start) -> (Status, String),
     ) {
-        let components = settings.components();
+        self.list_settings(agent, settings, settings.components(), status);
+    }
+
+    fn list_settings(
+        &mut self,
+        agent: Option<Agent>,
+        settings: &Settings,
+        components: Components,
+        status: impl Fn(&Start) -> (Status, String),
+    ) {
         // One command is often set for many events. Show it once.
         let mut groups: Vec<(ItemKind, String, Status, String, Vec<Start>)> = Vec::new();
         for start in components.starts {
@@ -526,8 +548,10 @@ impl Discovery {
             let is_json = settings.path.extension().is_some_and(|extension| extension == "json");
             let file = settings.path.clone();
             let cuts = || starts.iter().map(|start| settings.cut(&start.place)).collect::<Option<Vec<_>>>();
-            let removal =
-                cuts().filter(|_| is_json).map(|changes| Removal::Cut(Switch { file: file.clone(), changes }));
+            let removal = (is_json && agent != Some(Agent::Editor))
+                .then(cuts)
+                .flatten()
+                .map(|changes| Removal::Cut(Switch { file: file.clone(), changes }));
             // Codex has a switch for each server and hook.
             let switch = match kind {
                 _ if is_json && kind == ItemKind::McpServer || agent != Some(Agent::Codex) => None,
@@ -559,7 +583,8 @@ impl Discovery {
                 reason: "settings that remove a prompt or a sandbox",
                 origin: None,
             };
-            let settings = Components { findings: components.findings, ..Components::default() };
+            let settings =
+                Components { findings: components.findings, entries: components.entries, ..Components::default() };
             self.push(entry, Content::None, settings, "");
         }
     }
@@ -575,7 +600,9 @@ impl Discovery {
                 let (status, reason) = classify(&dir);
                 self.add(Entry { agent, kind, name: &name_of(&dir), path: &dir, status, reason, origin: None });
             } else if depth < 16 {
-                open.extend(folders(&dir, false).into_iter().filter(|dir| !is_noise(dir)).map(|dir| (dir, depth + 1)));
+                open.extend(
+                    self.folders(&dir, false).into_iter().filter(|dir| !is_noise(dir)).map(|dir| (dir, depth + 1)),
+                );
             }
         }
     }
@@ -629,7 +656,7 @@ impl Discovery {
                         return;
                     }
                 } else {
-                    let below = folders(&dir, true).into_iter().rev();
+                    let below = self.folders(&dir, true).into_iter().rev();
                     open.extend(below.filter(|dir| !is_noise(dir)).map(|dir| (dir, depth + 1)));
                 }
             }
@@ -638,8 +665,10 @@ impl Discovery {
 }
 
 impl Discovery {
-    /// Searches the home folder for skills and plugins that nothing else has found.
-    fn everywhere(&mut self, home: &Path, data: &Path, cancel: &AtomicBool) {
+    /// Searches for project settings and skills and plugins that nothing else has found.
+    fn everywhere(&mut self, locations: &Locations, cancel: &AtomicBool) {
+        let mut projects = projects::Projects::new(locations);
+        let Locations { home, data, .. } = locations;
         let known: HashSet<_> =
             self.found.iter().filter_map(|found| Path::new(&found.item.path).canonicalize().ok()).collect();
         let Ok(home) = home.canonicalize() else { return };
@@ -652,9 +681,12 @@ impl Discovery {
             self.not_searched.push(format!("{} except Application Support", library.display()));
         }
         self.not_searched.extend(private.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
-        self.not_searched.push(format!("folders named {}, and links to other folders", NOISE.join(", ")));
+        self.not_searched.push(format!(
+            "folders named {}, links to other folders and linked project settings files",
+            NOISE.join(", ")
+        ));
 
-        let mut open = vec![home];
+        let mut open = vec![home.clone()];
         let mut searched = 0;
         while let Some(dir) = open.pop() {
             searched += 1;
@@ -691,6 +723,9 @@ impl Discovery {
                 let name = name_of(&dir);
                 self.add(Entry { agent: None, kind, name: &name, path: &dir, status, reason, origin: None });
                 continue;
+            }
+            if dir != home {
+                projects.check(&dir, has, self);
             }
             let is_library = dir == library;
             open.extend(below.into_iter().filter(|dir| {
@@ -750,37 +785,69 @@ pub(crate) fn is_plugin(dir: &Path) -> bool {
             .any(|name| dir.join(name).is_file())
 }
 
-/// Folders directly below `dir`, sorted. Links count only if `links` is set.
-pub(crate) fn folders(dir: &Path, links: bool) -> Vec<PathBuf> {
-    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
-    let mut out: Vec<_> = entries
-        .filter(|entry| {
-            entry.file_type().is_ok_and(|kind| kind.is_dir() || links && kind.is_symlink() && entry.path().is_dir())
-        })
-        .map(|entry| entry.path())
-        .collect();
-    out.sort();
-    out
-}
-
-/// Files below `dir` with one of the given extensions, without following links to folders.
-pub(crate) fn files(dir: &Path, extensions: &[&str]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut open = vec![(dir.to_owned(), 0)];
-    while let Some((dir, depth)) = open.pop() {
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                if depth < 6 {
-                    open.push((path, depth + 1));
+impl Discovery {
+    /// An agent need not be installed. Other failures leave a gap in the inventory.
+    fn optional<T>(&mut self, path: &Path, result: io::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => {
+                let message = format!("could not be opened: {error}");
+                if !self.problems.iter().any(|p| p.path == path.to_string_lossy() && p.message == message) {
+                    self.problem(path, message);
                 }
-            } else if path.extension().and_then(OsStr::to_str).is_some_and(|ext| extensions.contains(&ext)) {
-                out.push(path);
+                None
             }
         }
     }
-    out.sort();
-    out
+
+    fn entries(&mut self, dir: &Path) -> Vec<(PathBuf, fs::FileType)> {
+        let Some(entries) = self.optional(dir, fs::read_dir(dir)) else { return Vec::new() };
+        let mut out = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => match entry.file_type() {
+                    Ok(kind) => out.push((entry.path(), kind)),
+                    Err(error) => self.problem(&entry.path(), error.to_string()),
+                },
+                Err(error) => self.problem(dir, error.to_string()),
+            }
+        }
+        out
+    }
+
+    /// Folders directly below the directory, sorted. Only follow links when the agent does.
+    fn folders(&mut self, dir: &Path, links: bool) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for (path, kind) in self.entries(dir) {
+            if kind.is_dir()
+                || links && kind.is_symlink() && self.optional(&path, path.metadata()).is_some_and(|m| m.is_dir())
+            {
+                out.push(path);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Files with one of the given extensions, without following links to folders.
+    fn files(&mut self, dir: &Path, extensions: &[&str]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut open = vec![(dir.to_owned(), 0)];
+        while let Some((dir, depth)) = open.pop() {
+            for (path, kind) in self.entries(&dir) {
+                if kind.is_dir() {
+                    if depth < 6 {
+                        open.push((path, depth + 1));
+                    }
+                } else if path.extension().and_then(OsStr::to_str).is_some_and(|ext| extensions.contains(&ext)) {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
 }
 
 /// Shows every folder below `root` to `visit`, following links, also hidden ones and those that other
@@ -811,26 +878,28 @@ fn below(root: &Path, cancel: &AtomicBool, searched: &mut usize, mut visit: impl
     true
 }
 
-/// Skill folders at any level below `root`, following links to folders like the agents do.
-pub(crate) fn nested_skills(root: &Path, skip: &[&str]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut open = vec![(root.to_owned(), 0)];
-    while let Some((dir, depth)) = open.pop() {
-        // Links can form a circle.
-        if !dir.canonicalize().is_ok_and(|real| seen.insert(real)) {
-            continue;
+impl Discovery {
+    /// Skill folders at any level below `root`, following links to folders like the agents do.
+    fn nested_skills(&mut self, root: &Path, skip: &[&str]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut open = vec![(root.to_owned(), 0)];
+        while let Some((dir, depth)) = open.pop() {
+            // Links can form a circle.
+            if !self.optional(&dir, dir.canonicalize()).is_some_and(|real| seen.insert(real)) {
+                continue;
+            }
+            if depth > 0 && dir.join("SKILL.md").is_file() {
+                out.push(dir);
+            } else if depth < 6 {
+                let folders = self.folders(&dir, true).into_iter();
+                let skipped = |dir: &PathBuf| skip.contains(&name_of(dir).as_str()) || is_noise(dir);
+                open.extend(folders.filter(|dir| !skipped(dir)).map(|dir| (dir, depth + 1)));
+            }
         }
-        if depth > 0 && dir.join("SKILL.md").is_file() {
-            out.push(dir);
-        } else if depth < 6 {
-            let folders = folders(&dir, true).into_iter();
-            let skipped = |dir: &PathBuf| skip.contains(&name_of(dir).as_str()) || is_noise(dir);
-            open.extend(folders.filter(|dir| !skipped(dir)).map(|dir| (dir, depth + 1)));
-        }
+        out.sort();
+        out
     }
-    out.sort();
-    out
 }
 
 /// Reads one JSON manifest field without reporting problems. The scan itself does that.

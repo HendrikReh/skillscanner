@@ -42,7 +42,7 @@ const fn secret(
 
 pub(crate) static KEYCHAIN: Secret =
     secret("passwords in the Keychain", Strong, &[], &["library/keychains", "login.keychain", "login.keychain-db"]);
-pub(crate) static ENVIRONMENT: Secret = secret("all environment variables", Soft, &[], &[]);
+pub(crate) static ENVIRONMENT: Secret = secret("environment variable values", Soft, &[], &[]);
 pub(crate) static CLIPBOARD: Secret = secret("the clipboard", Soft, &[], &[]);
 pub(crate) static SCREEN: Secret = secret("the screen", Soft, &[], &[]);
 pub(crate) static VAULT: Secret =

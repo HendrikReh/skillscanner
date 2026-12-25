@@ -5,9 +5,12 @@
 #
 # WORK is a new, empty folder with a short path: the socket of the service is in it, and its path
 # may have at most 103 bytes. It becomes the home folder of a made-up user, with made-up plugins.
-# Nothing in it is ever run. OUT gets the pictures.
+# One of them runs, in a virtual machine. For that, SKILLSCANNER_IMAGE names a folder with the files
+# `kernel` and `system`, such as "~/Library/Application Support/Skillscanner/vm" after
+# `skillscanner vm prepare`. OUT gets the pictures.
 set -eu
-[ $# = 2 ] || { sed -n '2,8p' "$0"; exit 2; }
+: "${SKILLSCANNER_IMAGE:?see the start of this script}"
+[ $# = 2 ] || { sed -n '2,10p' "$0"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1" "$2"
 WORK=$(cd "$1" && pwd)
@@ -211,6 +214,11 @@ Compare the total with the sum of the lines.
 END
 
 cargo build --quiet --manifest-path "$HERE/Cargo.toml" --features driver
+sh "$HERE/../crates/skillscanner-vm/build.sh" "$HERE/target/debug"
+OWN="$WORK/Library/Application Support/Skillscanner"
+mkdir -p "$OWN/vm"
+chmod 700 "$OWN" "$OWN/vm"
+cp "$SKILLSCANNER_IMAGE/kernel" "$SKILLSCANNER_IMAGE/system" "$OWN/vm/"
 # Takes one picture in each theme.
 shoot() {
     for theme in light dark; do
@@ -243,6 +251,21 @@ run() {
     shoot online
     echo 'click id:close-online'
     echo 'wait 500'
+    # The dialog also offers the comparison for a skill. Nothing is sent.
+    echo 'click label:"commit-message"'
+    echo 'click id:try'
+    echo 'wait 500'
+    shoot try
+    echo 'click id:close-trial'
+    echo 'wait 500'
+    # What a plugin does in a virtual machine.
+    echo 'click label:"release-notes"'
+    echo 'click id:try'
+    echo 'wait 500'
+    echo 'click id:start-trial'
+    echo 'wait 15000'
+    echo 'scroll 1000 600 0 -200'
+    shoot trial
     echo 'click label:"pdf-tools"'
     echo 'wait 300'
     echo 'click id:compare'

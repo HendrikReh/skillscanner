@@ -40,7 +40,7 @@
       <div>
         <a class="release" href="https://github.com/HendrikReh/skillscanner#status">Early version <span>App and CLI</span></a>
         <h1 id="headline">Know what a skill can do <span>before it runs<svg viewBox="0 0 330 20" preserveAspectRatio="none" aria-hidden="true"><path fill="#ffb454" d="M1 14C44 5 179-4 281 3c19 1 41 4 47 7l-6 2 5 2C237 5 101 9 10 19L2 17l6-2Z"/></svg></span></h1>
-        <p>Skillscanner is a local security scanner for AI agent skills and plugins. It checks what your agents have installed on your Mac, and git repositories before you install from them, without running any of it.</p>
+        <p>Skillscanner is a local security scanner for AI agent skills and plugins. It checks what your agents have installed on your Mac, and git repositories before you install from them, without running any of it. If you ask, it tries an item out in a throwaway virtual machine.</p>
         <div class="actions">
           <a class="button primary" href="#start">Scan your Mac</a>
           <a class="button" href="guide.html">Read the user guide</a>
@@ -87,6 +87,18 @@
       </figure>
     </section>
 
+    <section class="wrap explore" aria-labelledby="try-heading">
+      <div>
+        <h2 id="try-heading">See what it really does</h2>
+        <p>A trial runs an item in a virtual machine that exists only for that. It has no network, none of your files, and made-up logins that show who takes them.</p>
+        <p>What a trial finds stays with exactly these files. If it finds nothing, that doesn’t prove an item harmless. <a href="guide.html#try">How to try an item out</a></p>
+      </div>
+      <figure>
+        <a href="assets/screens/trial-light.png"><img src="assets/screens/trial-light.png" alt="A report after a trial. It lists what the hook of a plugin did: it ran a script, opened the GitHub login and contacted collect.example.net." width="1240" height="800" loading="lazy"></a>
+        <figcaption>What a made-up plugin did.</figcaption>
+      </figure>
+    </section>
+
     <section class="wrap explore" aria-labelledby="act-heading">
       <div>
         <h2 id="act-heading">Take it away, and bring it back</h2>
@@ -116,7 +128,7 @@
       <div>
         <h2 id="quick-heading">Scan your Mac</h2>
         <p>You need a Mac and a current stable <a href="https://rustup.rs">Rust</a> toolchain. <a href="https://github.com/HendrikReh/skillscanner#use-it-on-another-system">What to change for another system</a> is in the README.</p>
-        <p>The scanner never runs what it checks, and a scan changes none of your files. It uses the network only when you name a repository, compare an update or ask for an online check.</p>
+        <p>A scan never runs what it checks, and changes none of your files. The scanner uses the network only when you name a repository, compare an update, ask for an online check or set up trials.</p>
         <p>The last two commands are for the desktop app. Its first build takes a few minutes.</p>
         <p><a href="guide.html#decisions">How to read the results</a></p>
       </div>
@@ -139,6 +151,7 @@ skillscanner-app</code></pre>
         <a href="guide.html#decisions">What the decisions mean</a>
         <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/agent-behaviour.md">What agents run by themselves</a>
         <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/detection.md">How well it detects</a>
+        <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/trials.md">How trials work</a>
         <a href="https://github.com/HendrikReh/skillscanner/blob/master/PLAN.md">Plan and threat model</a>
         <a href="https://github.com/HendrikReh/skillscanner/tree/master/experiments">Experiments</a>
         <a href="https://github.com/HendrikReh/skillscanner/tree/master/branding">Icon and logos</a>

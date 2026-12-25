@@ -12,8 +12,8 @@ use std::{
 };
 
 use skillscanner_api::{
-    ActionRequest, Agent, CompareRequest, CompareWith, Engine, Error, EvaluationRequest, EventKind, InventoryQuery,
-    JobId, OnlineCheck, RemoteSource, ScanRequest, Source,
+    ActionRequest, Agent, BenefitRequest, CompareRequest, CompareWith, Engine, Error, EvaluationRequest, EventKind,
+    InventoryQuery, JobId, OnlineCheck, RemoteSource, ScanRequest, Source,
 };
 use skillscanner_client::Service;
 
@@ -99,6 +99,13 @@ fn the_service_makes_no_network_calls() {
                 service.start_scan(online(&local, OnlineCheck::Ai)),
                 service.start_evaluation(EvaluationRequest::from(remote.clone())),
                 service.start_compare(compare),
+                // To propose a task needs no virtual machine, only Claude.
+                service.start_benefit(BenefitRequest {
+                    expected: None,
+                    source: local.clone(),
+                    item: None,
+                    tasks: Vec::new(),
+                }),
                 service.start_action(install(&remote, Vec::new())),
                 service.start_action(install(&local, OnlineCheck::ALL.to_vec())),
                 service

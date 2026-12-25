@@ -1,7 +1,9 @@
-//! Extensions of VS Code and of the editors built from it.
+//! Settings and extensions of VS Code and of the editors built from it.
 //!
 //! Only what an extension offers to agents is listed and checked. An extension's own code runs in
 //! the editor, and judging it is a different task. The report says that it was not read.
+
+mod settings;
 
 use std::{
     collections::BTreeSet,
@@ -10,7 +12,7 @@ use std::{
 
 use skillscanner_api::{Agent, Gap, ItemKind, Status};
 
-use super::{Content, Discovery, Entry, Locations, Origin, folders};
+use super::{Content, Discovery, Entry, Locations, Origin};
 use crate::components::{Components, Extension};
 
 const AGENT: Option<Agent> = Some(Agent::Editor);
@@ -31,8 +33,9 @@ pub(super) fn roots(locations: &Locations) -> impl Iterator<Item = (PathBuf, &'s
 }
 
 pub(super) fn editors(locations: &Locations, out: &mut Discovery) {
+    settings::discover(locations, out);
     for (root, editor) in roots(locations) {
-        let all = folders(&root, true);
+        let all = out.folders(&root, true);
         if all.is_empty() {
             continue;
         }
@@ -81,7 +84,7 @@ fn extension(dir: &Path, editor: &str, is_installed: bool, out: &mut Discovery) 
         out.push(entry, Content::Parts(dir.to_owned(), parts, unread), components, "");
     }
     // Skills that the extension carries without announcing them. Its code may still use them.
-    for folder in folders(dir, false) {
+    for folder in out.folders(dir, false) {
         out.leftovers(AGENT, &folder, |_| {
             let status = if is_installed { Status::Unknown } else { Status::Copy };
             (status, "inside an editor extension that does not announce it")

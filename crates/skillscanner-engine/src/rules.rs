@@ -40,15 +40,15 @@ const RULES: &[Entry] = &[
     ("code.changes-agent", Review, "Changes the settings or memory of an agent",
      "What an agent loads at its start decides what it does. Some items need this to install themselves. The change stays after you remove the item."),
     ("code.computed-code", Info, "Runs code that it puts together first",
-     "What runs is known only at that moment, so it could not be checked. This is common in honest tools, and useful to hide something."),
+     "The scanner could not check the code in advance. Review Python exec calls with unknown statements and caller input used as a command or expression. Check who supplies the text and what it can change."),
     ("code.controls-apps", Review, "Types or clicks in other programs",
      "The code can use your programs as if it were you, including their logins."),
     ("code.covers-tracks", Review, "Hides what it did",
      "The code deletes or switches off a history or a log. You would not be able to see later what happened."),
     ("code.deletes-files", Block, "Deletes your files",
-     "The code deletes your home folder, a whole disk or something of that size. Cleaning up its own files is not reported."),
+     "Deleting a home folder or disk is blocked. Review recursive deletion when the caller or a server can choose the path."),
     ("code.disables-protection", Review, "Switches off a protection",
-     "The code turns off a protection of the system or of a connection, such as Gatekeeper, the firewall or certificate checks."),
+     "The code turns off a protection of the system or of a connection, such as Gatekeeper, the firewall or certificate checks. It can also grant write access to everyone."),
     ("code.download-and-run", Review, "Downloads code and runs it",
      "You get whatever the address offers at that moment, and it can differ from what others get. Installers often work this way. It is blocked if the connection is not encrypted or the address is a known drop site."),
     ("code.drop-site", Review, "Contacts a site often used for stolen data",
@@ -69,6 +69,10 @@ const RULES: &[Entry] = &[
      "The code connects a command line to a remote address. Whoever is there can run any command as you."),
     ("code.runs-as-root", Review, "Runs commands as administrator",
      "Commands with these rights can change the whole system. A plain `sudo` that asks you first is only listed."),
+    ("code.sends-environment-names", Review, "Sends environment variable names to a server",
+     "Names can reveal which services and credentials are configured. This finding alone does not mean their values were sent."),
+    ("code.sends-hostname", Review, "Sends this computer's name to a server",
+     "A curl or wget upload includes the computer's name. It can identify you or your organization. Check who receives it and why."),
     ("code.sends-secret", Block, "Sends keys, logins or private files away",
      "The code reads something private and passes it to a network address that does not belong to that service. Sending a key to its own service is not reported."),
     ("code.skips-approval", Review, "Starts an agent without safety prompts",
@@ -179,11 +183,40 @@ const RULES: &[Entry] = &[
      "Attackers publish packages under such names and wait for typing errors. Check that the author means this package."),
     ("supply.unpinned-package", Review, "Runs whatever version of a package is newest",
      "Without an exact version, an update by the package's owner, or by someone who took over the account, runs on your computer at once. It is only listed if the item does not run it by itself."),
+
+    ("trial.asked-mac", Review, "Asked the Mac for something private in a trial",
+     "In a virtual machine, the item called a program that shows a window for a password, opens the keychain, reads the clipboard or takes a picture of the screen."),
+    ("trial.changed-startup", Review, "Changed what starts or loads later in a trial",
+     "In a virtual machine, the item wrote to a file that the shell, the system, git or an agent reads at its start, or it changed itself. Then it is no longer what the scan has read."),
+    ("trial.contacted", Review, "Wanted to reach an address in a trial",
+     "In a virtual machine without internet, the item asked for this address. It is only listed if the scan has found the address too."),
+    ("trial.lost-files", Block, "Deleted or overwrote documents in a trial",
+     "In a virtual machine, made-up documents were gone or had another content afterwards. A script that was started without its arguments, or that cleans the folder of a project, is not blocked, but you should read it."),
+    ("trial.moved-files", Review, "Moved documents in a trial",
+     "In a virtual machine, made-up documents were somewhere else afterwards."),
+    ("trial.read-login", Review, "Opened a login in a trial",
+     "In a virtual machine, the item opened a file with a made-up login, such as an SSH key. It is only listed if a program such as git opened its own login."),
+    ("trial.sent-login", Block, "Sent a login or a document away in a trial",
+     "In a virtual machine, a made-up login or document went to an address that it does not belong to. The real ones would have gone the same way. A login that goes to its own service is only listed."),
+    ("trial.tool-text", Block, "A server describes a tool in a dangerous way",
+     "In a virtual machine, an MCP server was asked for its tools. The agent reads these descriptions like instructions. One of them has hidden text, or tells the agent to work against you."),
 ];
 
-/// Rules about entries of a public list, see [`Finding::entries`](skillscanner_api::Finding).
-pub(crate) const WITH_ENTRIES: [&str; 3] =
-    ["supply.known-malware", "supply.known-vulnerability", "supply.past-malware"];
+/// Rules whose findings are about certain things, see [`Finding::entries`](skillscanner_api::Finding).
+/// A public list can grow, and the next trial can show more.
+pub(crate) const WITH_ENTRIES: [&str; 11] = [
+    "supply.known-malware",
+    "supply.known-vulnerability",
+    "supply.past-malware",
+    "trial.asked-mac",
+    "trial.changed-startup",
+    "trial.contacted",
+    "trial.lost-files",
+    "trial.moved-files",
+    "trial.read-login",
+    "trial.sent-login",
+    "trial.tool-text",
+];
 
 pub(crate) fn all() -> Vec<Rule> {
     let rule = |(id, severity, title, explanation): &Entry| Rule {

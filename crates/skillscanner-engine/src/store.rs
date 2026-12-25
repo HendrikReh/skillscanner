@@ -21,7 +21,7 @@ use rustix::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
 use skillscanner_api::{
-    Action, ActionId, ActionKind, ActionState, Agent, Decision, History, Problem, Step as Shown, StepKind,
+    Action, ActionId, ActionKind, ActionState, Agent, Decision, History, Problem, Severity, Step as Shown, StepKind,
 };
 
 use crate::{
@@ -93,6 +93,8 @@ pub(crate) enum Step {
         /// See [`Accepted::entries`].
         #[serde(default)]
         entries: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        severity: Option<Severity>,
     },
 }
 
@@ -159,9 +161,9 @@ impl Store {
         let mut out = Vec::new();
         for Record { name, steps, reason, .. } in records.filter(|record| record.state == ActionState::Done) {
             for step in steps {
-                if let Step::Accept { content, rules, entries } = step {
+                if let Step::Accept { content, rules, entries, severity } = step {
                     let (item, reason) = (name.clone(), reason.clone().unwrap_or_default());
-                    out.push(Accepted { item, content, rules, entries, reason });
+                    out.push(Accepted { item, content, rules, entries, severity, reason });
                 }
             }
         }
@@ -383,8 +385,11 @@ impl Store {
                 Step::TakeAway { path, what, .. } => (StepKind::TakeAway, path, what.clone()),
                 Step::Place { path, what, .. } => (StepKind::Write, path, what.clone()),
                 Step::Edit { file, patch, .. } => (StepKind::Edit, file, patch.clone()),
-                Step::Accept { rules, entries, .. } => {
+                Step::Accept { rules, entries, severity, .. } => {
                     let mut detail = rules.join(", ");
+                    if let Some(level) = severity {
+                        detail.push_str(&format!(" ({level:?})"));
+                    }
                     if !entries.is_empty() {
                         let shown = entries.iter().take(SHOWN_ENTRIES).cloned().collect::<Vec<_>>().join(", ");
                         let more = entries.len().saturating_sub(SHOWN_ENTRIES);
@@ -542,7 +547,7 @@ fn rename(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Replaces the file in one step.
-fn write_json(file: &Path, value: &impl Serialize) -> Result<(), String> {
+pub(crate) fn write_json(file: &Path, value: &impl Serialize) -> Result<(), String> {
     may_fail()?;
     let folder = file.parent().unwrap_or(Path::new("/"));
     let write = || -> io::Result<()> {

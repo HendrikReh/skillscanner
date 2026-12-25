@@ -179,6 +179,16 @@ fn answer(engine: &dyn Host, request: Request) -> Result<Answer, Error> {
         Request::Plan(job) => Answer::Plan(Box::new(engine.plan(job)?)),
         Request::Apply(job) => Answer::Action(Box::new(engine.apply(job)?)),
         Request::History => Answer::History(engine.history()?),
+        Request::Machine => Answer::Machine(engine.machine()?),
+        Request::StartPrepare => Answer::Job(engine.start_prepare()?),
+        Request::RemoveMachine => {
+            engine.remove_machine()?;
+            Answer::Done
+        }
+        Request::StartTrial(request) => Answer::Job(engine.start_trial(request)?),
+        Request::Trial(job) => Answer::Trial(Box::new(engine.trial(job)?)),
+        Request::StartBenefit(request) => Answer::Job(engine.start_benefit(request)?),
+        Request::Benefit(job) => Answer::Benefit(Box::new(engine.benefit(job)?)),
         Request::StartWatch => Answer::Job(engine.start_watch()?),
     })
 }

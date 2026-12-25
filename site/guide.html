@@ -47,6 +47,7 @@
         <li><a href="#compare">Compare an update</a></li>
         <li><a href="#quality">See how good a skill is</a></li>
         <li><a href="#online">Check online</a></li>
+        <li><a href="#try">Try it out</a></li>
         <li><a href="#config">Add folders</a></li>
         <li><a href="#policy">Set your own rules</a></li>
         <li><a href="#checks">What it checks</a></li>
@@ -275,6 +276,54 @@ skillscanner scan ~/Downloads/translate --ai</code></pre></div>
         </ul>
       </section>
 
+      <section id="try">
+        <h2>Try it in a virtual machine</h2>
+        <p>A scan reads an item. A trial runs it, and writes down what it does. This happens in a small virtual machine that exists only for this trial. It has no network and none of your files. The logins and documents in it are made up, so an item that steals them takes nothing.</p>
+        <p>You need a Mac with Apple silicon. Set it up once, from the <code>skillscanner</code> folder:</p>
+        <div class="terminal">
+        <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
+        <pre><code>sh crates/skillscanner-vm/build.sh
+skillscanner vm prepare</code></pre>
+      </div>
+        <p>The first command builds the program that starts virtual machines and signs it for this Mac. The second one downloads a small Linux system, 105 MB from the servers of Debian, after it asked you. It takes about 300 MB on your disk. <code>skillscanner vm remove</code> deletes it. Then:</p>
+        <div class="terminal"><pre><code>skillscanner try ~/Downloads/release-notes
+skillscanner try my-plugin --details</code></pre></div>
+        <p>In the app, press <strong>Try it out…</strong> in a report. The app offers the download, too.</p>
+        <figure>
+        <a href="assets/screens/trial-light.png"><img src="assets/screens/trial-light.png" alt="The report of release-notes after a trial. It lists the hook SessionStart and what it did: it ran a script, opened the GitHub login and contacted collect.example.net." width="1240" height="800" loading="lazy"></a>
+        <figcaption>What a made-up plugin did in the virtual machine.</figcaption>
+      </figure>
+        <ul>
+          <li><strong>What runs:</strong> hooks, servers and commands inside skills, as your agent would start them. Then each script on its own, without arguments. Each step has 20 seconds, together with what it leaves in the background. The report also lists what could not be tried, such as programs made for a Mac or packages from the internet.</li>
+          <li><strong>What it notices:</strong> made-up logins that are opened or sent away, documents that are deleted, changes to what starts by itself, addresses that the scan did not find, and dangerous descriptions of tools.</li>
+          <li><strong>Findings stay.</strong> They belong to exactly these files. Later scans and installations count them as well.</li>
+          <li><strong>Nothing noticed doesn’t mean harmless.</strong> The machine runs Linux. An item can do something else on a Mac, notice the machine, or wait longer than the trial.</li>
+          <li><strong>It starts only when you ask,</strong> for one item at a time. A scan, the watch and the hook for Claude Code never run anything.</li>
+        </ul>
+        <div class="table"><table>
+          <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning of <code>try</code></th></tr></thead>
+          <tbody>
+            <tr><td>0</td><td>Nothing noticed</td></tr>
+            <tr><td>1</td><td>Something noticed</td></tr>
+            <tr><td>2</td><td>Error, no valid answer</td></tr>
+            <tr><td>3</td><td>Nothing noticed, but parts were not tried</td></tr>
+          </tbody>
+        </table></div>
+        <h3 id="benefit">Does the skill help?</h3>
+        <p>For a skill, there is a second question: is it worth having? Claude does a task with and without it, each time in a new virtual machine. Then it gets both results without knowing which is which, and says which one is better.</p>
+        <div class="terminal"><pre><code>skillscanner try my-skill --ai --task "Write release notes for this project"</code></pre></div>
+        <figure>
+        <a href="assets/screens/try-light.png"><img src="assets/screens/try-light.png" alt="The dialog Try commit-message in a virtual machine. It offers to run the item, and below that to compare results with and without the skill. A note says what is sent to Anthropic and what it costs." width="1240" height="800" loading="lazy"></a>
+        <figcaption>Two questions. Only the second one uses the network.</figcaption>
+      </figure>
+        <ul>
+          <li><strong>It sends text to Anthropic:</strong> the files of the skill, the task, and what Claude’s commands print in the virtual machine. Passwords and keys that Skillscanner recognises are taken out first, but it can’t recognise all of them. If it isn’t sure about a file, it sends nothing. Without <code>--task</code>, it sends the skill at once, and Claude proposes a task.</li>
+          <li><strong>It costs money,</strong> at most about 5 dollars for a task, usually much less. The account and the 30 days are the same as for a <a href="#online">review</a>.</li>
+          <li><strong>One try is a hint and no measurement.</strong> It says nothing about safety, and never changes a decision.</li>
+        </ul>
+        <p><a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/trials.md">How trials work</a> explains what keeps an item inside, and what can still go wrong.</p>
+      </section>
+
       <section id="config">
         <h2>Add folders</h2>
         <p>Skillscanner looks where each agent usually keeps its files. If yours are somewhere else, or <code>--installed</code> should cover more folders, create <code>~/.config/skillscanner/config.yaml</code>:</p>
@@ -347,7 +396,7 @@ accept:
         <pre><code>cargo install --path app --locked
 skillscanner-app</code></pre>
       </div>
-        <p>The app checks your installed items when it opens. Only <strong>Remote</strong>, <strong>Compare</strong> and <strong>Check online…</strong> use the network, and only when you press a button there. Nothing on your Mac changes before you have seen the plan and agreed.</p>
+        <p>The app checks your installed items when it opens. Only <strong>Remote</strong>, <strong>Compare</strong>, <strong>Check online…</strong>, and in <strong>Try it out…</strong> the download and the comparison use the network, and only when you start them. Nothing on your Mac changes before you have seen the plan and agreed.</p>
         <p>It follows the light or dark setting of your Mac. <strong>Switch theme</strong> changes that until you close it. Everything works with the keyboard:</p>
         <div class="table"><table>
           <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
@@ -406,15 +455,16 @@ skillscanner-app</code></pre>
 
       <section id="privacy">
         <h2>Privacy</h2>
-        <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks. A scan saves nothing. <code>~/Library/Application Support/Skillscanner</code> holds the record of your changes, items in quarantine, a list of your installed items for the watch, and the socket of the service. Only your user can open this folder. <strong>Always include</strong> writes your config file. The scanner does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
+        <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks, except in a <a href="#try">virtual machine</a> if you ask for it. A scan saves nothing. <code>~/Library/Application Support/Skillscanner</code> holds the record of your changes, items in quarantine, a list of your installed items for the watch, what trials have found, the Linux system for them, and the socket of the service. Only your user can open this folder. <strong>Always include</strong> writes your config file. The scanner does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
         <p>Everything on your Mac is checked without the network. Web addresses and <code>compare</code> contact the git host, which sees the repository you asked for. Your git logins are not used.</p>
-        <p>Files leave your Mac only if you ask Claude for a <a href="#online">review</a>, and package names only if you look them up. Reports say what was sent. On the command line, <code>--offline</code> refuses every connection. <a href="https://github.com/HendrikReh/skillscanner/blob/master/crates/skillscanner-cli/tests/offline.rs">A test</a> runs every command in a sandbox that ends the program at its first try to use the network.</p>
+        <p>Files leave your Mac only if you ask Claude for a <a href="#online">review</a> or a <a href="#benefit">comparison</a>, and package names only if you look them up. Reports say what was sent. On the command line, <code>--offline</code> refuses every connection. <a href="https://github.com/HendrikReh/skillscanner/blob/master/crates/skillscanner-cli/tests/offline.rs">A test</a> runs every command in a sandbox that ends the program at its first try to use the network.</p>
       </section>
 
       <section id="limits">
         <h2>What it can’t do</h2>
         <ul>
           <li>It can’t prove that a skill is safe. New tricks can get past rules, and rules for instructions only know English. <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/detection.md">What we measured</a> lists the known gaps.</li>
+          <li>A trial can’t prove it either. It shows what an item did once, on Linux and with made-up files.</li>
           <li>It can’t undo what a plugin already did.</li>
           <li>It can’t stop a program that is already running as you. Such a program can also change your settings, your rules and Skillscanner’s own files.</li>
           <li>It can only check an item reliably before first use when you install through it. An item installed another way may run before a scan ends.</li>

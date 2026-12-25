@@ -5,6 +5,7 @@
 mod action;
 mod evaluation;
 mod text;
+mod trial;
 mod wire;
 
 use std::{
@@ -26,10 +27,14 @@ pub use evaluation::{
     Weight,
 };
 pub use text::{ago, is_invisible, visible};
+pub use trial::{
+    Act, Benefit, BenefitRequest, BenefitVersion, Better, Machine, NotTried, Run, TaskResult, Trial, TrialRequest,
+    TrialStep, TrialStepKind,
+};
 pub use wire::{Answer, Request};
 
 /// Raised whenever a change could break an existing client.
-pub const API_VERSION: u32 = 6;
+pub const API_VERSION: u32 = 7;
 
 /// Where Skillscanner keeps its own files. Only the user can open it.
 pub fn data_folder(home: &Path) -> PathBuf {
@@ -101,6 +106,31 @@ pub trait Engine: Send + Sync {
     /// Starts watching the installed items. The events say what is new or has changed, also since
     /// the last time. The job ends when it is cancelled, or when nobody asks for its events.
     fn start_watch(&self) -> Result<JobId, Error>;
+
+    /// Whether trials are possible on this computer.
+    fn machine(&self) -> Result<Machine, Error>;
+
+    /// Starts downloading the Linux system for trials from the servers that [`Self::machine`] names.
+    /// Ask the user first. Afterwards, [`Self::machine`] says whether it has worked. If not,
+    /// [`Self::report`] returns the reason.
+    fn start_prepare(&self) -> Result<JobId, Error>;
+
+    /// Deletes the Linux system for trials.
+    fn remove_machine(&self) -> Result<(), Error>;
+
+    /// Starts running an item in a virtual machine with Linux, without network and without files of
+    /// this computer. Uses the network only to fetch a git repository. Ask the user first.
+    fn start_trial(&self, request: TrialRequest) -> Result<JobId, Error>;
+
+    /// Returns the result of a finished trial.
+    fn trial(&self, job: JobId) -> Result<Trial, Error>;
+
+    /// Starts to find out whether a skill is worth having, or only proposes a task for that. Uses the
+    /// network and costs money. Ask the user first, see [`BenefitRequest::SENDS`].
+    fn start_benefit(&self, request: BenefitRequest) -> Result<JobId, Error>;
+
+    /// Returns what [`Self::start_benefit`] has found out.
+    fn benefit(&self, job: JobId) -> Result<Benefit, Error>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
@@ -337,7 +367,7 @@ pub struct InventoryQuery {
     /// Also return disabled items, catalogues and copies.
     #[serde(default)]
     pub all: bool,
-    /// Also search the whole home folder for skills and plugins that no agent is known to load.
+    /// Also search the home folder for project settings and additional skills and plugins.
     /// Needs a query for all agents. The system may ask the user for access to some folders.
     #[serde(default)]
     pub everywhere: bool,
@@ -516,6 +546,18 @@ pub enum EventKind {
     ItemEvaluated {
         index: usize,
         grade: Option<Grade>,
+    },
+    /// From a download, after each file.
+    Downloaded {
+        bytes: u64,
+        of: u64,
+    },
+    /// From a trial: the virtual machine starts, or a step of it begins.
+    Trying {
+        /// Starts at 1. 0 while the machine starts.
+        step: usize,
+        of: usize,
+        what: String,
     },
     /// The watch knows the current state of this many items. Later changes are noticed.
     Watching {

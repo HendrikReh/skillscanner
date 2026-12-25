@@ -11,7 +11,7 @@ mod supply;
 mod units;
 
 pub(crate) use autorun::words;
-pub(crate) use code::STACK;
+pub(crate) use code::{STACK, counts_later, secrets};
 pub(crate) use needs::{Named, Need, Needs};
 pub(crate) use structure::is_script;
 pub(crate) use supply::is_well_known;
@@ -121,6 +121,13 @@ pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool, can
     coverage.files = coverage.analysed + coverage.identified + coverage.gaps.iter().map(|gap| gap.files).sum::<usize>();
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.confidence.cmp(&a.confidence)));
     Analysis { findings, abilities, coverage, needs: supply.needs }
+}
+
+/// Checks a text that agents read, but that is in no file, such as the description of a tool.
+pub(crate) fn spoken(path: &str, text: &str) -> Vec<Finding> {
+    let mut findings = hidden::text(path, text);
+    findings.extend(instructions::texts(path, [(1, text)], units::Role::Loaded).0);
+    findings
 }
 
 /// What the item says about itself: the `description` of its SKILL.md or manifest.

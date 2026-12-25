@@ -5,7 +5,7 @@ use std::{collections::HashSet, path::Path};
 use serde_json::Value;
 use skillscanner_api::{Agent, ItemKind, Status};
 
-use super::{Content, Discovery, Entry, Locations, Removal, Settings, folders, is_plugin, name_of, nested_skills};
+use super::{Content, Discovery, Entry, Locations, Removal, Settings, is_plugin, name_of};
 use crate::{
     components::{Components, Start, StartKind},
     finding::at,
@@ -32,7 +32,7 @@ pub(super) fn hermes(locations: &Locations, out: &mut Discovery) {
 
     skills(locations, &names("/skills/disabled"), &names("/skills/external_dirs"), out);
     plugins(root, &names("/plugins/enabled"), &names("/plugins/disabled"), out);
-    for path in folders(&root.join("hooks"), true) {
+    for path in out.folders(&root.join("hooks"), true) {
         if path.join("handler.py").is_file() {
             let (name, kind, reason) = (name_of(&path), ItemKind::Hook, "loaded when the gateway starts");
             out.add(Entry {
@@ -46,7 +46,7 @@ pub(super) fn hermes(locations: &Locations, out: &mut Discovery) {
             });
         }
     }
-    for path in folders(&root.join("desktop-plugins"), true) {
+    for path in out.folders(&root.join("desktop-plugins"), true) {
         if path.join("plugin.js").is_file() {
             let (name, kind, status) = (name_of(&path), ItemKind::Plugin, Status::Unknown);
             let reason = "switched on or off inside the Hermes app, which cannot be read here";
@@ -78,7 +78,7 @@ fn skills(locations: &Locations, disabled: &HashSet<String>, external: &HashSet<
     let manifest = read_file(&root.join(".bundled_manifest"), 1 << 20).map(|(data, _)| data).unwrap_or_default();
     let manifest = String::from_utf8_lossy(&manifest);
     let bundled: HashSet<_> = manifest.lines().filter_map(|line| line.split(':').next()).collect();
-    let mut add = |path: &Path, reason: &str| {
+    let add = |out: &mut Discovery, path: &Path, reason: &str| {
         let name = name_of(path);
         let (status, reason) = if disabled.contains(&name) {
             (Status::Disabled, "switched off in config.yaml")
@@ -89,28 +89,28 @@ fn skills(locations: &Locations, disabled: &HashSet<String>, external: &HashSet<
         };
         out.add(Entry { agent: AGENT, kind: ItemKind::Skill, name: &name, path, status, reason, origin: None });
     };
-    for path in nested_skills(&root, &NOT_LOADED) {
-        add(&path, "in your skills folder");
+    for path in out.nested_skills(&root, &NOT_LOADED) {
+        add(out, &path, "in your skills folder");
     }
     for dir in external {
         let dir = match dir.strip_prefix("~/") {
             Some(rest) => locations.home.join(rest),
             None => dir.into(),
         };
-        for path in nested_skills(&dir, &NOT_LOADED) {
-            add(&path, "in an extra skills folder from config.yaml");
+        for path in out.nested_skills(&dir, &NOT_LOADED) {
+            add(out, &path, "in an extra skills folder from config.yaml");
         }
     }
 }
 
 fn plugins(root: &Path, enabled: &HashSet<String>, disabled: &HashSet<String>, out: &mut Discovery) {
     let mut paths = Vec::new();
-    for dir in folders(&root.join("plugins"), true) {
+    for dir in out.folders(&root.join("plugins"), true) {
         // Plugins may sit one level deeper, in a category folder.
         if is_plugin(&dir) {
             paths.push(dir)
         } else {
-            paths.extend(folders(&dir, true).into_iter().filter(|d| is_plugin(d)))
+            paths.extend(out.folders(&dir, true).into_iter().filter(|d| is_plugin(d)))
         }
     }
     for path in paths {
@@ -158,6 +158,7 @@ fn scheduled_jobs(settings: &Settings, out: &mut Discovery) {
             location: at("jobs.json", line_of(&settings.text, name)),
             index: (0, 0),
             place: Vec::new(),
+            program: None,
         };
         let kind = ItemKind::Background;
         let entry = Entry { agent: AGENT, kind, name, path: &settings.path, status, reason, origin: None };

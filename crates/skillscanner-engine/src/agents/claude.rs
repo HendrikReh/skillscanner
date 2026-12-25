@@ -10,8 +10,8 @@ use serde_json::Value;
 use skillscanner_api::{Agent, ItemKind, RemoteSource, Status, Upstream, Version};
 
 use super::{
-    Content, Discovery, Entry, Found, Locations, Origin, Settings, Switch, at_commit, below, files, folders, is_plugin,
-    manifest_flag, name_of,
+    Content, Discovery, Entry, Found, Locations, Origin, Settings, Switch, at_commit, below, is_plugin, manifest_flag,
+    name_of,
 };
 use crate::{
     components::{Components, StartKind},
@@ -48,7 +48,7 @@ pub(super) fn code(locations: &Locations, out: &mut Discovery) {
     state(&locations.claude_state, out);
 
     // Skills. Only folders directly below `skills` count, and one of them can be a whole plugin.
-    for dir in folders(&root.join("skills"), true) {
+    for dir in out.folders(&root.join("skills"), true) {
         let name = name_of(&dir);
         let kind = if dir.join(MANIFEST).is_file() {
             ItemKind::Plugin
@@ -75,7 +75,7 @@ pub(super) fn code(locations: &Locations, out: &mut Discovery) {
         };
     }
     for (folder, kind) in [("commands", ItemKind::Command), ("agents", ItemKind::Subagent)] {
-        for path in files(&root.join(folder), &["md"]) {
+        for path in out.files(&root.join(folder), &["md"]) {
             let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
             let reason = "in your user folder";
             out.add(Entry {
@@ -91,7 +91,7 @@ pub(super) fn code(locations: &Locations, out: &mut Discovery) {
     }
 
     installed_plugins(root, &enabled, out);
-    for dir in folders(&root.join("plugins/synced"), true).into_iter().filter(|dir| is_plugin(dir)) {
+    for dir in out.folders(&root.join("plugins/synced"), true).into_iter().filter(|dir| is_plugin(dir)) {
         let name = name_of(&dir);
         let key = format!("{name}@synced");
         let on = enabled(&key).or_else(|| manifest_flag(&dir, MANIFEST, "defaultEnabled"));
@@ -304,12 +304,12 @@ pub(crate) fn used(locations: &Locations, name: &str, project: Option<PathBuf>, 
 
 fn in_project(root: &Path, out: &mut Discovery) {
     let (status, reason) = (Status::Active, "in the project");
-    for path in folders(&root.join(".claude/skills"), true) {
+    for path in out.folders(&root.join(".claude/skills"), true) {
         let kind = if path.join(MANIFEST).is_file() { ItemKind::Plugin } else { ItemKind::Skill };
         let name = name_of(&path);
         out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
     }
-    for path in files(&root.join(".claude/commands"), &["md"]) {
+    for path in out.files(&root.join(".claude/commands"), &["md"]) {
         let name = name_of(&path.with_extension(""));
         let kind = ItemKind::Command;
         out.add(Entry { agent: AGENT, kind, name: &name, path: &path, status, reason, origin: None });
@@ -362,7 +362,7 @@ pub(super) fn desktop(locations: &Locations, out: &mut Discovery) {
     if let Some(settings) = out.settings(&root.join("claude_desktop_config.json")) {
         out.settings_items(agent, &settings, |_| (Status::Active, "starts with the app".into()));
     }
-    for dir in folders(&root.join("Claude Extensions"), false) {
+    for dir in out.folders(&root.join("Claude Extensions"), false) {
         let name = name_of(&dir);
         let file = root.join("Claude Extensions Settings").join(format!("{name}.json"));
         let settings = out.settings(&file);

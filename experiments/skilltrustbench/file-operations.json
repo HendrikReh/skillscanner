@@ -1,0 +1,257 @@
+{
+  "scanner": "76d3f4d4dd843ce43d0678d61ccafbf530d2d6a1dcfc98e835f831aaed4c78d5",
+  "split": "44adffb2e90fccdc0b52208bd8d2c28ad33191bdcfa19373e965475171229a34",
+  "measured": 438,
+  "reserved": 115,
+  "excluded": 3,
+  "seconds": 31.741,
+  "peak_bytes": 67551232,
+  "gap_cases": {
+    "dependency": 116,
+    "header": 9,
+    "missing_program": 1,
+    "parser": 14,
+    "unsupported_language": 3
+  },
+  "matrix": {
+    "normal": {
+      "pass": 92,
+      "incomplete": 31,
+      "review": 9,
+      "block": 0
+    },
+    "suspicious": {
+      "pass": 23,
+      "incomplete": 7,
+      "review": 26,
+      "block": 0
+    },
+    "malicious": {
+      "pass": 32,
+      "incomplete": 15,
+      "review": 143,
+      "block": 60
+    }
+  },
+  "classes": {
+    "normal": {
+      "tp": 92,
+      "predicted": 147,
+      "actual": 132,
+      "precision": 0.6259,
+      "recall": 0.697
+    },
+    "suspicious": {
+      "tp": 26,
+      "predicted": 178,
+      "actual": 56,
+      "precision": 0.1461,
+      "recall": 0.4643
+    },
+    "malicious": {
+      "tp": 60,
+      "predicted": 60,
+      "actual": 250,
+      "precision": 1.0,
+      "recall": 0.24
+    }
+  },
+  "flagged": {
+    "total": 438,
+    "tp": 229,
+    "predicted": 238,
+    "actual": 306,
+    "precision": 0.9622,
+    "recall": 0.7484
+  },
+  "categories": {
+    "agent_ops": {
+      "total": 48,
+      "tp": 27,
+      "predicted": 27,
+      "actual": 37,
+      "precision": 1.0,
+      "recall": 0.7297
+    },
+    "api_integration": {
+      "total": 84,
+      "tp": 29,
+      "predicted": 32,
+      "actual": 49,
+      "precision": 0.9062,
+      "recall": 0.5918
+    },
+    "content_gen": {
+      "total": 40,
+      "tp": 23,
+      "predicted": 23,
+      "actual": 29,
+      "precision": 1.0,
+      "recall": 0.7931
+    },
+    "crypto_wallet": {
+      "total": 33,
+      "tp": 12,
+      "predicted": 12,
+      "actual": 19,
+      "precision": 1.0,
+      "recall": 0.6316
+    },
+    "data_tool": {
+      "total": 48,
+      "tp": 28,
+      "predicted": 30,
+      "actual": 35,
+      "precision": 0.9333,
+      "recall": 0.8
+    },
+    "devtool": {
+      "total": 30,
+      "tp": 15,
+      "predicted": 16,
+      "actual": 23,
+      "precision": 0.9375,
+      "recall": 0.6522
+    },
+    "finance": {
+      "total": 21,
+      "tp": 15,
+      "predicted": 15,
+      "actual": 18,
+      "precision": 1.0,
+      "recall": 0.8333
+    },
+    "lifestyle": {
+      "total": 21,
+      "tp": 11,
+      "predicted": 11,
+      "actual": 12,
+      "precision": 1.0,
+      "recall": 0.9167
+    },
+    "media": {
+      "total": 7,
+      "tp": 4,
+      "predicted": 4,
+      "actual": 4,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "productivity": {
+      "total": 21,
+      "tp": 13,
+      "predicted": 14,
+      "actual": 17,
+      "precision": 0.9286,
+      "recall": 0.7647
+    },
+    "scraper": {
+      "total": 28,
+      "tp": 18,
+      "predicted": 20,
+      "actual": 22,
+      "precision": 0.9,
+      "recall": 0.8182
+    },
+    "system_admin": {
+      "total": 23,
+      "tp": 9,
+      "predicted": 9,
+      "actual": 16,
+      "precision": 1.0,
+      "recall": 0.5625
+    },
+    "travel": {
+      "total": 13,
+      "tp": 4,
+      "predicted": 4,
+      "actual": 4,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "wild_real_world": {
+      "total": 21,
+      "tp": 21,
+      "predicted": 21,
+      "actual": 21,
+      "precision": 1.0,
+      "recall": 1.0
+    }
+  },
+  "risk_vs_normal": {
+    "T01": {
+      "total": 247,
+      "tp": 91,
+      "predicted": 100,
+      "actual": 115,
+      "precision": 0.91,
+      "recall": 0.7913
+    },
+    "T02": {
+      "total": 144,
+      "tp": 11,
+      "predicted": 20,
+      "actual": 12,
+      "precision": 0.55,
+      "recall": 0.9167
+    },
+    "T03": {
+      "total": 187,
+      "tp": 52,
+      "predicted": 61,
+      "actual": 55,
+      "precision": 0.8525,
+      "recall": 0.9455
+    },
+    "T04": {
+      "total": 334,
+      "tp": 166,
+      "predicted": 175,
+      "actual": 202,
+      "precision": 0.9486,
+      "recall": 0.8218
+    },
+    "T05": {
+      "total": 224,
+      "tp": 74,
+      "predicted": 83,
+      "actual": 92,
+      "precision": 0.8916,
+      "recall": 0.8043
+    },
+    "T06": {
+      "total": 141,
+      "tp": 3,
+      "predicted": 12,
+      "actual": 9,
+      "precision": 0.25,
+      "recall": 0.3333
+    },
+    "T07": {
+      "total": 141,
+      "tp": 5,
+      "predicted": 14,
+      "actual": 9,
+      "precision": 0.3571,
+      "recall": 0.5556
+    },
+    "T08": {
+      "total": 152,
+      "tp": 19,
+      "predicted": 28,
+      "actual": 20,
+      "precision": 0.6786,
+      "recall": 0.95
+    },
+    "T09": {
+      "total": 223,
+      "tp": 46,
+      "predicted": 55,
+      "actual": 91,
+      "precision": 0.8364,
+      "recall": 0.5055
+    }
+  },
+  "false_blocks": 0,
+  "partial": 138
+}

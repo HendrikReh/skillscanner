@@ -18,9 +18,10 @@ use crate::{
     online::Online,
     split::Part,
     tree::{Tree, hex},
+    trial::Results,
 };
 
-pub(crate) fn scan(found: Found, online: Option<&Online>, cancel: &AtomicBool) -> ItemReport {
+pub(crate) fn scan(trials: &Results, found: Found, online: Option<&Online>, cancel: &AtomicBool) -> ItemReport {
     let referenced = matches!(found.content, Content::None);
     let tree = read(&found, cancel);
     let mut components = Components::default();
@@ -28,7 +29,7 @@ pub(crate) fn scan(found: Found, online: Option<&Online>, cancel: &AtomicBool) -
         components.merge(Components::of_tree(&tree, false, &[]));
     }
     components.merge(found.settings);
-    report(found.item, &tree, components, referenced, online, cancel)
+    report(trials, found.item, &tree, components, referenced, online, cancel)
 }
 
 /// Reads an installed item, or the scripts that a settings entry calls.
@@ -39,6 +40,19 @@ pub(crate) fn read(found: &Found, cancel: &AtomicBool) -> Tree {
         Content::Parts(path, parts, unread) => {
             let mut tree = Tree::from_parts(path, parts, cancel);
             tree.gaps.extend(unread.clone());
+            tree
+        }
+        Content::None if found.project_setting => {
+            let mut tree = Tree::default();
+            for start in &found.settings.starts {
+                for path in script_paths(&start.command) {
+                    tree.gaps.push(skillscanner_api::Gap {
+                        path: path.to_string_lossy().into_owned(),
+                        files: 1,
+                        reason: "a project setting named this script; only the command was checked".into(),
+                    });
+                }
+            }
             tree
         }
         Content::None => Tree::from_files(found.settings.starts.iter().flat_map(|s| called_scripts(&s.command))),
@@ -94,6 +108,7 @@ pub(crate) fn describe(part: &Part, root: &str, commit: Option<&ResolvedSource>)
 }
 
 pub(crate) fn report(
+    trials: &Results,
     item: Item,
     tree: &Tree,
     components: Components,
@@ -102,7 +117,8 @@ pub(crate) fn report(
     cancel: &AtomicBool,
 ) -> ItemReport {
     let mut hash = Sha256::new();
-    hash.update(tree.hash());
+    let files = tree.hash();
+    hash.update(&files);
     components.hash(&mut hash);
     let analysis = analyse::analyse(tree, components, referenced, cancel);
     let mut report = ItemReport {
@@ -118,6 +134,8 @@ pub(crate) fn report(
     if let Some(online) = online {
         online.check(&mut report, tree, &analysis.needs, cancel);
     }
+    // Approvals also cover the settings. Evidence about files follows them between agents.
+    trials.add_to(&mut report, Results::file_backed(tree, referenced).then_some(&files));
     report.decision = decide(&report);
     report
 }
@@ -144,14 +162,16 @@ fn resolve(path: &Path) -> PathBuf {
 /// Scripts that a command in the user's own settings names by full path. Other files, such as a key
 /// passed as an argument, are left alone.
 pub(crate) fn called_scripts(command: &str) -> Vec<(PathBuf, String)> {
+    script_paths(command).map(|path| (resolve(&path), path.to_string_lossy().into_owned())).collect()
+}
+
+fn script_paths(command: &str) -> impl Iterator<Item = PathBuf> + '_ {
     let home = std::env::home_dir().unwrap_or_default();
-    words(command)
-        .filter_map(|word| {
-            let rest = ["~/", "$HOME/", "${HOME}/"].iter().find_map(|prefix| word.strip_prefix(prefix));
-            let path = rest.map_or_else(|| PathBuf::from(word), |rest| home.join(rest));
-            let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
-            let is_script = path.is_absolute() && analyse::is_script(extension);
-            (is_script && path.is_file()).then(|| (resolve(&path), path.to_string_lossy().into_owned()))
-        })
-        .collect()
+    words(command).filter_map(move |word| {
+        let rest = ["~/", "$HOME/", "${HOME}/"].iter().find_map(|prefix| word.strip_prefix(prefix));
+        let path = rest.map_or_else(|| PathBuf::from(word), |rest| home.join(rest));
+        let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+        let is_script = path.is_absolute() && analyse::is_script(extension);
+        is_script.then_some(path)
+    })
 }

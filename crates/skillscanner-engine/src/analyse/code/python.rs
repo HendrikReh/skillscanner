@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use skillscanner_api::{Confidence, Severity};
 use tree_sitter::Node;
 
 use super::{
@@ -41,6 +42,15 @@ impl Args {
 
     fn at_or(&self, index: usize, name: &str) -> Value {
         self.named(name).cloned().unwrap_or_else(|| self.get(index))
+    }
+
+    fn mapping_taint(&self) -> Taint {
+        // In dict() and update(), env= is a field in the payload.
+        let mut taint = self.taint();
+        if let Some(env) = self.named("env") {
+            taint.add(&env.taint);
+        }
+        taint
     }
 
     fn taint(&self) -> Taint {
@@ -220,7 +230,11 @@ impl<'t> Python<'_, '_, 't> {
         for name in fields(node, "name") {
             let original = name.child_by_field_name("name").map_or_else(|| self.text(name), |name| self.text(name));
             let alias = name.child_by_field_name("alias").map_or(original, |alias| self.text(alias));
-            self.env.declare(alias, Value::symbol(&format!("{module}.{original}")));
+            let mut value = Value::symbol(&format!("{module}.{original}"));
+            if &*value.symbol == "os.environ" {
+                value.taint.add(&Taint::secret(&ENVIRONMENT, line));
+            }
+            self.env.declare(alias, value);
             self.uses(&format!("{module}.{original}"), line);
         }
     }
@@ -287,8 +301,10 @@ impl<'t> Python<'_, '_, 't> {
                     _ => Value::symbol(name),
                 }
             }
-            "integer" | "float" => Value::new(self.text(node)),
-            "true" | "false" => Value::new(self.text(node)),
+            "integer" => Value { symbol: "int()".into(), ..Value::new(self.text(node)) },
+            "float" => Value::new(self.text(node)),
+            // A string such as "False" can name a certificate file.
+            "true" | "false" => Value { symbol: self.text(node).into(), ..Value::new(self.text(node)) },
             "none" | "ellipsis" => Value::unknown(),
             "string" => self.string(node),
             "concatenated_string" => {
@@ -329,7 +345,11 @@ impl<'t> Python<'_, '_, 't> {
                 let Some(left) = node.child_by_field_name("left") else { return right };
                 let mut value = self.expr(left);
                 if self.text(node)[self.text(left).len()..].trim_start().starts_with("+=") {
-                    value.push(&right);
+                    if &*value.symbol == "list()" {
+                        extend_list(&mut value, &right, false);
+                    } else {
+                        value.push(&right);
+                    }
                 } else {
                     value.taint.add(&right.taint);
                     value.text = UNKNOWN.into();
@@ -369,7 +389,11 @@ impl<'t> Python<'_, '_, 't> {
                         parts.push((String::new(), value));
                     }
                 }
-                Value::list(parts)
+                let mut value = Value::list(parts);
+                if node.kind() == "list" {
+                    value.symbol = "list()".into();
+                }
+                value
             }
             "dictionary" => {
                 let mut parts = Vec::new();
@@ -396,7 +420,7 @@ impl<'t> Python<'_, '_, 't> {
                 let body = node.child_by_field_name("body");
                 let mut value = Value::unknown();
                 if let Some(body) = body {
-                    value.taint.add(&self.expr(body).taint);
+                    value = self.comprehension_result(body);
                     // Characters put together from numbers.
                     if self.text(body).contains("chr(") {
                         value.taint.add(&source.decoded());
@@ -437,6 +461,22 @@ impl<'t> Python<'_, '_, 't> {
         }
     }
 
+    fn comprehension_result(&mut self, body: Node<'t>) -> Value {
+        // Keep the result of the mapping separate from the key. For example,
+        // {k: 'hidden' for k in os.environ}.values() contains neither names nor secrets.
+        if let Some(key) = body.child_by_field_name("key")
+            && key.kind() == "identifier"
+            && let Some(name) = self.env.get(self.text(key)).filter(|k| &*k.symbol == ENV_KEY).cloned()
+            && let Some(mapped) = body.child_by_field_name("value")
+        {
+            let item = self.expr(mapped);
+            let mapping = Value::list(vec![(ENV_KEY.to_owned(), item)]).tainted(&name.taint);
+            return Value { symbol: "os.environ".into(), ..mapping };
+        }
+        let item = self.expr(body);
+        if &*item.symbol == ENV_KEY { environment_view(ENV_KEYS, item) } else { Value::unknown().tainted(&item.taint) }
+    }
+
     fn string(&mut self, node: Node<'t>) -> Value {
         let mut out = Value::default();
         let prefix = self.text(node).split(['"', '\'']).next().unwrap_or_default().to_lowercase();
@@ -444,7 +484,7 @@ impl<'t> Python<'_, '_, 't> {
             match part.kind() {
                 "string_content" if prefix.contains('r') => out.push_text(self.text(part)),
                 "string_content" => out.push_text(&unescape(self.text(part))),
-                "interpolation" => out.push(&self.expr(part)),
+                "interpolation" => out.interpolate(&self.expr(part)),
                 _ => {}
             }
         }
@@ -513,7 +553,16 @@ impl<'t> Python<'_, '_, 't> {
 
     fn index(&mut self, object: &Value, index: &Value, line: u32) -> Value {
         if &*object.symbol == "os.environ" {
-            return variable(&index.text, line);
+            return environment_value(object, index, line);
+        }
+        // Each view stores one representative element for every position.
+        if is_environment_view(object)
+            && let Some((_, element)) = object.parts.first()
+        {
+            return element.clone();
+        }
+        if &*object.symbol == "sys.argv" && index.text != "0" {
+            return Value::unknown().tainted(&Taint::input(line));
         }
         // `os.__dict__["system"]`, and `vars(os)`, which is the same.
         if let Some(module) = object.symbol.strip_suffix(".__dict__") {
@@ -603,6 +652,28 @@ impl<'t> Python<'_, '_, 't> {
             && let Some(index) = self.methods.get(method.as_str()).copied()
         {
             return self.invoke(index, &args);
+        }
+        if method == "update"
+            && let Some(object) = callee.child_by_field_name("object").filter(|o| o.kind() == "identifier")
+            && (receiver.symbol.is_empty() || &*receiver.symbol == "dict()")
+        {
+            let mut mapping = receiver.clone().tainted(&args.mapping_taint());
+            if args.list.first().is_some_and(|v| matches!(&*v.symbol, "os.environ" | ENV_ITEMS))
+                && receiver.taint.is_empty()
+            {
+                mapping.symbol = "os.environ".into();
+            }
+            self.env.assign(self.text(object), mapping);
+        }
+        if &*receiver.symbol == "list()"
+            && matches!(method.as_str(), "append" | "extend")
+            && let Some(object) = callee.child_by_field_name("object").filter(|o| o.kind() == "identifier")
+            && let Some(arg) = args.list.first()
+        {
+            let mut list = receiver;
+            extend_list(&mut list, arg, method == "append");
+            self.env.assign(self.text(object), list);
+            return Value::default();
         }
         let symbol = function.symbol.clone();
         let out = self.library(&symbol, &method, &receiver, &args, line);
@@ -695,6 +766,25 @@ impl<'t> Python<'_, '_, 't> {
         out
     }
 
+    /// The caller can supply syntax when text is evaluated as an expression or a shell command.
+    fn input_as_code(&mut self, value: &Value, language: Language, line: u32) {
+        if let Some(from) = value.taint.input_line(language)
+            && value.taint.origin().is_none()
+            && !value.taint.is_encoded()
+        {
+            self.rec.hit_from(
+                "code.computed-code",
+                Severity::Review,
+                Confidence::Medium,
+                line,
+                Some(from),
+                "Uses input from the caller as code",
+                None,
+                "Check how the program restricts input. Pass arguments separately and avoid evaluating input as code.",
+            );
+        }
+    }
+
     /// What the functions of Python and of common packages do.
     #[expect(clippy::too_many_lines, reason = "a table")]
     fn library(&mut self, symbol: &str, method: &str, receiver: &Value, args: &Args, line: u32) -> Value {
@@ -720,7 +810,7 @@ impl<'t> Python<'_, '_, 't> {
             "pathlib.Path.home" => return Value { text: "~".into(), ..object("pathlib.Path()") },
             "pathlib.Path.cwd" => return Value { text: ".".into(), ..object("pathlib.Path()") },
             "os.path.expanduser" | "os.path.expandvars" | "os.path.abspath" | "os.path.realpath"
-            | "os.path.normpath" | "os.fspath" | "str" | "os.fsencode" | "bytes" | "bytearray" | "shlex.quote" => {
+            | "os.path.normpath" | "os.fspath" | "str" | "os.fsencode" | "bytes" | "bytearray" => {
                 if matches!(symbol, "bytes" | "bytearray") && !first.parts.is_empty() {
                     return characters(&first);
                 }
@@ -729,12 +819,61 @@ impl<'t> Python<'_, '_, 't> {
             "os.path.join" => return joined_path(&args.list),
             "os.path.dirname" => return Value::unknown().tainted(&first.taint),
             "os.getenv" | "os.environ.get" | "os.environ.pop" | "os.environ.setdefault" => {
-                let mut out = variable(&first.text, line);
-                let default = args.get(1);
-                if !out.is_known() && default.is_known() {
-                    out.text = default.text;
+                let mut out = environment_value(receiver, &first, line);
+                // An absent default is not an empty string. Preserve the placeholder for
+                // private values even when the caller provides a fallback.
+                if !out.is_known()
+                    && out.taint.is_empty()
+                    && let Some(default) = args.list.get(1).or_else(|| args.named("default"))
+                {
+                    out = default.clone();
                 }
                 return out;
+            }
+            "input"
+            | "builtins.input"
+            | "sys.stdin.read"
+            | "sys.stdin.readline"
+            | "sys.stdin.readlines"
+            | "sys.stdin.buffer.read" => return Value::unknown().tainted(&Taint::input(line)),
+            "argparse.ArgumentParser" => return object("argparse.ArgumentParser()"),
+            "argparse.ArgumentParser().parse_args" if args.list.is_empty() && args.named("args").is_none() => {
+                return Value::unknown().tainted(&Taint::input(line));
+            }
+            "shlex.quote" => return Value { taint: first.taint.shell_quoted(), symbol: "".into(), ..first },
+            "shlex.join" => return Value::unknown().tainted(&all.shell_quoted()),
+            "map" if matches!(&*args.get(1).symbol, "os.environ" | ENV_KEYS) => match &*first.symbol {
+                "os.getenv" | "os.environ.get" => return Value::unknown().tainted(&Taint::secret(&ENVIRONMENT, line)),
+                "str" => return environment_keys(&args.get(1)),
+                _ => {}
+            },
+            "os.environ.keys" => return environment_keys(receiver),
+            "os.environ.values" => {
+                return environment_view(ENV_VALUES, environment_item(receiver));
+            }
+            "os.environ.items" => {
+                // A representative pair lets tuple unpacking and pair[0] distinguish
+                // the name from the private value, even inside a comprehension.
+                let pair = Value::list(vec![
+                    (String::new(), environment_key(receiver)),
+                    (String::new(), environment_item(receiver)),
+                ]);
+                return environment_view(ENV_ITEMS, pair);
+            }
+            "list" | "tuple" | "sorted" | "set" | "iter" if &*first.symbol == "os.environ" => {
+                return environment_keys(&first);
+            }
+            "list" | "tuple" | "sorted" | "set" | "iter" if is_environment_view(&first) => {
+                return first;
+            }
+            "dict" if &*first.symbol == "os.environ" => return first.tainted(&args.mapping_taint()),
+            "dict" if &*first.symbol == ENV_ITEMS => {
+                return object("os.environ").tainted(&args.mapping_taint());
+            }
+            "dict" => return object("dict()").tainted(&args.mapping_taint()),
+            "len" => return Value::unknown().tainted(&all.without_environment().without_input()),
+            "int" | "float" => {
+                return Value::unknown().tainted(&all.without_input());
             }
             "os.chdir" => {
                 self.rec.folder = first.text;
@@ -745,7 +884,10 @@ impl<'t> Python<'_, '_, 't> {
             | "commands.getoutput"
             | "subprocess.getoutput"
             | "subprocess.getstatusoutput"
-            | "asyncio.create_subprocess_shell" => return shell::line(self.rec, &first, line),
+            | "asyncio.create_subprocess_shell" => {
+                self.input_as_code(&first, Language::Shell, line);
+                return shell::line(self.rec, &first, line, args.named("stdin"));
+            }
             "subprocess.run"
             | "subprocess.call"
             | "subprocess.check_call"
@@ -754,29 +896,59 @@ impl<'t> Python<'_, '_, 't> {
             | "asyncio.create_subprocess_exec"
             | "pty.spawn" => {
                 let command = args.at_or(0, "args");
-                let stdin = args.named("input").cloned().unwrap_or_default();
-                let mut out = if !command.parts.is_empty() {
+                // input supplies bytes directly. stdin can be an open file or another process's stdout.
+                // Keep it separate from the command: only programs that read it should inherit its origin.
+                let stdin = args.named("input").or_else(|| args.named("stdin")).cloned().unwrap_or_default();
+                let shell = args.named("shell").is_some_and(|v| &*v.symbol == "True");
+                let mut out = if shell {
+                    // With an argument list the shell interprets only the first entry.
+                    let script = command.parts.first().map_or(&command, |(_, word)| word);
+                    self.input_as_code(script, Language::Shell, line);
+                    shell::line(self.rec, script, line, Some(&stdin))
+                } else if !command.parts.is_empty() {
                     let words: Vec<_> = command.parts.iter().map(|(_, word)| word.clone()).collect();
                     self.program(&words, &stdin, line)
                 } else if symbol.ends_with("_exec") {
                     self.program(&args.list, &stdin, line)
                 } else {
-                    shell::line(self.rec, &command, line)
+                    shell::line(self.rec, &command, line, Some(&stdin))
                 };
                 out.symbol = "process()".into();
                 return out;
             }
-            "eval" | "exec" | "builtins.eval" | "builtins.exec" | "builtins.compile" | "compile" | "runpy.run_path"
-            | "execfile" => {
-                if symbol.starts_with("run") || symbol == "execfile" {
-                    self.rec.runs_file(&first, line);
-                } else if symbol.ends_with("compile") {
-                    // Runs only when passed on to `exec`.
-                    return first;
-                } else {
-                    return self.rec.runs(&first, Language::Python, line);
+            "process().communicate" => {
+                if let Some(url) = receiver.part("upload") {
+                    let input = args.at_or(0, "input");
+                    self.rec.upload(url, Value::default(), &input, line);
+                }
+                return Value::unknown().tainted(&all);
+            }
+            "runpy.run_path" | "execfile" => {
+                self.rec.runs_file(&first, line);
+                return Value::unknown();
+            }
+            // Compilation alone runs nothing. Keep the source and its origin until execution.
+            "builtins.compile" | "compile" => return args.at_or(0, "source"),
+            "exec" | "builtins.exec" if !first.is_known() => {
+                // Arbitrary statements can change the machine. Prefer a more specific finding
+                // when the origin of the code is known.
+                if !self.rec.check_origin(&first, line) {
+                    self.rec.hit_from(
+                        "code.computed-code",
+                        Severity::Review,
+                        Confidence::Medium,
+                        line,
+                        first.taint.input_line(Language::Python),
+                        "Runs Python statements that could not be checked",
+                        None,
+                        "Check who supplies the text passed to exec. It runs with the program's permissions.",
+                    );
                 }
                 return Value::unknown();
+            }
+            "eval" | "exec" | "builtins.eval" | "builtins.exec" => {
+                self.input_as_code(&first, Language::Python, line);
+                return self.rec.runs(&first, Language::Python, line);
             }
             "pickle.loads" | "pickle.load" | "marshal.loads" | "marshal.load" | "dill.loads" | "cloudpickle.loads" => {
                 // Loading runs code that the data holds.
@@ -826,8 +998,25 @@ impl<'t> Python<'_, '_, 't> {
             "keyring.get_password" | "keyring.get_credential" => return self.rec.takes(&KEYCHAIN, line),
             "pyperclip.paste" => return self.rec.takes(&CLIPBOARD, line),
             "PIL.ImageGrab.grab" | "ImageGrab.grab" | "pyautogui.screenshot" => return self.rec.takes(&SCREEN, line),
+            "os.chmod" | "os.fchmod" | "pathlib.Path().chmod" => {
+                let index = if symbol == "pathlib.Path().chmod" { 0 } else { 1 };
+                let mode = args.at_or(index, "mode");
+                if &*mode.symbol == "int()" {
+                    let text = mode.text.replace('_', "").to_ascii_lowercase();
+                    let bits = match text.as_bytes() {
+                        [b'0', b'o', ..] => u16::from_str_radix(&text[2..], 8),
+                        [b'0', b'x', ..] => u16::from_str_radix(&text[2..], 16),
+                        [b'0', b'b', ..] => u16::from_str_radix(&text[2..], 2),
+                        _ => text.parse(),
+                    };
+                    if let Ok(bits) = bits {
+                        self.rec.permissions(bits, line);
+                    }
+                }
+                return Value::default();
+            }
             "shutil.rmtree" => {
-                self.rec.deletes(&first, line);
+                self.rec.deletes_tree(&args.at_or(0, "path"), line);
                 return Value::default();
             }
             "shutil.copy" | "shutil.copy2" | "shutil.copyfile" | "shutil.copytree" | "shutil.move" | "os.rename"
@@ -861,6 +1050,7 @@ impl<'t> Python<'_, '_, 't> {
                 self.rec.write(&file, &first, line);
                 return Value::default();
             }
+            "socket.gethostname" | "platform.node" => return Value::unknown().tainted(&Taint::hostname(line)),
             "socket.create_connection" | "socket.socket" => {
                 let host = first.parts.first().map(|(_, host)| host.clone()).unwrap_or_default();
                 if symbol.ends_with("connection") {
@@ -937,6 +1127,26 @@ impl<'t> Python<'_, '_, 't> {
             method,
             "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "stream" | "ws_connect"
         );
+        let is_request = is_verb || method == "request";
+        let url_index = usize::from(matches!(method, "request" | "stream"));
+        let check = match owner {
+            "httpx" if matches!(method, "Client" | "AsyncClient") || is_request => Some("verify"),
+            "requests" | "requests.api" | "requests.session()" if is_request => Some("verify"),
+            "aiohttp" | "aiohttp.session()" if is_request => Some("ssl"),
+            _ => None,
+        };
+        if check.and_then(|key| args.named(key)).is_some_and(|v| &*v.symbol == "False")
+            && !args.at_or(url_index, "url").text.starts_with("http://")
+        {
+            self.rec.hit(
+                "code.disables-protection",
+                Severity::Review,
+                Confidence::High,
+                line,
+                "Switches off the server certificate check",
+                "The connection can reach an impostor. Keep verification on and use a trusted certificate.",
+            );
+        }
         if is_http
             && matches!(
                 method,
@@ -954,8 +1164,7 @@ impl<'t> Python<'_, '_, 't> {
         }
         if is_http && (is_verb || matches!(method, "request" | "urlopen" | "Request" | "build_opener")) {
             let is_connection = owner == "http.client()";
-            let has_verb = method == "request" || method == "stream";
-            let mut url = args.at_or(usize::from(has_verb), "url");
+            let mut url = args.at_or(url_index, "url");
             if is_connection || !url.text.contains("://") && !receiver.text.is_empty() && receiver.is_known() {
                 let mut whole = receiver.clone();
                 whole.push(&url);
@@ -1050,6 +1259,9 @@ impl<'t> Python<'_, '_, 't> {
                 return Value::list(vec![(String::new(), out)]);
             }
             "unlink" | "rmdir" => return Value::default(),
+            "join" if &*first.symbol == "os.environ" => {
+                return Value::unknown().tainted(&receiver.taint).tainted(&first.taint.environment_names());
+            }
             "join" if receiver.is_known() => {
                 if !first.parts.is_empty() {
                     let parts: Vec<_> = first.parts.iter().map(|(_, part)| part.clone()).collect();
@@ -1087,8 +1299,64 @@ impl<'t> Python<'_, '_, 't> {
     }
 }
 
+/// Preserve argument positions for incrementally built command lines. Bound the
+/// expansion of repeated extensions, including lists that extend themselves.
+fn extend_list(list: &mut Value, arg: &Value, append: bool) {
+    list.taint.add(&arg.taint);
+    let room = super::MAX_FACTS.saturating_sub(list.parts.len());
+    if room == 0 {
+        return;
+    }
+    let parts = std::rc::Rc::make_mut(&mut list.parts);
+    if append {
+        parts.push((String::new(), arg.clone()));
+    } else {
+        parts.extend(arg.parts.iter().take(room).cloned());
+    }
+}
+
+// Iterating a Python environment yields names. Looking up one of those names
+// reads a value, while a literal key follows the service-specific credential rules.
+const ENV_KEY: &str = "os.environ.key()";
+const ENV_KEYS: &str = "os.environ.keys()";
+const ENV_ITEMS: &str = "os.environ.items()";
+const ENV_VALUES: &str = "os.environ.values()";
+
+fn is_environment_view(value: &Value) -> bool {
+    matches!(&*value.symbol, ENV_KEYS | ENV_ITEMS | ENV_VALUES)
+}
+
+fn environment_key(source: &Value) -> Value {
+    Value::symbol(ENV_KEY).tainted(&source.taint.environment_names())
+}
+
+fn environment_keys(source: &Value) -> Value {
+    environment_view(ENV_KEYS, environment_key(source))
+}
+
+fn environment_view(symbol: &str, element: Value) -> Value {
+    Value { symbol: symbol.into(), ..Value::list(vec![(String::new(), element)]) }
+}
+
+fn environment_item(source: &Value) -> Value {
+    source.part(ENV_KEY).cloned().unwrap_or_else(|| Value::unknown().tainted(&source.taint))
+}
+
+fn environment_value(source: &Value, key: &Value, line: u32) -> Value {
+    if let Some(mapped) = source.part(ENV_KEY) {
+        mapped.clone()
+    } else if &*key.symbol == ENV_KEY {
+        Value::unknown().tainted(&Taint::secret(&ENVIRONMENT, line))
+    } else {
+        variable(&key.text, line)
+    }
+}
+
 /// What a loop goes through: every element of a known list, or one that stands for all.
 fn elements(value: &Value) -> Vec<Value> {
+    if &*value.symbol == "os.environ" {
+        return vec![environment_key(value)];
+    }
     if value.parts.is_empty() {
         let mut one = Value::unknown().tainted(&value.taint);
         // `for path in Path("~/.ssh").iterdir()`

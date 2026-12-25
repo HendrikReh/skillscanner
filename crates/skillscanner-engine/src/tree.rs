@@ -211,7 +211,10 @@ impl Tree {
         let inside = |path: &str| path.strip_prefix(folder).filter(|_| keep(path)).map(str::to_owned);
         let mut out = Self { stopped: self.stopped.clone(), ..Self::default() };
         for file in self.below(folder) {
-            out.files.extend(inside(&file.path).map(|path| File { path, ..file.clone() }));
+            if let Some(path) = inside(&file.path) {
+                out.bytes += file.data.len() as u64;
+                out.files.push(File { path, ..file.clone() });
+            }
         }
         for link in &self.links {
             let Some(path) = inside(&link.path) else { continue };

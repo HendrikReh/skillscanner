@@ -251,8 +251,8 @@ impl Render for Remote {
             .child(h_flex().gap_2().child(self.address.fields()).child(button))
             .when(is_new, |this| {
                 let text = "Skillscanner downloads the repository with git, reads it without unpacking it into a \
-                            folder, and runs nothing. Apart from Compare and the online checks that you pick, nothing else uses the \
-                            network.";
+                            folder, and runs nothing. Everything else that uses the network also waits until you start it: \
+                            Compare, the online checks, and in “Try it out…” the download and the comparison.";
                 this.child(ui::note(text, cx))
             })
             .child(div().flex_1().min_h_0().child(self.scan.clone()))

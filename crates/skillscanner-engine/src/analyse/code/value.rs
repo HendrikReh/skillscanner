@@ -14,6 +14,8 @@ const MAX_SECRETS: usize = 6;
 pub(super) struct Value {
     pub text: String,
     pub taint: Taint,
+    /// Byte positions of unresolved values inserted into a formatted string.
+    pub interpolations: Option<Rc<Vec<(usize, Taint)>>>,
     /// What a function, module or object is, such as `os.path` or `requests.Session()`.
     pub symbol: Rc<str>,
     /// Elements of a list, or fields of an object with their names.
@@ -30,8 +32,16 @@ pub(super) struct Taint(Option<Rc<Origin>>);
 struct Origin {
     /// Secrets, with the line that reads each.
     secrets: Vec<(&'static Secret, u32)>,
+    /// A machine identifier merits a privacy review, independently of any credentials.
+    hostname: Option<u32>,
+    /// An inventory can reveal configured services without disclosing their credentials.
+    environment_names: Option<u32>,
     /// The address it was downloaded from.
     remote: Option<Rc<str>>,
+    /// First line where the program took text from its caller.
+    input: Option<u32>,
+    /// Shell quoting protects one argument, but does not validate Python expressions.
+    shell_quoted: Option<u32>,
     encoded: Encoded,
 }
 
@@ -51,8 +61,52 @@ impl Taint {
         Self(Some(Rc::new(Origin { secrets: vec![(secret, line)], ..Origin::default() })))
     }
 
+    pub fn environment_names(&self) -> Self {
+        let line = self.secrets().iter().find(|(secret, _)| **secret == ENVIRONMENT).map(|(_, line)| *line);
+        let environment_names = line.or_else(|| self.environment_names_line());
+        Self::remaining(Origin { environment_names, ..Origin::default() })
+    }
+
+    pub fn environment_names_line(&self) -> Option<u32> {
+        self.0.as_ref()?.environment_names
+    }
+
+    pub fn hostname(line: u32) -> Self {
+        Self(Some(Rc::new(Origin { hostname: Some(line), ..Origin::default() })))
+    }
+
+    pub fn hostname_line(&self) -> Option<u32> {
+        self.0.as_ref()?.hostname
+    }
+
     pub fn remote(address: &str) -> Self {
         Self(Some(Rc::new(Origin { remote: Some(address.into()), ..Origin::default() })))
+    }
+
+    pub fn input(line: u32) -> Self {
+        Self(Some(Rc::new(Origin { input: Some(line), ..Origin::default() })))
+    }
+
+    pub fn input_line(&self, language: super::Language) -> Option<u32> {
+        match language {
+            super::Language::Shell => self.0.as_ref()?.input,
+            _ => self.caller_line(),
+        }
+    }
+
+    pub fn caller_line(&self) -> Option<u32> {
+        let origin = self.0.as_ref()?;
+        origin.input.or(origin.shell_quoted)
+    }
+
+    pub fn shell_quoted(mut self) -> Self {
+        if let Some(origin) = &mut self.0
+            && origin.input.is_some()
+        {
+            let origin = Rc::make_mut(origin);
+            origin.shell_quoted = origin.input.take();
+        }
+        self
     }
 
     pub fn encoded() -> Self {
@@ -97,18 +151,42 @@ impl Taint {
         if ours.remote.is_none() {
             ours.remote.clone_from(&theirs.remote);
         }
+        ours.hostname = ours.hostname.or(theirs.hostname);
+        ours.environment_names = ours.environment_names.or(theirs.environment_names);
+        ours.input = ours.input.or(theirs.input);
+        ours.shell_quoted = ours.shell_quoted.or(theirs.shell_quoted);
         ours.encoded = ours.encoded.max(theirs.encoded);
     }
 
     /// One variable of the environment is not the whole environment.
     pub fn without_environment(&self) -> Self {
         let Some(origin) = &self.0 else { return Self::default() };
-        if !origin.secrets.iter().any(|(secret, _)| *secret == &ENVIRONMENT) {
+        if origin.environment_names.is_none() && !origin.secrets.iter().any(|(secret, _)| *secret == &ENVIRONMENT) {
             return self.clone();
         }
         let mut origin = (**origin).clone();
+        origin.environment_names = None;
         origin.secrets.retain(|(secret, _)| *secret != &ENVIRONMENT);
-        let is_empty = origin.secrets.is_empty() && origin.remote.is_none() && origin.encoded == Encoded::No;
+        Self::remaining(origin)
+    }
+
+    /// A numeric conversion removes caller-supplied syntax, while preserving other origins.
+    pub fn without_input(&self) -> Self {
+        let Some(origin) = &self.0 else { return Self::default() };
+        if origin.input.is_none() && origin.shell_quoted.is_none() {
+            return self.clone();
+        }
+        Self::remaining(Origin { input: None, shell_quoted: None, ..(**origin).clone() })
+    }
+
+    fn remaining(origin: Origin) -> Self {
+        let is_empty = origin.secrets.is_empty()
+            && origin.hostname.is_none()
+            && origin.environment_names.is_none()
+            && origin.remote.is_none()
+            && origin.input.is_none()
+            && origin.shell_quoted.is_none()
+            && origin.encoded == Encoded::No;
         Self((!is_empty).then(|| Rc::new(origin)))
     }
 }
@@ -151,6 +229,20 @@ impl Value {
     pub fn tainted(mut self, taint: &Taint) -> Self {
         self.taint.add(taint);
         self
+    }
+
+    /// Keep a bounded map for shell arguments. Without it an interpolated output
+    /// path and an unrelated request body would both inherit the same origin.
+    pub fn interpolate(&mut self, value: &Self) {
+        const MAX_INTERPOLATIONS: usize = 64;
+        for (at, _) in value.text.match_indices(UNKNOWN) {
+            let entries = self.interpolations.get_or_insert_with(Default::default);
+            if entries.len() >= MAX_INTERPOLATIONS {
+                break;
+            }
+            Rc::make_mut(entries).push((self.text.len() + at, value.taint.clone()));
+        }
+        self.push(value);
     }
 
     pub fn push(&mut self, other: &Self) {

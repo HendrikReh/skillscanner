@@ -76,6 +76,11 @@ impl Entry {
     }
 }
 
+/// What an agent reads about a skill before it opens it.
+pub(crate) fn listing(item: &Item, tree: &Tree) -> String {
+    entries(item, tree).iter().find(|entry| entry.folder.is_empty()).map(Entry::listing).unwrap_or_default()
+}
+
 /// All skills, commands and subagents of an item.
 pub(crate) fn entries(item: &Item, tree: &Tree) -> Vec<Entry> {
     // A repository or an archive can be called anything, and the folder of a plugin is often its version.

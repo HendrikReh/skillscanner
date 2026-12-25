@@ -15,15 +15,17 @@ use gpui_kit::{
     *,
 };
 use skillscanner_api::{
-    ActionKind, Decision, Evaluation, EvaluationRequest, Finding, Item, ItemKind, ItemReport, Lookup, Report, Rule,
-    ScanRequest, Severity, Source, visible,
+    ActionKind, Benefit, Decision, Evaluation, EvaluationRequest, Finding, Item, ItemKind, ItemReport, Lookup, Report,
+    Rule, ScanRequest, Severity, Source, Trial, TrialRequest, visible,
 };
 
 use crate::{
     engine::{Running, Shared},
     model::{Paths, agent_label, count, request_for},
     online::Ask,
-    quality, ui,
+    quality,
+    trial::{self, Tried, Try},
+    ui,
 };
 
 /// Longer lists start folded.
@@ -36,6 +38,8 @@ pub struct ReportPane {
     engine: Shared,
     shown: Option<Shown>,
     quality: Option<Quality>,
+    trial: Option<Box<Trial>>,
+    benefit: Option<Box<Benefit>>,
     /// What the user has opened.
     open: HashSet<SharedString>,
     rules: Rc<Vec<Rule>>,
@@ -63,6 +67,9 @@ enum Quality {
     Failed(SharedString),
 }
 
+/// These items have changed, because a trial has found something.
+pub struct Changed(pub Report);
+
 /// The user wants to compare this item with its repository.
 pub struct Compare(pub Item);
 
@@ -72,10 +79,12 @@ pub struct Act(pub ActionKind, pub Vec<Item>);
 impl EventEmitter<Compare> for ReportPane {}
 impl EventEmitter<Act> for ReportPane {}
 impl EventEmitter<Ask> for ReportPane {}
+impl EventEmitter<Try> for ReportPane {}
+impl EventEmitter<Changed> for ReportPane {}
 
 impl ReportPane {
     pub fn new(engine: Shared, rules: Rc<Vec<Rule>>, paths: Paths) -> Self {
-        Self { engine, shown: None, quality: None, open: HashSet::new(), rules, paths }
+        Self { engine, shown: None, quality: None, trial: None, benefit: None, open: HashSet::new(), rules, paths }
     }
 
     pub fn show(&mut self, source: &Source, report: Arc<Report>, items: Vec<usize>, cx: &mut Context<Self>) {
@@ -84,14 +93,44 @@ impl ReportPane {
         let new = Shown { report, items, request };
         let is_same = self.shown.as_ref().is_some_and(|old| {
             let (old, new) = (old.first(), new.first());
-            old.item.id == new.item.id && old.content_hash == new.content_hash
+            old.item.id == new.item.id && old.content_hash == new.content_hash && old.item.origin == new.item.origin
         });
         if !is_same {
             self.open.clear();
-            self.quality = None;
+            (self.quality, self.trial, self.benefit) = (None, None, None);
         }
         self.shown = Some(new);
         cx.notify();
+    }
+
+    /// Shows what came out of a trial, unless the user is looking at something else by now.
+    pub fn show_tried(&mut self, ask: &Try, tried: Tried, cx: &mut Context<Self>) {
+        let Some(shown) = &self.shown else { return };
+        let is_same = shown.first().item.id == ask.items[0].id;
+        match tried {
+            Tried::Benefit(benefit) => {
+                if ask.version.matches(shown.first()) && ask.version.matches(&benefit.report) {
+                    self.benefit = Some(benefit);
+                }
+            }
+            Tried::Trial(trial) => {
+                let new = |item: &Item| ItemReport { item: item.clone(), ..trial.report.clone() };
+                let items = ask.items.iter().map(new).collect();
+                cx.emit(Changed(Report { items, ..Report::clone(&shown.report) }));
+                self.trial = (is_same && shown.first().content_hash == trial.report.content_hash).then_some(trial);
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn benefit(&self) -> Option<&Benefit> {
+        self.benefit.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn trial(&self) -> Option<&Trial> {
+        self.trial.as_deref()
     }
 
     fn evaluate(&mut self, cx: &mut Context<Self>) {
@@ -307,6 +346,13 @@ impl Render for ReportPane {
             let ask = Ask { name: item.name.clone(), request: request.clone() };
             let online = Button::new("online").small().outline().label("Check online…");
             buttons.push(online.on_click(cx.listener(move |_, _, _, cx| cx.emit(ask.clone()))));
+            let ask = Try {
+                items: places.iter().map(|item| Item::clone(item)).collect(),
+                decision: report.decision,
+                request: trial_request(request.clone()),
+                version: report.into(),
+            };
+            buttons.push(trial::button().on_click(cx.listener(move |_, _, _, cx| cx.emit(ask.clone()))));
         }
         let is_refused = report.decision == Decision::Block && !item.install_for.is_empty();
         v_flex()
@@ -324,6 +370,8 @@ impl Render for ReportPane {
                 this.child(ui::note("Skillscanner does not install items with strong evidence of harm.", cx))
             })
             .when(!report.lookups.is_empty(), |this| this.child(Self::lookups(&report.lookups, cx)))
+            .children(self.trial.as_ref().map(|trial| trial::trial(trial, cx)))
+            .children(self.benefit.as_ref().map(|benefit| trial::benefit(benefit, cx)))
             .children(self.quality(cx))
             .child(ui::panel(cx).child(ui::section("What it can do")).map(|this| {
                 if abilities.is_empty() {
@@ -353,6 +401,18 @@ impl Render for ReportPane {
                 ))
             })
             .child(self.coverage(report, cx))
+    }
+}
+
+/// The first item stands for all. They are the same folder.
+fn trial_request(ScanRequest { source, mut items, .. }: ScanRequest) -> TrialRequest {
+    items.truncate(1);
+    match source {
+        Source::Items { mut ids } => {
+            ids.truncate(1);
+            TrialRequest { source: Source::Items { ids }, item: None }
+        }
+        source => TrialRequest { source, item: items.pop() },
     }
 }
 

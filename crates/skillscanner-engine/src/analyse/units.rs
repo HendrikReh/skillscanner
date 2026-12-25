@@ -247,10 +247,27 @@ pub(super) fn in_page(text: &str) -> Vec<Block> {
     out
 }
 
+/// Some Python examples show how to launch a script. Only switch parsers
+/// when every substantive line is a direct command, so mixed code stays visible.
+fn python_commands(code: &str) -> bool {
+    let mut lines = code.lines().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('#')).peekable();
+    lines.peek().is_some()
+        && lines.all(|line| {
+            let mut words = line.split_ascii_whitespace();
+            matches!(words.next(), Some("python" | "python3"))
+                && words.next().is_some_and(|path| {
+                    path.ends_with(".py")
+                        && !path.starts_with(['-', '/'])
+                        && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+                })
+        })
+}
+
 fn fenced(tag: &str, code: &str, line: u32) -> Vec<Block> {
     let is_session = code.lines().any(|line| line.trim_start().starts_with("$ "));
     let language = match tag.trim_end_matches('!') {
         "bash" | "sh" | "shell" | "zsh" | "console" | "shell-session" | "terminal" | "shellscript" => Language::Shell,
+        "python" | "py" | "python3" if python_commands(code) => Language::Shell,
         "python" | "py" | "python3" => Language::Python,
         "js" | "javascript" | "mjs" | "cjs" | "node" | "jsx" => Language::JavaScript,
         "ts" | "typescript" => Language::TypeScript,
@@ -388,6 +405,22 @@ mod tests {
                 (Language::Shell, 23, "rm x\n".into()),
             ]
         );
+    }
+
+    #[test]
+    fn python_fences_can_hold_command_lines() {
+        let commands = "# Examples\npython demo.py -p daily\npython3 ./notes.py --format text\n";
+        let block = fenced("python", commands, 4).remove(0);
+        assert_eq!((block.language, block.line, block.code.as_str()), (Language::Shell, 4, commands));
+        for code in [
+            "python = 'demo.py'\nprint(python)",
+            "python demo.py\nexec(input())",
+            "python = demo.py",
+            "python -m",
+            "print('python demo.py')",
+        ] {
+            assert_eq!(fenced("py", code, 1)[0].language, Language::Python, "{code}");
+        }
     }
 
     #[test]
