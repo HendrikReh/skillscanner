@@ -6,8 +6,8 @@ use std::{
 };
 
 use skillscanner_api::{
-    AbilityKind, Agent, Decision, Item, ItemChange, ItemReport, Location, RemoteSource, Report, ResolvedSource, Source,
-    visible,
+    AbilityKind, Agent, Decision, Item, ItemChange, ItemReport, Location, RemoteSource, Report, ResolvedSource,
+    ScanRequest, Source, visible,
 };
 
 /// One line of a list. The same item in several agents is one line.
@@ -153,6 +153,40 @@ pub fn source_of(scanned: &Source, report: &Report, item: &Item) -> Option<Sourc
         }
         _ => None,
     }
+}
+
+/// What to ask for to look at these items again, without online checks. They are the same folder for
+/// each of their agents.
+pub fn request_for(scanned: &Source, report: &Report, items: &[&Item]) -> Option<ScanRequest> {
+    let ids = items.iter().map(|item| item.id.clone()).collect();
+    match scanned {
+        Source::Installed(_) => Some(Source::Items { ids }.into()),
+        _ => Some(ScanRequest { items: ids, ..source_of(scanned, report, items.first()?)?.into() }),
+    }
+}
+
+/// The same for everything that was scanned.
+pub fn request_for_all(scanned: &Source, report: &Report) -> ScanRequest {
+    match (scanned, report.items.first()) {
+        (Source::Remote(_), Some(first)) => source_of(scanned, report, &first.item),
+        _ => None,
+    }
+    .unwrap_or_else(|| scanned.clone())
+    .into()
+}
+
+/// Puts newer reports of some items in the place of the old ones.
+pub fn updated(mut report: Report, new: Report) -> Report {
+    for new in new.items {
+        if let Some(old) = report.items.iter_mut().find(|old| old.item.id == new.item.id) {
+            *old = new;
+        }
+    }
+    report.summary.clear();
+    for item in &report.items {
+        *report.summary.entry(item.decision).or_default() += 1;
+    }
+    report
 }
 
 /// Whether the report does not describe what is on the disk now.
@@ -307,6 +341,7 @@ mod tests {
             content_hash: hash.into(),
             acceptance_expired: false,
             coverage: Coverage::default(),
+            lookups: Vec::new(),
         });
         Report {
             api_version: 0,
@@ -350,6 +385,27 @@ mod tests {
             source_of(&Source::Installed(InventoryQuery::default()), &report(Vec::new(), None), &at("/a")),
             None
         );
+    }
+
+    #[test]
+    fn single_items_can_be_checked_again() {
+        let (a, b) = (item("1", "a", Agent::Claude, "/h/x/a", None), item("2", "a", Agent::Codex, "/h/x/b", None));
+        let whole = report(vec![(a.clone(), "x"), (b.clone(), "x")], None);
+        let installed = Source::Installed(InventoryQuery::default());
+        let ids = || vec!["1".to_owned(), "2".to_owned()];
+        let found = request_for(&installed, &whole, &[&a, &b]);
+        assert_eq!(found, Some(Source::Items { ids: ids() }.into()));
+        assert_eq!(request_for_all(&installed, &whole), installed.into());
+        let folder = Source::Local { paths: vec!["/h/x".into()] };
+        let found = request_for(&folder, &whole, &[&a, &b]);
+        assert_eq!(found, Some(ScanRequest { items: ids(), ..folder.into() }));
+
+        let mut new = report(vec![(b, "x")], None);
+        new.items[0].decision = Decision::Block;
+        let whole = updated(whole, new);
+        let decisions: Vec<_> = whole.items.iter().map(|item| item.decision).collect();
+        assert_eq!(decisions, [Decision::Pass, Decision::Block]);
+        assert_eq!(whole.summary, [(Decision::Pass, 1), (Decision::Block, 1)].into());
     }
 
     #[test]

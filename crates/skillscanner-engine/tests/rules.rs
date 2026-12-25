@@ -347,7 +347,7 @@ fn engine() -> LocalEngine {
 fn rules(folder: &Path) -> BTreeSet<String> {
     let engine = engine();
     let source = Source::Local { paths: vec![folder.to_string_lossy().into_owned()] };
-    let job = engine.start_scan(ScanRequest { source }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(source)).unwrap();
     let mut seen = 0;
     loop {
         for event in engine.events(job, seen, Duration::from_secs(60)).unwrap() {
@@ -403,7 +403,11 @@ fn links() {
 
 #[test]
 fn no_rule_is_untested() {
+    // These need a server. The tests of the online checks have one.
+    const ONLINE: [&str; 4] =
+        ["ai.concern", "supply.known-malware", "supply.known-vulnerability", "supply.past-malware"];
     let listed: Vec<String> = engine().capabilities().rules.into_iter().map(|rule| rule.id).collect();
-    let tested: BTreeSet<&str> = CASES.iter().map(|case| case.0).chain(ELSEWHERE.iter().map(|rule| rule.0)).collect();
+    let elsewhere = ELSEWHERE.iter().map(|rule| rule.0).chain(ONLINE);
+    let tested: BTreeSet<&str> = CASES.iter().map(|case| case.0).chain(elsewhere).collect();
     assert_eq!(tested.into_iter().collect::<Vec<_>>(), listed);
 }

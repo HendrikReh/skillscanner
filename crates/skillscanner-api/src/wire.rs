@@ -8,8 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, ActionPlan, ActionRequest, Capabilities, CompareRequest, Comparison, Contents, Error, Event, History,
-    Inventory, InventoryQuery, JobId, RemoteSource, Report, ResolvedSource, ScanRequest,
+    Action, ActionPlan, ActionRequest, Capabilities, CompareRequest, Comparison, Contents, Error, Evaluation,
+    EvaluationRequest, Event, History, Inventory, InventoryQuery, JobId, RemoteSource, Report, ResolvedSource,
+    ScanRequest,
 };
 
 /// Every call of the [`Engine`](crate::Engine).
@@ -26,6 +27,7 @@ pub enum Request {
     Resolve(RemoteSource),
     StartScan(ScanRequest),
     StartCompare(CompareRequest),
+    StartEvaluation(EvaluationRequest),
     /// The service may answer earlier than asked, with no events.
     Events {
         job: JobId,
@@ -35,6 +37,7 @@ pub enum Request {
     Cancel(JobId),
     Report(JobId),
     Comparison(JobId),
+    Evaluation(JobId),
     StartAction(ActionRequest),
     Plan(JobId),
     Apply(JobId),
@@ -53,6 +56,7 @@ pub enum Answer {
     Events(Vec<Event>),
     Report(Box<Report>),
     Comparison(Box<Comparison>),
+    Evaluation(Box<Evaluation>),
     Plan(Box<ActionPlan>),
     Action(Box<Action>),
     History(History),

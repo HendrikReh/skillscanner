@@ -14,8 +14,9 @@ use std::{
 
 use skillscanner_api::{
     API_VERSION, Action, ActionPlan, ActionRequest, Agent, Capabilities, CompareRequest, CompareWith, Comparison,
-    Contents, Decision, Engine, Error, Event, EventKind, History, Inventory, InventoryQuery, Item, ItemKind,
-    ItemReport, JobId, Pointer, Problem, RemoteSource, Report, ResolvedSource, ScanRequest, Source, Status, Version,
+    Contents, Decision, Engine, Error, Evaluation, EvaluationRequest, Event, EventKind, History, Inventory,
+    InventoryQuery, Item, ItemEvaluation, ItemKind, ItemReport, JobId, OnlineCheck, Pointer, Problem, RemoteSource,
+    Report, ResolvedSource, ScanRequest, Source, Status, Version,
 };
 
 use crate::{
@@ -24,14 +25,16 @@ use crate::{
     analyse::{CHECKS, STACK},
     compare::{Side, compare},
     components::Components,
-    config,
+    config, evaluate,
     git::{Repository, checked, is_commit, repository_name},
     marketplace::{MARKETPLACES, Offer, Place},
+    online::{Memory, Online, Reviews},
     policy::Policy,
     rules,
     scan::{describe, read, read_local, report, scan},
     split::{Part, Split, has_manifest, part, split, tree_offers},
     store::Store,
+    tree::Tree,
     watch::watch,
 };
 
@@ -40,12 +43,18 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FINISHED_JOBS: usize = 20;
 /// Items that are read at the same time. Each can need a lot of memory.
 const MAX_WORKERS: usize = 6;
+/// Every review by an AI costs money, so nobody should start hundreds by mistake.
+const MAX_AI_ITEMS: usize = 10;
+/// Usual names of the license of a repository.
+const LICENSES: [&str; 5] = ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "COPYING"];
 
 /// Reads the config file and the policy again for every request, so that a change counts at once.
 pub struct LocalEngine {
     files: Files,
     is_offline: bool,
     jobs: Mutex<Jobs>,
+    reviews: Reviews,
+    memory: Memory,
 }
 
 /// What the user can change while the engine is running.
@@ -77,6 +86,9 @@ pub(crate) struct Job {
     changed: Condvar,
     pub cancel: AtomicBool,
     policy: Policy,
+    /// The permission to use the network, while the job runs. Most jobs never have one.
+    online: Mutex<Option<Arc<Online>>>,
+    memory: Memory,
     /// It goes on until nobody is interested any more.
     is_watch: bool,
 }
@@ -94,6 +106,7 @@ struct State {
 enum Done {
     Scan(Box<Report>),
     Compare(Box<Comparison>),
+    Evaluate(Box<Evaluation>),
     Action(Arc<Planned>),
     Watch,
 }
@@ -111,7 +124,13 @@ impl LocalEngine {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let last = u64::try_from(now.as_millis()).unwrap_or_default();
         let jobs = Mutex::new(Jobs { last, known: BTreeMap::new() });
-        Self { files: Files { locations, config: None, policy: None }, is_offline: false, jobs }
+        Self {
+            files: Files { locations, config: None, policy: None },
+            is_offline: false,
+            jobs,
+            reviews: Reviews::default(),
+            memory: Memory::default(),
+        }
     }
 
     /// Reads these files instead of the usual ones. Unlike those, they must exist.
@@ -141,20 +160,33 @@ impl LocalEngine {
         }
     }
 
-    fn check_online(&self) -> Result<(), Error> {
-        if self.is_offline {
-            return Err(Error::InvalidRequest("This needs the network, but offline mode is on.".into()));
+    /// The only place where a job gets the permission to use the network.
+    /// `only`: how many items of it are wanted, if not all.
+    fn online(&self, source: &Source, only: usize, checks: &[OnlineCheck]) -> Result<Option<Online>, Error> {
+        if checks.contains(&OnlineCheck::Ai) {
+            let is_much = match source {
+                Source::Installed(_) if only == 0 => true,
+                Source::Items { ids } if only == 0 => ids.len() > MAX_AI_ITEMS,
+                _ => only > MAX_AI_ITEMS,
+            };
+            if is_much {
+                return Err(too_many_for_ai());
+            }
         }
-        Ok(())
+        let is_needed = matches!(source, Source::Remote(_)) || !checks.is_empty();
+        let online = is_needed.then(|| Online::new(self.is_offline, checks)).transpose()?;
+        Ok(online.map(|online| online.remembering(&self.reviews, &self.memory)))
     }
 
     fn start(
         &self,
+        online: Option<Online>,
         work: impl FnOnce(&Job, &Locations) -> Result<Done, Error> + Send + 'static,
     ) -> Result<JobId, Error> {
         let locations = self.files.locations()?;
         let policy = self.files.policy(&locations)?;
-        self.start_job(Job { policy, ..Job::default() }, move |job| work(job, &locations))
+        let online = Mutex::new(online.map(Arc::new));
+        self.start_job(Job { policy, online, ..Job::default() }, move |job| work(job, &locations))
     }
 
     fn start_job(
@@ -162,13 +194,15 @@ impl LocalEngine {
         job: Job,
         work: impl FnOnce(&Job) -> Result<Done, Error> + Send + 'static,
     ) -> Result<JobId, Error> {
-        let job = Arc::new(job);
+        let job = Arc::new(Job { memory: self.memory.clone(), ..job });
         let id = lock(&self.jobs).add(job.clone());
         let running = job.clone();
         let run = move || {
             let job = running;
             let result = catch_unwind(AssertUnwindSafe(|| work(&job)))
                 .unwrap_or_else(|_| Err(Error::Internal("the scan crashed".into())));
+            // Closes the connections.
+            lock(&job.online).take();
             lock(&job.state).result = Some(result);
             job.send(EventKind::Finished);
         };
@@ -237,25 +271,37 @@ impl Engine for LocalEngine {
     fn start_scan(&self, request: ScanRequest) -> Result<JobId, Error> {
         match &request.source {
             Source::Local { paths } => check_paths(paths)?,
-            Source::Remote(_) => self.check_online()?,
-            Source::Installed(_) | Source::Items { .. } => {}
+            Source::Installed(_) | Source::Items { .. } | Source::Remote(_) => {}
             Source::Skill { agent: Agent::Claude, .. } => {}
             Source::Skill { agent, .. } => {
                 let message = format!("It is not known what {} loads for the name of a skill.", agent.label());
                 return Err(Error::InvalidRequest(message));
             }
         }
-        self.start(|job, locations| Ok(Done::Scan(Box::new(job.scan(locations, request.source)?))))
+        let ScanRequest { source, items, online } = request;
+        let online = self.online(&source, items.len(), &online)?;
+        self.start(online, move |job, locations| Ok(Done::Scan(Box::new(job.scan(locations, source, &items)?))))
+    }
+
+    fn start_evaluation(&self, request: EvaluationRequest) -> Result<JobId, Error> {
+        match &request.source {
+            Source::Local { paths } => check_paths(paths)?,
+            Source::Installed(_) | Source::Items { .. } | Source::Remote(_) => {}
+            Source::Skill { .. } => {
+                return Err(Error::InvalidRequest("Name the items to evaluate, not what an agent calls them.".into()));
+            }
+        }
+        let online = self.online(&request.source, 0, &[])?;
+        self.start(online, |job, locations| Ok(Done::Evaluate(Box::new(job.evaluate(locations, request)?))))
     }
 
     fn start_compare(&self, request: CompareRequest) -> Result<JobId, Error> {
-        self.check_online()?;
-        self.start(|job, locations| Ok(Done::Compare(Box::new(job.compare(locations, request)?))))
+        let online = Online::new(self.is_offline, &[])?;
+        self.start(Some(online), |job, locations| Ok(Done::Compare(Box::new(job.compare(locations, request)?))))
     }
 
     fn resolve(&self, source: &RemoteSource) -> Result<ResolvedSource, Error> {
-        self.check_online()?;
-        Repository::resolve(source, &AtomicBool::new(false))
+        Repository::resolve(&Online::new(self.is_offline, &[])?, source, &AtomicBool::new(false))
     }
 
     fn events(&self, id: JobId, after: u64, wait: Duration) -> Result<Vec<Event>, Error> {
@@ -289,15 +335,32 @@ impl Engine for LocalEngine {
         }
     }
 
-    fn start_action(&self, request: ActionRequest) -> Result<JobId, Error> {
-        if let ActionRequest::Install { source, .. } = &request {
-            match source {
-                Source::Remote(_) => self.check_online()?,
-                Source::Local { paths } if paths.len() == 1 => check_paths(paths)?,
-                _ => return Err(Error::InvalidRequest("Name one repository, folder or file to install from.".into())),
-            }
+    fn evaluation(&self, id: JobId) -> Result<Evaluation, Error> {
+        match lock(&self.job(id)?.state).result.clone().unwrap_or(Err(Error::NotFinished))? {
+            Done::Evaluate(evaluation) => Ok(*evaluation),
+            _ => Err(Error::InvalidRequest("This job is not an evaluation.".into())),
         }
-        self.start(|job, locations| {
+    }
+
+    fn start_action(&self, request: ActionRequest) -> Result<JobId, Error> {
+        let online = match &request {
+            ActionRequest::Install { source, online, .. } => {
+                match source {
+                    Source::Remote(_) => {}
+                    Source::Local { paths } if paths.len() == 1 => check_paths(paths)?,
+                    _ => {
+                        let message = "Name one repository, folder or file to install from.";
+                        return Err(Error::InvalidRequest(message.into()));
+                    }
+                }
+                self.online(source, 1, online)?
+            }
+            ActionRequest::Approve { item, online, .. } => {
+                self.online(&Source::Items { ids: vec![item.clone()] }, 1, online)?
+            }
+            _ => None,
+        };
+        self.start(online, |job, locations| {
             let prepared = job.prepare(locations, request)?;
             Ok(Done::Action(Arc::new(Planned { plan: prepared.plan.clone(), prepared: Mutex::new(Some(prepared)) })))
         })
@@ -342,37 +405,54 @@ impl Job {
         (state.seen, state.asked.map(|asked| asked.elapsed()))
     }
 
-    fn scan(&self, locations: &Locations, source: Source) -> Result<Report, Error> {
+    /// `only`: the items that are wanted, or none for all.
+    fn scan(&self, locations: &Locations, source: Source, only: &[String]) -> Result<Report, Error> {
+        let is_wanted = |found: &Found| is_wanted(&found.item, only);
         match source {
             Source::Installed(query) => {
                 let mut discovery = discover(locations, &query, &self.cancel);
                 let left_out = select(&mut discovery, &query);
-                let Discovery { found, problems, moved, not_searched, .. } = discovery;
+                let Discovery { mut found, problems, moved, not_searched, .. } = discovery;
+                found.retain(is_wanted);
                 let items = self.scan_all(found, &self.policy);
                 Ok(Report { left_out, problems, moved, not_searched, ..self.finish(items) })
             }
             Source::Items { ids } => {
                 let mut found = actions::installed(locations);
-                found.retain(|found| ids.contains(&found.item.id));
+                found.retain(|found| ids.contains(&found.item.id) && is_wanted(found));
                 Ok(self.finish(self.scan_all(found, &self.policy)))
             }
             Source::Skill { name, project, .. } => {
                 let project = project.map(PathBuf::from);
-                let Discovery { found, problems, not_searched, .. } =
+                let Discovery { mut found, problems, not_searched, .. } =
                     claude::used(locations, &name, project, &self.cancel);
+                found.retain(is_wanted);
                 let items = self.scan_all(found, &self.policy);
                 Ok(Report { problems, not_searched, ..self.finish(items) })
             }
-            Source::Local { paths } => self.scan_local(&paths),
-            Source::Remote(source) => self.scan_remote(&source),
+            Source::Local { paths } => self.scan_local(&paths, only),
+            Source::Remote(source) => self.scan_remote(&source, only),
         }
     }
 
-    fn scan_local(&self, paths: &[String]) -> Result<Report, Error> {
+    fn scan_local(&self, paths: &[String], only: &[String]) -> Result<Report, Error> {
         let mut items = Vec::new();
         let mut elsewhere = Vec::new();
         let mut problems = Vec::new();
-        for path in distinct(paths) {
+        let paths = distinct(paths);
+        if self.is_reviewed() && paths.len() > 1 {
+            // Before the first review is paid for.
+            let splits = paths.iter().filter_map(|path| {
+                let tree = read_local(path, &self.cancel).ok()?;
+                let root = path.to_string_lossy();
+                let parts = split(&tree, &name_of(path), "").parts;
+                Some(parts.iter().filter(|part| is_wanted(&describe(part, &root, None), only)).count())
+            });
+            if splits.sum::<usize>() > MAX_AI_ITEMS {
+                return Err(too_many_for_ai());
+            }
+        }
+        for path in paths {
             if self.is_cancelled() {
                 break;
             }
@@ -380,7 +460,7 @@ impl Job {
             match read_local(&path, &self.cancel) {
                 Ok(tree) => {
                     let split = split(&tree, &name_of(&path), "");
-                    self.scan_parts(split, &root, None, &mut items, &mut elsewhere);
+                    self.scan_parts(split, only, &root, None, &mut items, &mut elsewhere)?;
                 }
                 Err(error) => {
                     problems.push(Problem { path: root.into(), message: format!("could not be opened: {error}") });
@@ -395,14 +475,14 @@ impl Job {
         }
     }
 
-    fn scan_remote(&self, source: &RemoteSource) -> Result<Report, Error> {
+    fn scan_remote(&self, source: &RemoteSource, only: &[String]) -> Result<Report, Error> {
         let (split, commit) = match self.split_remote(source) {
             Err(_) if self.is_cancelled() => return Ok(self.finish(Vec::new())),
             result => result?,
         };
         let mut items = Vec::new();
         let mut elsewhere = Vec::new();
-        self.scan_parts(split, &commit.url, Some(&commit), &mut items, &mut elsewhere);
+        self.scan_parts(split, only, &commit.url, Some(&commit), &mut items, &mut elsewhere)?;
         Ok(Report { elsewhere, commit: Some(commit), ..self.finish(items) })
     }
 
@@ -412,7 +492,7 @@ impl Job {
         let only = commit.path.as_ref().map(|path| format!("{path}/")).unwrap_or_default();
         let folders: Vec<&str> = match &commit.path {
             // A marketplace can add hooks to a plugin, so its files count as well.
-            Some(path) => MARKETPLACES.into_iter().chain([path.as_str()]).collect(),
+            Some(path) => MARKETPLACES.into_iter().chain(LICENSES).chain([path.as_str()]).collect(),
             None => Vec::new(),
         };
         let tree = repository.tree(&folders, &self.cancel);
@@ -430,14 +510,14 @@ impl Job {
                 actions::guard(locations, agent, &program, &arguments)
             }
             ActionRequest::Undo { action } => actions::undo(locations, action),
-            ActionRequest::Approve { item, reason } => {
+            ActionRequest::Approve { item, reason, online: _ } => {
                 let mut found = actions::installed(locations);
                 found.retain(|found| found.item.id == item);
                 let report = self.scan_all(found, &self.policy).pop();
                 let report = report.ok_or_else(|| format!("No installed item has the ID {item}."));
                 report.and_then(|report| actions::approve(report, &reason))
             }
-            ActionRequest::Install { source, item, agent } => {
+            ActionRequest::Install { source, item, agent, online: _ } => {
                 return self.prepare_install(locations, source, item, agent);
             }
         }
@@ -488,8 +568,9 @@ impl Job {
         let item = describe(&part, &root, commit.as_ref());
         self.send(EventKind::Started { items: 1 });
         self.send(EventKind::ItemStarted { index: 0, id: item.id.clone(), name: item.name.clone() });
-        let mut checked = report(item, &part.tree, part.components, false, &self.cancel);
-        self.policy.apply(&mut checked);
+        let online = self.online();
+        let mut checked = report(item, &part.tree, part.components, false, online.as_deref(), &self.cancel);
+        self.complete(&mut checked, &self.policy);
         self.send(EventKind::ItemFinished { index: 0, decision: checked.decision });
         if self.is_cancelled() {
             return invalid("It was stopped.");
@@ -499,33 +580,156 @@ impl Job {
     }
 
     fn fetch(&self, source: &RemoteSource) -> Result<Repository, Error> {
+        let online = self.online().ok_or_else(|| Error::Internal("the job may not use the network".into()))?;
         self.send(EventKind::Fetching { url: source.url.clone() });
-        Repository::fetch(source, &self.cancel)
+        Repository::fetch(&online, source, &self.cancel)
+    }
+
+    fn online(&self) -> Option<Arc<Online>> {
+        lock(&self.online).clone()
+    }
+
+    /// Adds what is known from outside the item, and what the user thinks of it.
+    fn complete(&self, report: &mut ItemReport, policy: &Policy) {
+        self.memory.add_to(report, false);
+        policy.apply(report);
+    }
+
+    /// Whether an AI looks at each item, which costs money.
+    fn is_reviewed(&self) -> bool {
+        self.online().is_some_and(|online| online.has(OnlineCheck::Ai))
     }
 
     fn scan_parts(
         &self,
         split: Split,
+        only: &[String],
         root: &str,
         commit: Option<&ResolvedSource>,
         items: &mut Vec<ItemReport>,
         elsewhere: &mut Vec<Pointer>,
-    ) {
+    ) -> Result<(), Error> {
+        let mut parts: Vec<_> = split.parts.into_iter().map(|part| (describe(&part, root, commit), part)).collect();
+        parts.retain(|(item, _)| is_wanted(item, only));
+        let online = self.online();
+        if self.is_reviewed() && items.len() + parts.len() > MAX_AI_ITEMS {
+            return Err(too_many_for_ai());
+        }
         elsewhere.extend(split.elsewhere);
-        self.send(EventKind::Started { items: items.len() + split.parts.len() });
-        for part in split.parts {
+        self.send(EventKind::Started { items: items.len() + parts.len() });
+        for (item, part) in parts {
             // The first one shows that the tree was not read to its end.
             if self.is_cancelled() && !items.is_empty() {
                 break;
             }
             let index = items.len();
-            let item = describe(&part, root, commit);
             self.send(EventKind::ItemStarted { index, id: item.id.clone(), name: item.name.clone() });
-            let mut item = report(item, &part.tree, part.components, false, &self.cancel);
-            self.policy.apply(&mut item);
+            let mut item = report(item, &part.tree, part.components, false, online.as_deref(), &self.cancel);
+            self.complete(&mut item, &self.policy);
             self.send(EventKind::ItemFinished { index, decision: item.decision });
             items.push(item);
         }
+        Ok(())
+    }
+
+    fn evaluate(&self, locations: &Locations, request: EvaluationRequest) -> Result<Evaluation, Error> {
+        let EvaluationRequest { source, items: only } = request;
+        let mut out = Evaluation {
+            api_version: API_VERSION,
+            engine_version: VERSION.into(),
+            items: Vec::new(),
+            skipped: 0,
+            compared_with: 0,
+            problems: Vec::new(),
+            commit: None,
+            elsewhere: Vec::new(),
+            cancelled: false,
+        };
+        // Things to read, each with the license around it.
+        let mut parts: Vec<(Item, Tree, Option<String>)> = Vec::new();
+        let mut wanted: Vec<Found> = Vec::new();
+        let mut add = |split: Split, root: &str, commit: Option<&ResolvedSource>, elsewhere: &mut Vec<Pointer>| {
+            let around: Vec<_> =
+                split.parts.iter().map(|part| split.license_around(&part.folder).map(str::to_owned)).collect();
+            elsewhere.extend(split.elsewhere);
+            parts.extend(split.parts.into_iter().zip(around).map(|(part, license)| {
+                let item = describe(&part, root, commit);
+                (item, part.tree, license)
+            }));
+        };
+        let query = InventoryQuery::default();
+        let mut installed = discover(locations, &query, &self.cancel);
+        select(&mut installed, &query);
+        match source {
+            Source::Installed(query) => {
+                let mut discovery = discover(locations, &query, &self.cancel);
+                select(&mut discovery, &query);
+                (wanted, out.problems) = (discovery.found, discovery.problems);
+            }
+            Source::Items { ids } => {
+                wanted = actions::installed(locations);
+                wanted.retain(|found| ids.contains(&found.item.id));
+            }
+            Source::Local { paths } => {
+                for path in distinct(&paths) {
+                    let root = path.to_string_lossy();
+                    match read_local(&path, &self.cancel) {
+                        Ok(tree) => add(split(&tree, &name_of(&path), ""), &root, None, &mut out.elsewhere),
+                        Err(error) => {
+                            let message = format!("could not be opened: {error}");
+                            out.problems.push(Problem { path: root.into(), message });
+                        }
+                    }
+                }
+            }
+            Source::Remote(source) => match self.split_remote(&source) {
+                Err(_) if self.is_cancelled() => {}
+                result => {
+                    let (split, commit) = result?;
+                    add(split, &commit.url, Some(&commit), &mut out.elsewhere);
+                    out.commit = Some(commit);
+                }
+            },
+            Source::Skill { .. } => return Err(Error::InvalidRequest("Name the items to evaluate.".into())),
+        }
+        if parts.is_empty()
+            && wanted.is_empty()
+            && let Some(Problem { path, message }) = out.problems.first()
+        {
+            return Err(Error::InvalidRequest(format!("{path} {message}")));
+        }
+        parts.retain(|(item, ..)| is_wanted(item, &only));
+        wanted.retain(|found| is_wanted(&found.item, &only));
+        let count = parts.len() + wanted.len();
+        self.send(EventKind::Started { items: count });
+        // Everything that an agent has at hand, whatever the user asked about.
+        let known = self.in_parallel(installed.found, |_, found| {
+            evaluate::Installed::read(&found.item, &read(&found, &self.cancel))
+        });
+        let known = evaluate::Installed::new(known.into_iter().flatten().collect());
+        out.compared_with = known.len();
+        let first = parts.len();
+        let judge = |index: usize, item: Item, tree: &Tree, license: Option<&str>| -> Option<ItemEvaluation> {
+            self.send(EventKind::ItemStarted { index, id: item.id.clone(), name: item.name.clone() });
+            let evaluation = evaluate::evaluate(item, tree, license, &known, &self.cancel);
+            if self.is_cancelled() {
+                return None;
+            }
+            self.send(EventKind::ItemEvaluated { index, grade: evaluation.as_ref().map(ItemEvaluation::grade) });
+            evaluation
+        };
+        let new = self.in_parallel(parts, |index, (item, tree, license)| judge(index, item, &tree, license.as_deref()));
+        let old = self.in_parallel(wanted, |index, found| {
+            let tree = read(&found, &self.cancel);
+            judge(first + index, found.item, &tree, None)
+        });
+        // Without those that were not read in time.
+        let is_read = |event: &&Event| matches!(event.kind, EventKind::ItemEvaluated { .. });
+        let read = lock(&self.state).events.iter().filter(is_read).count();
+        out.items = new.into_iter().chain(old).flatten().collect();
+        out.skipped = read - out.items.len();
+        out.cancelled = self.is_cancelled();
+        Ok(out)
     }
 
     fn compare(&self, locations: &Locations, request: CompareRequest) -> Result<Comparison, Error> {
@@ -560,14 +764,16 @@ impl Job {
         let tree = read(&found, &self.cancel);
         let mut components = Components::of_tree(&tree, false, &[]);
         components.merge(found.settings);
-        let mut installed = Side { report: report(item, &tree, components, false, &self.cancel), tree };
-        self.policy.apply(&mut installed.report);
+        let mut installed = Side { report: report(item, &tree, components, false, None, &self.cancel), tree };
+        self.complete(&mut installed.report, &self.policy);
         self.send(EventKind::ItemFinished { index: 0, decision: installed.report.decision });
         let described = describe(&other, &commit.url, Some(&commit));
         self.send(EventKind::ItemStarted { index: 1, id: described.id.clone(), name: described.name.clone() });
-        let mut other =
-            Side { report: report(described, &other.tree, other.components, false, &self.cancel), tree: other.tree };
-        self.policy.apply(&mut other.report);
+        let mut other = Side {
+            report: report(described, &other.tree, other.components, false, None, &self.cancel),
+            tree: other.tree,
+        };
+        self.complete(&mut other.report, &self.policy);
         self.send(EventKind::ItemFinished { index: 1, decision: other.report.decision });
         Ok(compare(installed, other, commit))
     }
@@ -688,28 +894,39 @@ impl Job {
             groups.resize_with(groups.len().max(group + 1), Vec::new);
             groups[group].push((index, found));
         }
-        let waiting = Mutex::new(groups.into_iter());
-        let reports: Mutex<BTreeMap<usize, ItemReport>> = Mutex::default();
+        let online = self.online();
+        let reports = self.in_parallel(groups, |_, group| {
+            let mut reports: Vec<(usize, ItemReport)> = Vec::new();
+            for (index, found) in group {
+                self.send(EventKind::ItemStarted { index, id: found.item.id.clone(), name: found.item.name.clone() });
+                let mut report = match reports.first() {
+                    Some((_, first)) => {
+                        let report = ItemReport { item: found.item, ..first.clone() };
+                        self.memory.share(first, &report);
+                        report
+                    }
+                    None => scan(found, online.as_deref(), &self.cancel),
+                };
+                self.complete(&mut report, policy);
+                self.send(EventKind::ItemFinished { index, decision: report.decision });
+                reports.push((index, report));
+            }
+            reports
+        });
+        let reports: BTreeMap<_, _> = reports.into_iter().flatten().collect();
+        reports.into_values().collect()
+    }
+
+    /// Does the work for all of them, in their order. If the job is cancelled, some are missing.
+    fn in_parallel<T: Send, R: Send>(&self, all: Vec<T>, work: impl Fn(usize, T) -> R + Sync) -> Vec<R> {
+        let waiting = Mutex::new(all.into_iter().enumerate());
+        let done: Mutex<BTreeMap<usize, R>> = Mutex::default();
         let work = || {
             loop {
                 let next = lock(&waiting).next();
-                let Some(group) = next.filter(|_| !self.is_cancelled()) else { return };
-                let mut first: Option<ItemReport> = None;
-                for (index, found) in group {
-                    self.send(EventKind::ItemStarted {
-                        index,
-                        id: found.item.id.clone(),
-                        name: found.item.name.clone(),
-                    });
-                    let mut report = match &first {
-                        Some(first) => ItemReport { item: found.item, ..first.clone() },
-                        None => scan(found, &self.cancel),
-                    };
-                    policy.apply(&mut report);
-                    self.send(EventKind::ItemFinished { index, decision: report.decision });
-                    lock(&reports).insert(index, report.clone());
-                    first.get_or_insert(report);
-                }
+                let Some((index, one)) = next.filter(|_| !self.is_cancelled()) else { return };
+                let result = work(index, one);
+                lock(&done).insert(index, result);
             }
         };
         let workers = thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS);
@@ -720,7 +937,7 @@ impl Job {
             }
             work();
         });
-        reports.into_inner().unwrap_or_else(PoisonError::into_inner).into_values().collect()
+        done.into_inner().unwrap_or_else(PoisonError::into_inner).into_values().collect()
     }
 
     fn finish(&self, items: Vec<ItemReport>) -> Report {
@@ -743,6 +960,17 @@ impl Job {
             cancelled: self.is_cancelled(),
         }
     }
+}
+
+fn is_wanted(item: &Item, only: &[String]) -> bool {
+    only.is_empty() || only.contains(&item.id)
+}
+
+fn too_many_for_ai() -> Error {
+    let message = format!(
+        "An AI review costs money for each item, so it takes at most {MAX_AI_ITEMS} at once. Name single items or folders."
+    );
+    Error::InvalidRequest(message)
 }
 
 fn check_paths(paths: &[String]) -> Result<(), Error> {

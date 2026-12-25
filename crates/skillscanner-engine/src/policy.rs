@@ -12,9 +12,15 @@ use std::{
 };
 
 use serde::Deserialize;
-use skillscanner_api::{ItemReport, PolicyChange, Severity};
+use skillscanner_api::{Finding, ItemReport, PolicyChange, Severity};
 
-use crate::{agents::Locations, config, rules, scan::decide, store::Store};
+use crate::{
+    agents::Locations,
+    config,
+    rules::{self, WITH_ENTRIES},
+    scan::decide,
+    store::Store,
+};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Policy {
@@ -33,13 +39,22 @@ struct Text {
 /// Findings that the user has looked at.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Accepted {
+pub(crate) struct Accepted {
     /// The name, for people, and to notice that the content has changed.
-    item: String,
+    pub item: String,
     /// [`ItemReport::content_hash`]
-    content: String,
-    rules: Vec<String>,
-    reason: String,
+    pub content: String,
+    pub rules: Vec<String>,
+    /// [`Finding::entries`]. What a public list says tomorrow is not accepted today.
+    #[serde(default)]
+    pub entries: Vec<String>,
+    pub reason: String,
+}
+
+impl Accepted {
+    fn covers(&self, finding: &Finding) -> bool {
+        self.rules.contains(&finding.rule) && finding.entries.iter().all(|entry| self.entries.contains(entry))
+    }
 }
 
 impl Policy {
@@ -59,13 +74,7 @@ impl Policy {
         }
         // A file that the user names is the whole policy, so that it gives the same result anywhere.
         if path.is_none() {
-            let approved = Store::at(&locations.data).accepted().into_iter();
-            policy.accept.extend(approved.map(|(item, content, rules, reason)| Accepted {
-                item,
-                content,
-                rules,
-                reason,
-            }));
+            policy.accept.extend(Store::at(&locations.data).accepted());
         }
         Ok(policy)
     }
@@ -82,7 +91,7 @@ impl Policy {
                 ));
             }
         }
-        for Accepted { item, content, rules, reason } in &self.accept {
+        for Accepted { item, content, rules, entries, reason } in &self.accept {
             if content.len() != 64 || !content.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(format!("accept {item}: `content` must be the 64 characters that `--details` shows"));
             }
@@ -90,6 +99,12 @@ impl Policy {
                 return Err(format!("accept {item}: name the rules that you accept, and a reason"));
             }
             rules.iter().try_for_each(|rule| known(rule).map(|_| ()))?;
+            if let Some(rule) = rules.iter().find(|rule| entries.is_empty() && WITH_ENTRIES.contains(&rule.as_str())) {
+                return Err(format!(
+                    "accept {item}: {rule} needs `entries` as well, with the names from the public list, such as \
+                     MAL-2024-1234. `--format json` shows them all"
+                ));
+            }
         }
         Ok(())
     }
@@ -105,7 +120,7 @@ impl Policy {
             self.accept.iter().filter(|accepted| accepted.content.eq_ignore_ascii_case(&report.content_hash)).collect();
         for finding in &mut report.findings {
             let original = finding.policy.take().map_or(finding.severity, |change| change.severity);
-            let accepted = accepted.iter().find(|accepted| accepted.rules.contains(&finding.rule));
+            let accepted = accepted.iter().find(|accepted| accepted.covers(finding));
             let (severity, reason) = match (accepted, self.rules.get(&finding.rule)) {
                 (Some(accepted), _) => (Severity::Info, Some(accepted.reason.clone())),
                 // The same rule can be a review in one case and a block in another.
@@ -121,6 +136,6 @@ impl Policy {
         report.findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.confidence.cmp(&a.confidence)));
         report.acceptance_expired =
             accepted.is_empty() && self.accept.iter().any(|accepted| accepted.item == report.item.name);
-        report.decision = decide(&report.findings, &report.coverage);
+        report.decision = decide(report);
     }
 }

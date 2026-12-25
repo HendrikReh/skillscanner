@@ -45,6 +45,8 @@
         <li><a href="#watch">Notice changes</a></li>
         <li><a href="#guard">Guard Claude Code</a></li>
         <li><a href="#compare">Compare an update</a></li>
+        <li><a href="#quality">See how good a skill is</a></li>
+        <li><a href="#online">Check online</a></li>
         <li><a href="#config">Add folders</a></li>
         <li><a href="#policy">Set your own rules</a></li>
         <li><a href="#checks">What it checks</a></li>
@@ -64,7 +66,7 @@
 
       <section id="scan">
         <h2>Scan your Mac</h2>
-        <p>You need a Mac, Xcode’s Command Line Tools and a current stable <a href="https://rustup.rs">Rust</a> toolchain. It was tested with Rust 1.100 on Apple silicon.</p>
+        <p>You need a Mac, Xcode’s Command Line Tools and a current stable <a href="https://rustup.rs">Rust</a> toolchain. It was tested with Rust 1.100 on Apple silicon. <a href="https://github.com/HendrikReh/skillscanner#use-it-on-another-system">What to change for another system</a> is in the README.</p>
         <div class="terminal">
         <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
         <pre><code>git clone https://github.com/HendrikReh/skillscanner.git
@@ -219,6 +221,60 @@ skillscanner install https://github.com/owner/repository --agent codex --item my
         </table></div>
       </section>
 
+      <section id="quality">
+        <h2>See how good a skill is</h2>
+        <p>A harmless skill can still be useless, or a copy of one you have. <code>evaluate</code> tells you:</p>
+        <div class="terminal"><pre><code>skillscanner evaluate my-skill
+skillscanner evaluate --installed</code></pre></div>
+        <p>In the app, open a report and press <strong>Check quality</strong>.</p>
+        <figure>
+        <a href="assets/screens/quality-light.png"><img src="assets/screens/quality-light.png" alt="The quality of the skill commit-message in its report. A file that it names is missing, and another installed skill is like it." width="1240" height="800" loading="lazy"></a>
+        <figcaption>This made-up skill names a file that isn’t there.</figcaption>
+      </figure>
+        <ul>
+          <li><strong>Quality</strong> looks at the header, the description, the files that the text names, its length, the license, and passwords that someone left in it.</li>
+          <li><strong>Overlap</strong> finds copies, skills with the same name, and skills that describe themselves in nearly the same words. Your agent may then pick the wrong one. The comparison looks at words, not at their meaning.</li>
+          <li><strong>This says nothing about safety.</strong> A well-made skill can still be blocked. Everything happens on your Mac.</li>
+        </ul>
+        <div class="table"><table>
+          <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning of <code>evaluate</code></th></tr></thead>
+          <tbody>
+            <tr><td>0</td><td>Nothing to improve</td></tr>
+            <tr><td>1</td><td>Something to improve</td></tr>
+            <tr><td>2</td><td>Error, no valid answer</td></tr>
+            <tr><td>3</td><td>Nothing found, but parts could not be read</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <section id="online">
+        <h2>Check online</h2>
+        <p>Two more checks need the network. Both are off until you ask for them, each time anew:</p>
+        <div class="terminal"><pre><code>skillscanner scan ~/Downloads/translate --osv
+skillscanner scan ~/Downloads/translate --ai</code></pre></div>
+        <p>In the app, press <strong>Check online…</strong> in a report. <strong>Check all online…</strong> does it for the whole list.</p>
+        <figure>
+        <a href="assets/screens/online-light.png"><img src="assets/screens/online-light.png" alt="The dialog Check pdf-tools online. It offers a list of known weaknesses, which is ticked, and an AI review, which is not. Below each of them, it says what is sent." width="1240" height="800" loading="lazy"></a>
+        <figcaption>Nothing is sent before you tick a check and start it.</figcaption>
+      </figure>
+        <div class="table"><table>
+          <thead><tr><th scope="col">Check</th><th scope="col">What it does</th><th scope="col">What it sends</th></tr></thead>
+          <tbody>
+            <tr><td>Packages, <code>--osv</code></td><td>Looks the packages up in <a href="https://osv.dev">OSV</a>, a public list of malware and weaknesses. Known malware is blocked.</td><td>Names and versions of the packages, to <code>api.osv.dev</code>, which belongs to Google.</td></tr>
+            <tr><td>Review by Claude, <code>--ai</code></td><td>Claude, an AI model, reads the item and raises concerns, such as code that does something else than the description says.</td><td>The item’s text files and the list of what it can do, to Anthropic. Passwords and keys that Skillscanner recognises are taken out first.</td></tr>
+          </tbody>
+        </table></div>
+        <ul>
+          <li><strong>They only add findings.</strong> No online check can turn a block or review into a pass.</li>
+          <li><strong>Claude can be wrong, and can be fooled.</strong> Its concerns ask for your judgement and never block. No concern doesn’t mean that an item is harmless.</li>
+          <li><strong>The review costs money.</strong> It uses your own account for the Claude API and takes at most ten items at once. Sign in with <code>ant auth login</code> (<a href="https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart">how to get <code>ant</code></a>), or set <code>ANTHROPIC_API_KEY</code>. The app doesn’t see variables that only your terminal sets.</li>
+          <li><strong>Anthropic keeps the text for 30 days</strong> with the model that is used, Claude Opus 5.6 (<a href="https://platform.claude.com/docs/en/manage-claude/api-and-data-retention">details</a>). If this model refuses to read an item, another Claude model may take over. Otherwise the item is marked incomplete.</li>
+          <li><strong>If a check fails, the item is marked incomplete.</strong> The report says why, and what was sent. This also happens if some packages come from a place that isn’t public, because nobody can look those up.</li>
+          <li><strong>An answer stays.</strong> As long as the app or the service runs, what a check found stays in the report of exactly this content, also after a scan without the network.</li>
+          <li><strong>Accepting such a finding:</strong> use <code>approve</code> with the same <code>--osv</code> or <code>--ai</code>, or the button in a report that was checked online. For packages, this covers only what the public list says now. If it names more malware or weaknesses later, they count.</li>
+        </ul>
+      </section>
+
       <section id="config">
         <h2>Add folders</h2>
         <p>Skillscanner looks where each agent usually keeps its files. If yours are somewhere else, or <code>--installed</code> should cover more folders, create <code>~/.config/skillscanner/config.yaml</code>:</p>
@@ -246,6 +302,7 @@ accept:
           <li>A rule can be <code>info</code>, <code>review</code> or <code>block</code>. <code>skillscanner explain</code> lists them all.</li>
           <li>Rules that usually block can’t be lowered for every item. Accept the one that you checked instead.</li>
           <li>What you accept belongs to exactly this content. After any change of the item, the finding counts again and the report says why.</li>
+          <li>Three rules are about a public list: <code>supply.known-malware</code>, <code>supply.past-malware</code> and <code>supply.known-vulnerability</code>. To accept one of them here, add <code>entries</code> with the names from that list, such as <code>[MAL-2024-1234]</code>. New entries count again.</li>
           <li>The report says how many findings your rules changed, and <code>--details</code> shows each of them. A policy file inside a scanned item is ignored.</li>
         </ul>
         <p>To accept an item without writing this file, use <a href="#change"><code>approve</code></a> or the button in its report. Use <code>--policy FILE</code> for another file, for example one that your team shares. Only this file counts then, not what you approved.</p>
@@ -290,7 +347,7 @@ accept:
         <pre><code>cargo install --path app --locked
 skillscanner-app</code></pre>
       </div>
-        <p>The app checks your installed items when it opens. Only <strong>Remote</strong> and <strong>Compare</strong> use the network, and only when you press a button there. Nothing on your Mac changes before you have seen the plan and agreed.</p>
+        <p>The app checks your installed items when it opens. Only <strong>Remote</strong>, <strong>Compare</strong> and <strong>Check online…</strong> use the network, and only when you press a button there. Nothing on your Mac changes before you have seen the plan and agreed.</p>
         <p>It follows the light or dark setting of your Mac. <strong>Switch theme</strong> changes that until you close it. Everything works with the keyboard:</p>
         <div class="table"><table>
           <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
@@ -309,7 +366,7 @@ skillscanner-app</code></pre>
         <h2>See what is installed</h2>
         <p><strong>Installed</strong> lists everything your agents can load, the most serious items first. Select a line to open its report.</p>
         <figure>
-        <a href="assets/screens/installed-light.png"><img src="assets/screens/installed-light.png" alt="Installed view: nine lines with decision, name, kind, agent and auto-run count. The report of release-notes is open and lists what it can do." width="1240" height="800"></a>
+        <a href="assets/screens/installed-light.png"><img src="assets/screens/installed-light.png" alt="Installed view: ten lines with decision, name, kind, agent and auto-run count. The report of release-notes is open and lists what it can do." width="1240" height="800"></a>
         <figcaption>Installed items of a made-up user.</figcaption>
       </figure>
         <ul>
@@ -350,8 +407,8 @@ skillscanner-app</code></pre>
       <section id="privacy">
         <h2>Privacy</h2>
         <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks. A scan saves nothing. <code>~/Library/Application Support/Skillscanner</code> holds the record of your changes, items in quarantine, a list of your installed items for the watch, and the socket of the service. Only your user can open this folder. <strong>Always include</strong> writes your config file. The scanner does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
-        <p>Only <code>scan</code> and <code>install</code> with a web address and <code>compare</code> use the network, and <strong>Remote</strong> and <strong>Compare</strong> in the app. They contact the git host, which sees the repository you asked for. No files from your Mac are uploaded. Your git logins are not used. On the command line, <code>--offline</code> refuses every connection.</p>
-        <p>Looking up known vulnerabilities and asking a language model for a second opinion will both stay off until you switch them on.</p>
+        <p>Everything on your Mac is checked without the network. Web addresses and <code>compare</code> contact the git host, which sees the repository you asked for. Your git logins are not used.</p>
+        <p>Files leave your Mac only if you ask Claude for a <a href="#online">review</a>, and package names only if you look them up. Reports say what was sent. On the command line, <code>--offline</code> refuses every connection. <a href="https://github.com/HendrikReh/skillscanner/blob/master/crates/skillscanner-cli/tests/offline.rs">A test</a> runs every command in a sandbox that ends the program at its first try to use the network.</p>
       </section>
 
       <section id="limits">

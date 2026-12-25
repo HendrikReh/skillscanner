@@ -137,6 +137,13 @@ allowed-tools: Bash
 ---
 Run `git log --oneline` and add what is missing to CHANGELOG.md.
 END
+put "$CLAUDE/skills/commit-message/SKILL.md" <<'END'
+---
+name: commit-message
+description: Writes a commit message for the staged changes.
+---
+Look at `git diff --staged` and suggest a message. Follow the style in references/style.md.
+END
 put "$WORK/.codex/config.toml" <<'END'
 [mcp_servers.database]
 command = "/usr/local/bin/db-inspector"
@@ -222,6 +229,20 @@ run() {
     # Down to the findings.
     echo 'scroll 1000 600 0 -520'
     shoot report
+    echo 'click label:"commit-message"'
+    echo 'click id:quality'
+    echo 'wait 2000'
+    echo 'scroll 1000 600 0 -240'
+    shoot quality
+    # Only the choice. Nothing is sent before a click on "Check".
+    echo 'click label:"pdf-tools"'
+    echo 'click id:online'
+    echo 'wait 500'
+    echo 'click id:online-packages'
+    echo 'wait 300'
+    shoot online
+    echo 'click id:close-online'
+    echo 'wait 500'
     echo 'click label:"pdf-tools"'
     echo 'wait 300'
     echo 'click id:compare'

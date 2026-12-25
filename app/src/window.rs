@@ -20,8 +20,9 @@ use crate::{
     compare::{Compare, PickItem},
     engine::Shared,
     folders::{FolderDialog, FolderIncluded, ScanFolders},
-    items::CheckRemote,
+    items::{CheckRemote, ItemList},
     model::Paths,
+    online::{self, OnlineDialog},
     report,
     scan::{Scan, failure},
     ui,
@@ -131,6 +132,7 @@ struct Views {
     activity: Entity<Activity>,
     dialog: Entity<FolderDialog>,
     actions: Entity<ActionDialog>,
+    online: Entity<OnlineDialog>,
     _events: Vec<Subscription>,
 }
 
@@ -230,6 +232,13 @@ impl MainWindow {
         }
     }
 
+    /// Shows what would be sent. The user decides whether to do it.
+    fn check_online(&mut self, ask: &online::Ask, list: Entity<ItemList>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(views) = self.views() {
+            OnlineDialog::open(&views.online.clone(), ask.clone(), list, window, cx);
+        }
+    }
+
     fn pick_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt as _;
         if let Some(views) = self.views()
@@ -310,6 +319,7 @@ impl Views {
         let activity = cx.new(|cx| Activity::new(e(), p(), cx));
         let dialog = cx.new(|_| FolderDialog::new(e(), p()));
         let actions = cx.new(|cx| ActionDialog::new(e(), p(), window, cx));
+        let online = cx.new(|_| OnlineDialog::new(e(), p()));
         let mut events = vec![
             cx.subscribe_in(&installed, window, |this, _, _: &PickFolders, window, cx| this.pick_folders(window, cx)),
             cx.subscribe_in(&folders, window, |this, _, _: &PickFolders, window, cx| this.pick_folders(window, cx)),
@@ -353,9 +363,17 @@ impl Views {
                     this.show(View::Remote, cx);
                 }
             }));
+            let (one, all) = (list.clone(), list.clone());
+            events.push(cx.subscribe_in(&pane, window, move |this, _, ask: &online::Ask, window, cx| {
+                this.check_online(ask, one.clone(), window, cx);
+            }));
+            events.push(cx.subscribe_in(&list, window, move |this, _, ask: &online::Ask, window, cx| {
+                this.check_online(ask, all.clone(), window, cx);
+            }));
             events.push(cx.subscribe_in(&pane, window, move |this, _, act: &report::Act, window, cx| {
-                let source = act.1.first().and_then(|item| scan.read(cx).source_of(item, cx));
-                if let Some(start) = Start::new(act.0, &act.1, source) {
+                let Some(first) = act.1.first() else { return };
+                let (source, checks) = (scan.read(cx).source_of(first, cx), scan.read(cx).online_checks_of(first, cx));
+                if let Some(start) = Start::new(act.0, &act.1, source, checks) {
                     this.ask(start, window, cx);
                 }
             }));
@@ -367,7 +385,7 @@ impl Views {
             }));
         }
         let version = format!("Version {}", visible(&capabilities.engine_version)).into();
-        Self { version, installed, remote, folders, compare, activity, dialog, actions, _events: events }
+        Self { version, installed, remote, folders, compare, activity, dialog, actions, online, _events: events }
     }
 
     fn scan(&self, view: View, cx: &App) -> Option<Entity<Scan>> {

@@ -12,6 +12,7 @@ use skillscanner_api::{Ability, AbilityKind, Confidence, Finding, Gap, Severity}
 use super::{
     behaviour::{Followed, described, started},
     code::{Manager, Package},
+    needs::{Needs, bare_name, is_alias, is_elsewhere, is_public_registry},
     units::{self, Role},
 };
 use crate::{
@@ -26,12 +27,18 @@ pub(super) struct Supply {
     pub findings: Vec<Finding>,
     pub abilities: Vec<Ability>,
     pub gaps: Vec<Gap>,
+    pub needs: Needs,
 }
 
 /// A file that lists packages.
 struct Manifest<'a> {
     path: &'a str,
     packages: Vec<Package>,
+    /// Only whoever develops or tests the item needs them.
+    extra: Vec<Package>,
+    /// The file says that they do not come from a public list.
+    elsewhere: HashSet<String>,
+    is_cut: bool,
 }
 
 /// How many names a gap shows.
@@ -90,6 +97,9 @@ pub(super) fn check(
     let mut needed: BTreeMap<String, (String, u32)> = BTreeMap::new();
     let mut named = HashSet::new();
 
+    for (file, text) in texts {
+        out.needs.add_file(file, text, units::role(&file.path, false) == Role::Test);
+    }
     for unit in &followed.units {
         let start = unit.started_by.map(|index| &starts[index]);
         for package in &unit.out.packages {
@@ -97,6 +107,7 @@ pub(super) fn check(
                 continue;
             }
             check_name(&mut out, &mut named, unit.path, package, start.is_some());
+            out.needs.add_package(package, None, false, at(unit.path, Some(package.line)));
             let severity = if start.is_some() { Severity::Review } else { Severity::Info };
             // Installing the newest version once is normal. Running it each time is not.
             if package.runs && !is_exact(&package.name) {
@@ -123,6 +134,17 @@ pub(super) fn check(
         let Some(manifest) = manifest(file, text) else { continue };
         install_script(&mut out, file, text);
         let mut missing = Vec::new();
+        out.needs.is_cut |= manifest.is_cut;
+        for (package, is_extra) in
+            manifest.packages.iter().map(|one| (one, false)).chain(manifest.extra.iter().map(|one| (one, true)))
+        {
+            if manifest.elsewhere.contains(bare_name(package)) {
+                out.needs.add_elsewhere(&package.name);
+            } else {
+                let folder = file.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+                out.needs.add_package(package, Some(folder), is_extra, at(manifest.path, Some(package.line)));
+            }
+        }
         for package in &manifest.packages {
             check_name(&mut out, &mut named, manifest.path, package, false);
             let folder = file.path.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"));
@@ -158,24 +180,6 @@ pub(super) fn check(
 
 fn is_exact(name: &str) -> bool {
     EXACT.is_match(name)
-}
-
-/// The name without version, extras and address.
-fn bare_name(package: &Package) -> &str {
-    let name = package.name.trim();
-    match package.manager {
-        Manager::Npm => match name[1.min(name.len())..].find('@') {
-            Some(at) => &name[..at + 1],
-            None => name,
-        },
-        Manager::Other(_) => name.split(['=', '@']).next().unwrap_or(name),
-        Manager::PyPi if is_elsewhere(name) => name,
-        Manager::PyPi => name.split(['=', '<', '>', '~', '!', '[', ';', ' ', '@']).next().unwrap_or(name),
-    }
-}
-
-fn is_elsewhere(name: &str) -> bool {
-    name.contains("://") || name.starts_with("git@") || name.starts_with("github:") || name.starts_with("git+")
 }
 
 fn check_name(out: &mut Supply, named: &mut HashSet<String>, path: &str, package: &Package, is_auto: bool) {
@@ -218,6 +222,11 @@ fn check_name(out: &mut Supply, named: &mut HashSet<String>, path: &str, package
     }
 }
 
+/// Whether many people use it. Attackers sometimes get a single version of such a package.
+pub(crate) fn is_well_known(name: &str) -> bool {
+    [NPM, PYPI].iter().any(|list| list.contains(&format!(" {} ", name.to_lowercase())))
+}
+
 /// The well-known package that this name looks like.
 fn imitates<'a>(name: &str, known: &'a str) -> Option<&'a str> {
     let is_known = |list: &str| list.contains(&format!(" {name} "));
@@ -249,15 +258,20 @@ fn is_one_edit(a: &str, b: &str) -> bool {
 /// Reads a file that lists packages.
 fn manifest<'a>(file: &'a File, text: &str) -> Option<Manifest<'a>> {
     let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_lowercase();
-    let mut packages = Vec::new();
-    let mut add = |manager, name: String, line: u32| {
-        if packages.len() < MAX_PACKAGES {
-            packages.push(Package { manager, name, line, runs: false });
+    let (mut packages, mut extra, mut elsewhere) = (Vec::new(), Vec::new(), HashSet::new());
+    let mut is_cut = false;
+    // The line is only looked for if it is needed, because that takes time.
+    let mut add_to = |list: &mut Vec<Package>, manager, name: String, line: &dyn Fn(&str) -> u32| {
+        if list.len() < MAX_PACKAGES {
+            let line = line(&name);
+            list.push(Package { manager, name, line, runs: false });
+        } else {
+            is_cut = true;
         }
     };
     if name == "package.json" {
         let value = parse::json(text).ok()?;
-        for key in ["dependencies", "optionalDependencies"] {
+        for key in ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"] {
             for (name, version) in value[key].as_object().into_iter().flatten() {
                 let version = version.as_str().unwrap_or_default();
                 let is_local =
@@ -266,26 +280,56 @@ fn manifest<'a>(file: &'a File, text: &str) -> Option<Manifest<'a>> {
                     continue;
                 }
                 let is_address = is_elsewhere(version) || version.contains('/') && !version.starts_with("npm:");
-                let whole = if is_address { version.to_owned() } else { format!("{name}@{version}") };
-                add(Manager::Npm, whole, line_of(text, &format!("\"{name}\"")).unwrap_or(1));
+                let whole = match version.strip_prefix("npm:") {
+                    Some(real) if is_alias(real) => real.to_owned(),
+                    Some(version) => format!("{name}@{version}"),
+                    None if is_address => version.to_owned(),
+                    None => format!("{name}@{version}"),
+                };
+                let list = if key.starts_with('p') || key.starts_with("dev") { &mut extra } else { &mut packages };
+                add_to(list, Manager::Npm, whole, &|_| line_of(text, &format!("\"{name}\"")).unwrap_or(1));
             }
         }
     } else if name.starts_with("requirements") && (name.ends_with(".txt") || name.ends_with(".in")) {
+        let mut is_public = true;
         for (index, line) in text.lines().enumerate() {
             let line = line.split(" #").next().unwrap_or(line).trim();
             if let Some(found) = requirement(line) {
-                add(Manager::PyPi, found, index as u32 + 1);
+                add_to(&mut packages, Manager::PyPi, found, &|_| index as u32 + 1);
             }
+            let address = line.strip_prefix("--index-url").or_else(|| line.strip_prefix("-i "));
+            is_public &= address.is_none_or(|address| is_public_registry(address.trim_start_matches([' ', '='])));
+        }
+        if !is_public {
+            elsewhere.extend(packages.iter().map(|package| bare_name(package).to_owned()));
         }
     } else if name == "pyproject.toml" {
         let value = parse::toml(text).ok()?;
         for found in python_dependencies(&value["project"]) {
-            let line = line_of(text, &found).unwrap_or(1);
-            add(Manager::PyPi, found, line);
+            add_to(&mut packages, Manager::PyPi, found, &|name| line_of(text, name).unwrap_or(1));
         }
-        for name in value["tool"]["poetry"]["dependencies"].as_object().into_iter().flat_map(serde_json::Map::keys) {
-            if name != "python" {
-                add(Manager::PyPi, name.clone(), line_of(text, name).unwrap_or(1));
+        let project = value["project"]["optional-dependencies"].as_object();
+        let groups =
+            project.into_iter().chain(value["dependency-groups"].as_object()).flat_map(serde_json::Map::values);
+        for found in groups.flat_map(python_list) {
+            add_to(&mut extra, Manager::PyPi, found, &|name| line_of(text, name).unwrap_or(1));
+        }
+        for (name, _) in value["tool"]["uv"]["sources"].as_object().into_iter().flatten() {
+            elsewhere.insert(name.clone());
+        }
+        let poetry = &value["tool"]["poetry"];
+        let groups = poetry["group"].as_object().into_iter().flat_map(serde_json::Map::values);
+        let groups = groups.map(|group| (&group["dependencies"], true)).chain([(&poetry["dev-dependencies"], true)]);
+        for (list, is_extra) in [(&poetry["dependencies"], false)].into_iter().chain(groups) {
+            for (name, wanted) in list.as_object().into_iter().flatten().filter(|(name, _)| *name != "python") {
+                if ["source", "git", "path", "url"].iter().any(|key| !wanted[key].is_null()) {
+                    elsewhere.insert(name.clone());
+                }
+                let wanted = wanted.as_str().or(wanted["version"].as_str()).unwrap_or_default().trim_start_matches('=');
+                let is_exact = wanted.starts_with(|c: char| c.is_ascii_digit()) && !wanted.contains(['*', ',', ' ']);
+                let whole = if is_exact { format!("{name}=={wanted}") } else { name.clone() };
+                let list = if is_extra { &mut extra } else { &mut packages };
+                add_to(list, Manager::PyPi, whole, &|_| line_of(text, name).unwrap_or(1));
             }
         }
     } else if name.ends_with(".py") {
@@ -293,25 +337,30 @@ fn manifest<'a>(file: &'a File, text: &str) -> Option<Manifest<'a>> {
         let lines = header.as_str().lines().map(|line| line.trim_start_matches('#').trim_start());
         let value = parse::toml(&lines.collect::<Vec<_>>().join("\n")).ok()?;
         for found in python_dependencies(&value) {
-            let line = line_of(text, &found).unwrap_or(line_at(text, header.start()));
-            add(Manager::PyPi, found, line);
+            let start = line_at(text, header.start());
+            add_to(&mut packages, Manager::PyPi, found, &|name| line_of(text, name).unwrap_or(start));
         }
     } else {
         return None;
     }
-    Some(Manifest { path: &file.path, packages })
+    Some(Manifest { path: &file.path, packages, extra, elsewhere, is_cut })
 }
 
 fn python_dependencies(value: &Value) -> Vec<String> {
-    let list = value["dependencies"].as_array().into_iter().flatten();
-    list.filter_map(Value::as_str).filter_map(requirement).collect()
+    python_list(&value["dependencies"])
+}
+
+fn python_list(list: &Value) -> Vec<String> {
+    list.as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(requirement).collect()
 }
 
 fn requirement(line: &str) -> Option<String> {
     if line.is_empty() || line.starts_with(['#', '-', '.', '/']) {
         return None;
     }
-    let line = line.split(';').next().unwrap_or(line).trim();
+    // `name==1.0.0 ; for some systems --hash=sha256:… \`
+    let line = line.split(';').next().unwrap_or(line).split(" --").next().unwrap_or(line);
+    let line = line.trim_end_matches('\\').trim();
     (is_elsewhere(line) || REQUIREMENT.is_match(line)).then(|| line.to_owned())
 }
 

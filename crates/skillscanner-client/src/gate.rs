@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use skillscanner_api::{Agent, Decision, Engine, Error, EventKind, Report, ScanRequest, Severity, Source, visible};
+use skillscanner_api::{Agent, Decision, Engine, Error, EventKind, Report, Severity, Source, visible};
 
 /// Claude Code gives up a little later.
 const TIME: Duration = Duration::from_secs(45);
@@ -65,7 +65,7 @@ pub fn answer(engine: &dyn Engine, input: &str) -> Option<Value> {
 
 fn scan(engine: &dyn Engine, name: String, project: Option<String>) -> Result<Report, Error> {
     let start = Instant::now();
-    let job = engine.start_scan(ScanRequest { source: Source::Skill { agent: Agent::Claude, name, project } })?;
+    let job = engine.start_scan(Source::Skill { agent: Agent::Claude, name, project }.into())?;
     let mut seen = 0;
     loop {
         if start.elapsed() > TIME {

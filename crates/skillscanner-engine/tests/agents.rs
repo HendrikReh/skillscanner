@@ -414,7 +414,7 @@ fn editor_extensions() {
 
     let engine = LocalEngine::new(Locations::under(home.path()));
     let query = InventoryQuery { agents: vec![Agent::Editor], ..InventoryQuery::default() };
-    let job = engine.start_scan(ScanRequest { source: Source::Installed(query) }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(Source::Installed(query))).unwrap();
     let report = loop {
         match engine.report(job) {
             Err(Error::NotFinished) => std::thread::sleep(Duration::from_millis(10)),
@@ -467,7 +467,7 @@ fn used(home: &Path, name: &str, project: Option<&str>) -> Vec<String> {
     let engine = LocalEngine::new(Locations::under(home));
     let project = project.map(|path| home.join(path).to_string_lossy().into_owned());
     let source = Source::Skill { agent: Agent::Claude, name: name.into(), project };
-    let job = engine.start_scan(ScanRequest { source }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(source)).unwrap();
     let report = loop {
         match engine.report(job) {
             Err(Error::NotFinished) => std::thread::sleep(Duration::from_millis(5)),

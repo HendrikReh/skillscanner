@@ -4,7 +4,7 @@ use gpui_kit::{
     component::{ActiveTheme as _, h_flex, v_flex},
     *,
 };
-use skillscanner_api::{Ability, AbilityKind, Decision, Finding, Severity, visible};
+use skillscanner_api::{Ability, AbilityKind, Decision, Finding, Grade, Severity, visible};
 
 use crate::model::{Paths, count, lines};
 
@@ -48,6 +48,16 @@ pub fn tag(text: impl Into<SharedString>, color: Hsla) -> Div {
 
 pub fn decision_tag(decision: Decision, cx: &App) -> Div {
     tag(decision_text(decision), decision_color(decision, cx))
+}
+
+/// Not the same signs as for decisions, because this is not about safety.
+pub fn grade_tag(grade: Grade, cx: &App) -> Div {
+    let color = match grade {
+        Grade::Good => Decision::Pass,
+        Grade::Improve => Decision::Review,
+        Grade::Poor => Decision::Block,
+    };
+    tag(grade.label(), decision_color(color, cx))
 }
 
 fn severity_tag(severity: Severity, cx: &App) -> Div {

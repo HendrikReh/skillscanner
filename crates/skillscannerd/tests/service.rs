@@ -89,7 +89,7 @@ fn a_client_starts_it_again() {
     assert!(socket.exists(), "it had no time to clean up");
     assert!(client.contents(std::slice::from_ref(&folder)).is_ok(), "the next call starts it");
     let source = Source::Local { paths: vec![folder] };
-    let job = client.start_scan(ScanRequest { source }).unwrap();
+    let job = client.start_scan(ScanRequest::from(source)).unwrap();
 
     signal_all(&socket, "-KILL");
     assert!(is_service_error(client.report(job)), "nobody can answer this any more");

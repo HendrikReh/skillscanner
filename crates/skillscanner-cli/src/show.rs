@@ -12,12 +12,13 @@ use std::{
 
 use serde::Serialize;
 use skillscanner_api::{
-    Action, ActionKind, ActionPlan, ActionState, ChangeKind, Comparison, Decision, FileChange, Finding, History,
-    Inventory, Item, ItemChange, ItemReport, Location, MovedFolder, Outcome, Pointer, Problem, Report, ResolvedSource,
-    Rule, Severity, Status, StepKind, ago, is_invisible, visible,
+    Action, ActionKind, ActionPlan, ActionState, Aspect, ChangeKind, Comparison, Decision, Evaluation, FileChange,
+    Finding, Grade, History, Inventory, Item, ItemChange, ItemEvaluation, ItemReport, Location, MovedFolder, Outcome,
+    Pointer, Problem, Report, ResolvedSource, Rule, Severity, Status, StepKind, ago, is_invisible, visible,
 };
 
 const FINDINGS_WITHOUT_DETAILS: usize = 3;
+const NOTES_WITHOUT_DETAILS: usize = 3;
 const POINTERS_WITHOUT_DETAILS: usize = 10;
 const FILES_WITHOUT_DETAILS: usize = 20;
 const FILES_IN_A_GROUP: usize = 4;
@@ -265,6 +266,13 @@ fn item(style: &Style, out: &mut String, report: &ItemReport, details: bool) {
     if hidden > 0 {
         let _ = writeln!(out, "  + {}", count(hidden, "more finding"));
     }
+    for lookup in &report.lookups {
+        let _ =
+            writeln!(out, "  {}: sent {} ({})", lookup.check.label(), visible(&lookup.sent), visible(&lookup.server));
+        if let Some(problem) = &lookup.problem {
+            let _ = writeln!(out, "    {}", style.paint(Color::Yellow, &format!("Not complete: {}", visible(problem))));
+        }
+    }
     if details {
         let mut kind = None;
         let mut abilities: Vec<_> = report.abilities.iter().collect();
@@ -308,13 +316,126 @@ fn finding(style: &Style, out: &mut String, finding: &Finding) {
     if !finding.evidence.is_empty() {
         let _ = writeln!(out, "          {}", visible(&finding.evidence));
     }
-    let _ = writeln!(out, "          → {}", finding.advice);
+    let _ = writeln!(out, "          → {}", visible(&finding.advice));
     if let Some(change) = &finding.policy {
         let original = severity(change.severity).1;
         let _ = match &change.reason {
             Some(reason) => writeln!(out, "          accepted by you, otherwise {original}: {}", visible(reason)),
             None => writeln!(out, "          changed by your policy, otherwise {original}"),
         };
+    }
+}
+
+pub fn evaluation(style: &Style, evaluation: &Evaluation, details: bool) -> String {
+    let mut out = String::new();
+    let mut items: Vec<_> = evaluation.items.iter().collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.grade()));
+    let is_short = items.len() <= 10;
+    for item in &items {
+        if details || is_short || item.grade() > Grade::Good {
+            evaluated(style, &mut out, item, details);
+        }
+    }
+    let _ = writeln!(out, "{}", style.bold(&format!("{} evaluated", count(items.len(), "item"))));
+    for grade in [Grade::Poor, Grade::Improve, Grade::Good] {
+        let number = items.iter().filter(|item| item.grade() == grade).count();
+        if number > 0 {
+            let label = style.paint(grade_color(grade), &format!("{:<15}", grade.label()));
+            let _ = writeln!(out, "  {label}  {number:>5}");
+        }
+    }
+    let _ =
+        writeln!(out, "Compared with what is installed: {} skills, commands and subagents.", evaluation.compared_with);
+    if evaluation.skipped > 0 {
+        let _ =
+            writeln!(out, "Not evaluated: {} without a skill, command or subagent.", count(evaluation.skipped, "item"));
+    }
+    if evaluation.cancelled {
+        let _ = writeln!(out, "It was cancelled.");
+    }
+    if let Some(commit) = &evaluation.commit {
+        let _ = writeln!(out, "Read from {}", self::commit(commit));
+    }
+    elsewhere(&mut out, &evaluation.elsewhere, details);
+    problems(style, &mut out, &evaluation.problems, MISSING);
+    let more = if details { "" } else { " Add --details to see everything." };
+    let _ = writeln!(out, "This says nothing about safety. Use `skillscanner scan` for that.{more}");
+    out
+}
+
+fn evaluated(style: &Style, out: &mut String, evaluation: &ItemEvaluation, details: bool) {
+    let item = &evaluation.item;
+    let grade = evaluation.grade();
+    let label = style.paint(grade_color(grade), &grade.label().to_uppercase());
+    let owner = item.agent.map_or(String::new(), |agent| format!(", {}", agent.label()));
+    let _ = writeln!(out, "{label}  {}  {}{owner}", style.bold(&visible(&item.name)), item.kind.label());
+    let _ = writeln!(out, "  {}", style.paint(Color::Grey, &place(style, item)));
+    for quality in &evaluation.quality {
+        // The size is worth knowing even if it is fine.
+        if details || quality.aspect == Aspect::Size || quality.grade > Grade::Good {
+            let label = style.paint(grade_color(quality.grade), &format!("{:<11}", quality.aspect.label()));
+            let _ = writeln!(out, "  {label}  {}", visible(&quality.summary));
+        }
+        let limit = if details { usize::MAX } else { NOTES_WITHOUT_DETAILS };
+        for note in quality.notes.iter().take(limit) {
+            let times = if note.count > 1 { format!(" ({}×)", note.count) } else { String::new() };
+            let _ = writeln!(out, "    {}{times}", visible(&note.title));
+            let places: Vec<_> = note.locations.iter().map(|location| style.location(location)).collect();
+            let more = if note.count > places.len() { ", …" } else { "" };
+            let _ = writeln!(out, "      at {}{more}", places.join(", "));
+            if !note.evidence.is_empty() {
+                let _ = writeln!(out, "      {}", visible(&note.evidence));
+            }
+            let _ = writeln!(out, "      → {}", visible(&note.advice));
+        }
+        if quality.notes.len() > limit {
+            let _ = writeln!(out, "    + {} more", quality.notes.len() - limit);
+        }
+    }
+    let overlaps: Vec<_> = evaluation.overlaps.iter().filter(|overlap| details || overlap.same_agent).collect();
+    let limit = if details { usize::MAX } else { NOTES_WITHOUT_DETAILS };
+    if !overlaps.is_empty() {
+        let label = style.paint(Color::Yellow, "Overlap    ");
+        let _ = writeln!(out, "  {label}  {}", count(overlaps.len() + evaluation.more_overlaps, "installed skill"));
+    }
+    for overlap in overlaps.iter().take(limit) {
+        let with = &overlap.with;
+        let agent = with.agent.map_or(String::new(), |agent| format!(", {}", agent.label()));
+        let part =
+            if with.name == with.item_name { String::new() } else { format!(" in {}", visible(&with.item_name)) };
+        let likeness = if overlap.likeness > 0 { format!(" ({} %)", overlap.likeness) } else { String::new() };
+        let _ = writeln!(
+            out,
+            "    {}{likeness}: {} and the {} {}{part}{agent}",
+            overlap.kind.label(),
+            visible(&overlap.name),
+            with.kind.label(),
+            style.bold(&visible(&with.name)),
+        );
+        let _ = writeln!(out, "      {}", style.paint(Color::Grey, &style.path(&with.path)));
+        if !overlap.shared.is_empty() {
+            let _ = writeln!(out, "      both mention: {}", visible(&overlap.shared.join(", ")));
+        }
+        let _ = writeln!(out, "      → {}", visible(&overlap.explanation));
+    }
+    let more = overlaps.len().saturating_sub(limit) + evaluation.more_overlaps;
+    if more > 0 {
+        let _ = writeln!(out, "    + {more} more");
+    }
+    for gap in evaluation.gaps.iter().filter(|_| details) {
+        let _ = writeln!(out, "  not read: {} — {}", style.path(&gap.path), visible(&gap.reason));
+    }
+    if !details && !evaluation.gaps.is_empty() {
+        let _ = writeln!(out, "  {} could not be read", count(evaluation.gaps.len(), "part"));
+    }
+    out.push('\n');
+}
+
+fn grade_color(grade: Grade) -> Color {
+    match grade {
+        Grade::Good => Color::Green,
+        Grade::Improve => Color::Yellow,
+        Grade::Poor => Color::Red,
     }
 }
 

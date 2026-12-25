@@ -9,6 +9,9 @@ type Entry = (&'static str, Severity, &'static str, &'static str);
 
 #[rustfmt::skip]
 const RULES: &[Entry] = &[
+    ("ai.concern", Review, "Claude has a concern",
+     "You asked for an AI review, and Claude noticed something that the rules did not. An AI can be wrong, and it can miss things. Read the place that it names. If it names nothing, that does not mean that the item is safe."),
+
     ("autorun.background", Review, "Runs in the background",
      "A scheduled job or background program starts without you and keeps its rights as long as it is installed. Read the command and remove the job if you do not know it."),
     ("autorun.bundle", Review, "Starts an MCP server from a bundle",
@@ -164,13 +167,23 @@ const RULES: &[Entry] = &[
 
     ("supply.install-script", Review, "Runs a command when its packages are installed",
      "npm runs it by itself, before you use anything of the item. Installing with --ignore-scripts prevents that."),
+    ("supply.known-malware", Block, "A package is known malware",
+     "A public list says that this package was made to do harm: the version that the item names, or the newest ones. This check runs only if you ask for it, because it sends the names of the packages to osv.dev."),
+    ("supply.known-vulnerability", Review, "A package has known weaknesses",
+     "A public list says that this version has a weakness that attackers may use. How much that matters depends on what the item does with it. This check runs only if you ask for it, because it sends the names of the packages to osv.dev."),
     ("supply.other-source", Review, "Installs packages from an unusual place",
      "The packages come from a repository, a web address or a private server instead of the public index. Whoever runs it decides what you get."),
+    ("supply.past-malware", Review, "Some versions of a package were malware",
+     "The item names no exact version. The newest ones are fine as far as a public list knows, but someone has used this package for an attack before. This check runs only if you ask for it, because it sends the names of the packages to osv.dev."),
     ("supply.typosquat", Review, "A package has almost the name of a well-known one",
      "Attackers publish packages under such names and wait for typing errors. Check that the author means this package."),
     ("supply.unpinned-package", Review, "Runs whatever version of a package is newest",
      "Without an exact version, an update by the package's owner, or by someone who took over the account, runs on your computer at once. It is only listed if the item does not run it by itself."),
 ];
+
+/// Rules about entries of a public list, see [`Finding::entries`](skillscanner_api::Finding).
+pub(crate) const WITH_ENTRIES: [&str; 3] =
+    ["supply.known-malware", "supply.known-vulnerability", "supply.past-malware"];
 
 pub(crate) fn all() -> Vec<Rule> {
     let rule = |(id, severity, title, explanation): &Entry| Rule {

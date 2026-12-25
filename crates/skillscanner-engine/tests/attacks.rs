@@ -446,7 +446,7 @@ fn write(sample: &Sample, root: &Path) {
 fn scan(path: &Path) -> ItemReport {
     let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
     let source = Source::Local { paths: vec![path.to_string_lossy().into_owned()] };
-    let job = engine.start_scan(ScanRequest { source }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(source)).unwrap();
     let mut seen = 0;
     loop {
         for event in engine.events(job, seen, Duration::from_secs(60)).unwrap() {

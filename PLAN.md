@@ -1,6 +1,6 @@
 # Skillscanner plan
 
-Status: 25 December 2026. Milestones 0 to 5 are done. The engine checks installed items, folders and git repositories. It installs, switches off, quarantines and approves items, and can undo each of these. It also watches for changes. The command-line tool and the [desktop app](app) are both clients of it. Next is milestone 6, which adds evaluation.
+Status: 25 December 2026. Milestones 0 to 6 are done. The engine checks installed items, folders and git repositories, and says how good a skill is and which others are like it. If asked, it looks up packages in a public list and lets Claude read an item. It installs, switches off, quarantines and approves items, and can undo each of these. It also watches for changes. The command-line tool and the [desktop app](app) are both clients of it. Milestone 7, which would run skills in a virtual machine, needs its own design first.
 
 Skillscanner checks AI agent skills and plugins before they can harm the machine they run on. One Rust engine does all scanning and evaluation behind a versioned API. A CLI and a gpui desktop app are clients of that API. Both can check what is **installed** on a Mac and what is **remote** in a git repository.
 
@@ -53,7 +53,7 @@ A read-only count on one development Mac found more than 1,700 `SKILL.md` files.
 
 ### Reuse
 
-[LLM-Guard](https://github.com/HendrikReh/llm-guard) already has the layout we want: a Rust core, a CLI, and a gpui app kept outside the main workspace. Its rules match single strings, so Skillscanner needs its own rule engine that understands files and components. LLM-Guard's provider adapters can serve the optional LLM review later.
+[LLM-Guard](https://github.com/HendrikReh/llm-guard) already has the layout we want: a Rust core, a CLI, and a gpui app kept outside the main workspace. Its rules match single strings, so Skillscanner needs its own rule engine that understands files and components. The optional LLM review uses Anthropic's own Rust SDK instead of LLM-Guard's provider adapters.
 
 ## 3. Architecture
 
@@ -125,7 +125,7 @@ pub trait Engine {
 
 The calls block, but only `events` and `resolve` wait. Scans run on their own threads, so neither the CLI nor the app needs an async runtime, and "wait for events after number N" maps directly to one socket request.
 
-`ActionRequest` covers quarantine, disable, approve, install, guard and undo. `guard` adds the hook to Claude Code, and `undo` takes back any of the others.
+`ActionRequest` covers quarantine, disable, approve, install, guard and undo. Requests for a scan, an installation or an approval name the online checks they want; without a name, nothing is sent. `guard` adds the hook to Claude Code, and `undo` takes back any of the others.
 
 ## 4. Sources: installed and remote
 
@@ -184,10 +184,10 @@ One adapter per agent knows its folders, settings and project-level locations:
 | Instructions | Overrides, secrecy ("don't tell the user"), requests to bypass approval, credential requests | Rules on normalised text |
 | Code | Downloads that execute, credential reads, persistence, obfuscation, outgoing data | `tree-sitter` for shell, Python and JS/TS, with simple data-flow |
 | Auto-run | Everything that starts without a decision by you or the model | Hook, MCP and LSP parsers |
-| Supply chain | Unpinned packages, typosquats, install scripts, unusual sources. Later, opt-in: known vulnerabilities | Manifest parsers, OSV |
+| Supply chain | Unpinned packages, typosquats, install scripts, unusual sources. Opt-in: known malware and weaknesses | Manifest parsers, OSV |
 | Known malware (not built yet) | Signatures | `yara-x` |
 | Agent settings | Settings that skip approval prompts or trust hooks automatically | Config parsers |
-| Mismatch | Description says one thing, code does another. Today only "works offline" | Capabilities against description; optional LLM |
+| Mismatch | Description says one thing, code does another. By rules only "works offline", more with the LLM | Capabilities against description; optional LLM |
 
 **3. Correlate.** Reading `~/.ssh` or making a web request may each be normal. Both in one hook is not. Combined findings carry the evidence for every step.
 
@@ -206,6 +206,17 @@ Every finding has a stable rule ID, file and line, the evidence, a confidence le
 
 The user's own rules are in `~/.config/skillscanner/policy.yaml`. They can raise or lower a rule, but a rule that blocks can't be lowered for every item. One item can be accepted with its content hash, the rules and a reason. Reports show every change that the policy made.
 
+**6. Look online, if asked.** Both checks are off unless a request names them, and a report lists what was sent where. What they find passes through the same policy.
+
+| Check | Sends | Can say |
+| --- | --- | --- |
+| OSV | Names and versions of packages, to `api.osv.dev` | `block` for a version that is known malware, `review` for a serious weakness. Packages from other places than npm, PyPI and crates.io can't be looked up, so the item stays `incomplete` |
+| Claude | The item's text files with known secrets masked, and the list of what it can do, to the Claude API | At most `review`. It has to quote a line; if the quote is not in the file, the finding says so. |
+
+A check that fails makes the item `incomplete`. The review by Claude has no tools, sees the text as data, takes ten items at most, and is remembered for as long as the engine runs. If it doesn't get to see a text because that looks like a secret but may be something else, the item is `incomplete` as well.
+
+What a check has found stays in the reports of exactly this content while the engine runs, so another scan never looks better only because it asked less. An approval covers online findings only if they are in the report, and for packages only the entries that the public list has at that time. Without a named check nothing is sent, and `--offline` refuses to name one. Tests run every command in a sandbox that ends the program at its first try to use the network.
+
 ## 6. Evaluation
 
 Scanning asks "could this hurt me?" Evaluation asks "does it do what it claims, and is it worth having?" They share an API and a report but never a verdict: a useful skill can still be blocked.
@@ -215,6 +226,8 @@ Scanning asks "could this hurt me?" Evaluation asks "does it do what it claims, 
 | E1 Quality | Valid structure, clear description, working references, license, leaked secrets | Nothing |
 | E2 Overlap | Duplicates, and triggers that collide with or shadow your installed skills | Inventory |
 | E3 Behaviour | Runs tasks with and without the skill and compares results | Disposable VM, model access |
+
+E1 and E2 are built. They give a grade and reasons, no number, and compare words, not meaning: two skills for the same job in other words are not found.
 
 E3 also serves security: planted fake credentials and logged network traffic show what the skill really does. It executes untrusted code, so it needs a real VM boundary and comes last. Until that exists, no part of Skillscanner runs scanned content.
 
@@ -278,6 +291,7 @@ skillscanner hook claude                        answers Claude Code; `guard` set
 - Output: readable text by default, plus `--format json` and, for `scan`, `sarif`. JSON is the API's own report type.
 - Exit codes: `0` pass, `1` review or block, `2` error with no valid report, `3` incomplete. Unknown never looks like success. For `compare`: `0` same, `1` different, `2` error, `3` no difference found, but parts could not be compared.
 - Every command that changes something shows its plan and asks. `--yes` skips the question, except for `approve`.
+- `--osv` and `--ai` add the online checks to `scan`, `install` and `approve`.
 - `--offline` guarantees no network use. A scan leaves nothing behind.
 
 ## 9. Desktop app
@@ -289,9 +303,9 @@ skillscanner hook claude                        answers Claude Code; `guard` set
 | Scan dialog | Choose folders by hand; each skill and plugin found in them becomes its own item. "Always include" adds a folder to `extra_folders` |
 | Report | Capabilities first, then findings beside the source line and a map of plugin components |
 | Compare | New and removed abilities, then file differences |
-| Evaluate | Quality and overlap results |
+| Quality | In the report: what is good, what could be better, and skills that are like it |
+| Check online | A dialog that says what each check sends. Nothing is ticked beforehand |
 | Activity | What the watch noticed, everything that was done with undo, and the hook for Claude Code |
-| Settings | Agents, folders, online lookups, LLM provider, git hosts |
 
 Keyboard navigation and light and dark themes are included from the start. A decision is always shown by text and icon as well as colour.
 
@@ -305,7 +319,7 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 | **M3** (done) | Editor extensions and the sweep; code, instruction and supply-chain analysers, correlation, policy, SARIF | Detection targets below are met |
 | **M4** (done) | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
 | **M5** (done) | Safe install, approvals, quarantine, watcher, Claude hook adapter | Every action can be undone; approved files equal installed files byte for byte |
-| **M6** | Evaluation E1 and E2, optional LLM review and OSV | Offline mode proven to make no network calls |
+| **M6** (done) | Evaluation E1 and E2, optional LLM review and OSV | Offline mode proven to make no network calls |
 | **M7** | E3 in a disposable VM | Separate design and security review first |
 
 The CLI covers installed items since M1 and remote repositories since M2.
@@ -329,7 +343,7 @@ The results are in [docs/detection.md](docs/detection.md).
 
 | Question | Choice |
 | --- | --- |
-| Platforms | macOS first; engine and CLI kept portable to Linux |
+| Platforms | macOS first; engine and CLI kept portable to Linux. The [README](README.md#use-it-on-another-system) lists what is made for macOS |
 | First agents | Claude, Codex, `.agents`, Gemini with Antigravity, and Hermes. Editor extensions since M3. |
 | Items marked `review` | Warn and ask on a Mac, fail in CI |
 | License | MIT |
@@ -340,6 +354,9 @@ The results are in [docs/detection.md](docs/detection.md).
 - Reports of real attacks on skill marketplaces. No web search on this was done; the threat list above comes from the references and general knowledge.
 - The switches of Antigravity, and those of Codex plugins and hooks. They come from source code and documentation. After each change, the engine checks its own list of installed items, not the agent itself.
 - SkillSpector with its language-model step. We only ran its rules, without network.
+
+- The review by Claude with a real account. It was tested with a stand-in for the API, so how good its concerns are is unknown.
+- Linux. The compiler accepts all of it, but nobody has built or run it there.
 
 ## References
 

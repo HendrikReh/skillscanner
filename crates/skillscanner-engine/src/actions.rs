@@ -1,7 +1,7 @@
 //! Works out what an action would do. The [`Store`] then does it.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -16,6 +16,7 @@ use crate::{
     agents::{Content, Found, Locations, Removal, Switch, discover},
     edit::{Change, Key},
     install,
+    scan::is_complete,
     store::{NEW, Record, Step, Store},
     tree::Tree,
 };
@@ -137,10 +138,9 @@ pub(crate) fn approve(report: ItemReport, reason: &str) -> Result<Prepared, Stri
     if reason.is_empty() {
         return Err("Say why you approve it.".into());
     }
-    let mut rules: Vec<_> =
-        report.findings.iter().filter(|f| f.severity > Severity::Info).map(|finding| finding.rule.clone()).collect();
-    rules.sort();
-    rules.dedup();
+    let open: Vec<_> = report.findings.iter().filter(|finding| finding.severity > Severity::Info).collect();
+    let rules: BTreeSet<_> = open.iter().map(|finding| finding.rule.clone()).collect();
+    let entries: BTreeSet<_> = open.iter().flat_map(|finding| finding.entries.clone()).collect();
     if rules.is_empty() {
         return Err(format!("There is nothing to approve: {name} has no findings that need your attention."));
     }
@@ -148,10 +148,14 @@ pub(crate) fn approve(report: ItemReport, reason: &str) -> Result<Prepared, Stri
     if report.decision == Decision::Block {
         notes.push("There is strong evidence of harm. Approve it only if you are sure that it is wrong.".into());
     }
-    if !report.coverage.is_complete() {
+    if !entries.is_empty() {
+        notes.push("What a public list says about its packages later is not approved.".into());
+    }
+    if !is_complete(&report) {
         notes.push("Parts of it could not be checked, so it will still be incomplete.".into());
     }
-    let step = Step::Accept { content: report.content_hash.clone(), rules };
+    let (rules, entries) = (rules.into_iter().collect(), entries.into_iter().collect());
+    let step = Step::Accept { content: report.content_hash.clone(), rules, entries };
     let record = Record {
         name: report.item.name.clone(),
         agents: report.item.agent.into_iter().collect(),
@@ -199,7 +203,7 @@ pub(crate) fn install(
     if leaves_out {
         notes.push("The marketplace adds hooks or servers to it. They are left out this way.".into());
     }
-    if !report.coverage.is_complete() {
+    if !is_complete(&report) {
         notes.push("Not everything in it could be checked. See the report.".into());
     }
     notes.push(format!("{label} can use it from the next session on."));

@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use skillscanner_api::{
     Action, ActionKind, ActionPlan, ActionRequest, ActionState, Agent, Error, EventKind, Item, ItemReport, JobId,
-    Severity, Source, Step, StepKind, visible,
+    OnlineCheck, Severity, Source, Step, StepKind, visible,
 };
 
 use crate::{
@@ -49,16 +49,18 @@ pub enum Start {
         source: Source,
         item: String,
         agents: Vec<Agent>,
+        online: Vec<OnlineCheck>,
     },
     Approve {
         name: String,
         item: String,
+        online: Vec<OnlineCheck>,
     },
 }
 
 enum Stage {
-    Agent { source: Source, item: String, agents: Vec<Agent>, chosen: usize },
-    Reason { item: String },
+    Agent { source: Source, item: String, agents: Vec<Agent>, chosen: usize, online: Vec<OnlineCheck> },
+    Reason { item: String, online: Vec<OnlineCheck> },
     Planning { step: SharedString, _running: Running },
     Plan { job: JobId, plan: Box<ActionPlan> },
     Working,
@@ -73,8 +75,8 @@ impl EventEmitter<Done> for ActionDialog {}
 
 impl Start {
     /// `items`: the same folder, as seen by each agent. `source`: where they come from, if they are
-    /// not installed.
-    pub fn new(kind: ActionKind, items: &[Item], source: Option<Source>) -> Option<Self> {
+    /// not installed. `online`: what they were checked with.
+    pub fn new(kind: ActionKind, items: &[Item], source: Option<Source>, online: Vec<OnlineCheck>) -> Option<Self> {
         let first = items.first()?;
         let name = first.name.clone();
         let ids = || items.iter().map(|item| item.id.clone()).collect();
@@ -87,9 +89,10 @@ impl Start {
                 let request = ActionRequest::Disable { items: ids() };
                 Self::Plan { title: format!("Switch off {}", visible(&name)), request }
             }
-            ActionKind::Approve => Self::Approve { name, item: first.id.clone() },
+            ActionKind::Approve => Self::Approve { name, item: first.id.clone(), online },
             ActionKind::Install => {
-                Self::Install { name, source: source?, item: first.id.clone(), agents: first.install_for.clone() }
+                let (source, item, agents) = (source?, first.id.clone(), first.install_for.clone());
+                Self::Install { name, source, item, agents, online }
             }
             ActionKind::Guard | ActionKind::Undo => return None,
         })
@@ -166,14 +169,14 @@ impl ActionDialog {
         match self.start.clone() {
             None => {}
             Some(Start::Plan { request, .. }) => self.plan(request, cx),
-            Some(Start::Install { source, item, agents, .. }) => {
+            Some(Start::Install { source, item, agents, online, .. }) => {
                 if let [agent] = agents[..] {
-                    self.plan(ActionRequest::Install { source, item: Some(item), agent }, cx);
+                    self.plan(ActionRequest::Install { source, item: Some(item), agent, online }, cx);
                 } else {
-                    self.stage = Some(Stage::Agent { source, item, agents, chosen: 0 });
+                    self.stage = Some(Stage::Agent { source, item, agents, chosen: 0, online });
                 }
             }
-            Some(Start::Approve { item, .. }) => self.stage = Some(Stage::Reason { item }),
+            Some(Start::Approve { item, online, .. }) => self.stage = Some(Stage::Reason { item, online }),
         }
         cx.notify();
     }
@@ -181,16 +184,18 @@ impl ActionDialog {
     /// The user has answered the question of this stage.
     fn go_on(&mut self, cx: &mut Context<Self>) {
         match &self.stage {
-            Some(Stage::Agent { source, item, agents, chosen }) => {
+            Some(Stage::Agent { source, item, agents, chosen, online }) => {
                 if let Some(agent) = agents.get(*chosen).copied() {
-                    let request = ActionRequest::Install { source: source.clone(), item: Some(item.clone()), agent };
+                    let (source, item, online) = (source.clone(), Some(item.clone()), online.clone());
+                    let request = ActionRequest::Install { source, item, agent, online };
                     self.plan(request, cx);
                 }
             }
-            Some(Stage::Reason { item }) => {
+            Some(Stage::Reason { item, online }) => {
                 let reason = self.reason.read(cx).value().trim().to_owned();
                 if !reason.is_empty() {
-                    self.plan(ActionRequest::Approve { item: item.clone(), reason }, cx);
+                    let (item, online) = (item.clone(), online.clone());
+                    self.plan(ActionRequest::Approve { item, reason, online }, cx);
                 }
             }
             Some(Stage::Plan { job, plan }) if plan.refusal.is_none() => {

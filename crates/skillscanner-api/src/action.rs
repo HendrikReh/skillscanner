@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Agent, Decision, Item, ItemReport, Problem, Source};
+use crate::{Agent, Decision, Item, ItemReport, OnlineCheck, Problem, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
@@ -18,7 +18,13 @@ pub enum ActionRequest {
     /// Switches items off in the settings of their agents.
     Disable { items: Vec<String> },
     /// Accepts the present findings of an item, for exactly its present content.
-    Approve { item: String, reason: String },
+    Approve {
+        item: String,
+        reason: String,
+        /// The same as for a scan, so that what they find can be accepted, too.
+        #[serde(default)]
+        online: Vec<OnlineCheck>,
+    },
     /// Fetches, checks and then writes exactly what was checked. Items marked `block` are refused.
     Install {
         /// A git repository, or one folder, file or archive.
@@ -27,6 +33,9 @@ pub enum ActionRequest {
         /// there is only one.
         item: Option<String>,
         agent: Agent,
+        /// The same as for a scan. What they find can block it as well.
+        #[serde(default)]
+        online: Vec<OnlineCheck>,
     },
     /// Makes an agent ask this program before it uses a skill. Only Claude Code can do that.
     Guard { agent: Agent, program: String, arguments: Vec<String> },

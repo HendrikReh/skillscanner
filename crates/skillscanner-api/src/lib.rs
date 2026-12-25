@@ -3,6 +3,7 @@
 //! This crate holds types and the [`Engine`] trait. It reads no files and makes no decisions.
 
 mod action;
+mod evaluation;
 mod text;
 mod wire;
 
@@ -20,11 +21,15 @@ pub use action::{
     Action, ActionId, ActionKind, ActionPlan, ActionRequest, ActionState, History, ItemChange, ItemChangeKind, Step,
     StepKind,
 };
+pub use evaluation::{
+    Aspect, Evaluation, EvaluationRequest, Grade, ItemEvaluation, Neighbour, Note, Overlap, OverlapKind, Quality,
+    Weight,
+};
 pub use text::{ago, is_invisible, visible};
 pub use wire::{Answer, Request};
 
 /// Raised whenever a change could break an existing client.
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 6;
 
 /// Where Skillscanner keeps its own files. Only the user can open it.
 pub fn data_folder(home: &Path) -> PathBuf {
@@ -53,11 +58,16 @@ pub trait Engine: Send + Sync {
     /// Finds the commit that a branch or tag stands for right now. Uses the network.
     fn resolve(&self, source: &RemoteSource) -> Result<ResolvedSource, Error>;
 
-    /// Starts a scan in the background. Only the results of the latest jobs are kept.
+    /// Starts a scan in the background. Only the results of the latest jobs are kept. Uses the network
+    /// only for a git repository and for the online checks that the request names.
     fn start_scan(&self, request: ScanRequest) -> Result<JobId, Error>;
 
     /// Starts comparing an installed item with its repository. Uses the network.
     fn start_compare(&self, request: CompareRequest) -> Result<JobId, Error>;
+
+    /// Starts looking at the quality of items, and at how they get along with the installed ones. Uses
+    /// the network only for a git repository.
+    fn start_evaluation(&self, request: EvaluationRequest) -> Result<JobId, Error>;
 
     /// Returns events numbered above `after`, waiting up to `wait` for the first one.
     /// Pass the last number received to resume. An empty list means nothing new happened.
@@ -72,8 +82,11 @@ pub trait Engine: Send + Sync {
     /// Returns the result of a finished comparison.
     fn comparison(&self, job: JobId) -> Result<Comparison, Error>;
 
-    /// Starts working out what an action would do. Changes nothing. Only installing from a git
-    /// repository uses the network.
+    /// Returns the result of a finished evaluation.
+    fn evaluation(&self, job: JobId) -> Result<Evaluation, Error>;
+
+    /// Starts working out what an action would do. Changes nothing. Only installing uses the network,
+    /// under the same conditions as a scan.
     fn start_action(&self, request: ActionRequest) -> Result<JobId, Error>;
 
     /// Returns what the action would do, for the user to agree to.
@@ -365,6 +378,63 @@ pub struct Contents {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScanRequest {
     pub source: Source,
+    /// Only these items of it, by their [`Item::id`]. An empty list stands for all.
+    #[serde(default)]
+    pub items: Vec<String>,
+    /// Checks that send something to a server.
+    #[serde(default)]
+    pub online: Vec<OnlineCheck>,
+}
+
+impl From<Source> for ScanRequest {
+    /// Without online checks.
+    fn from(source: Source) -> Self {
+        Self { source, items: Vec::new(), online: Vec::new() }
+    }
+}
+
+/// A check that sends something to a server. None of them runs unless a request names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnlineCheck {
+    /// Looks its packages up in OSV, a public list of weaknesses and malware.
+    Packages,
+    /// Lets Claude, an AI model, read it. This can raise a concern, but never clears one.
+    Ai,
+}
+
+impl OnlineCheck {
+    pub const ALL: [Self; 2] = [Self::Packages, Self::Ai];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Packages => "packages in OSV",
+            Self::Ai => "AI review",
+        }
+    }
+
+    /// What the user gives away, and to whom.
+    pub fn sends(self) -> &'static str {
+        match self {
+            Self::Packages => "Sends the names and versions of its packages to api.osv.dev, which belongs to Google.",
+            Self::Ai => {
+                "Sends Anthropic its text files and the list of what it can do, without the passwords and keys that \
+                 Skillscanner recognises. Needs an account for the Claude API, which costs money."
+            }
+        }
+    }
+}
+
+/// What an online check did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Lookup {
+    pub check: OnlineCheck,
+    /// The address that was asked.
+    pub server: String,
+    /// What was sent there, in words.
+    pub sent: String,
+    /// Why there is no answer, or not about everything. The item cannot pass then.
+    pub problem: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -440,6 +510,12 @@ pub enum EventKind {
     ItemFinished {
         index: usize,
         decision: Decision,
+    },
+    /// Instead of [`Self::ItemFinished`] in an evaluation. Without a grade, there was nothing to
+    /// evaluate.
+    ItemEvaluated {
+        index: usize,
+        grade: Option<Grade>,
     },
     /// The watch knows the current state of this many items. Later changes are noticed.
     Watching {
@@ -539,6 +615,8 @@ pub struct ItemReport {
     pub abilities: Vec<Ability>,
     pub findings: Vec<Finding>,
     pub coverage: Coverage,
+    /// The online checks that were asked for. The other checks never leave the computer.
+    pub lookups: Vec<Lookup>,
     /// Covers every path, file and link that was read. Equal hashes mean equal content.
     pub content_hash: String,
     /// The user accepted findings of this item, but its content has changed since.
@@ -628,6 +706,9 @@ pub struct Finding {
     /// An excerpt with secrets masked and invisible characters written out.
     pub evidence: String,
     pub advice: String,
+    /// The entries of a public list that it is about, for example `MAL-2024-1234`. Such a list can
+    /// grow while the item stays the same, so accepting the finding covers only these.
+    pub entries: Vec<String>,
     /// Set if the user's policy changed the severity.
     pub policy: Option<PolicyChange>,
 }

@@ -42,7 +42,7 @@ fn engine(home: &Path) -> LocalEngine {
 /// What any other client gets.
 fn direct(home: &Path, source: Source) -> Report {
     let engine = engine(home);
-    let job = engine.start_scan(ScanRequest { source }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(source)).unwrap();
     let mut seen = 0;
     loop {
         for event in engine.events(job, seen, Duration::from_secs(60)).unwrap() {
@@ -293,6 +293,83 @@ fn a_scanned_skill_can_be_installed(cx: &mut TestAppContext) {
     test.act(|window, cx| window.click("go-on", cx));
     assert_eq!(fs::read_to_string(place).unwrap(), HARMLESS.replace("notes", "fresh"));
     assert_eq!(test.report(View::Installed).items.len(), 3);
+}
+
+#[gpui_kit::test]
+fn the_quality_is_shown_on_request(cx: &mut TestAppContext) {
+    let home = home();
+    put(home.path(), &[(".codex/skills/notes-too/SKILL.md", &HARMLESS.replace("name: notes", "name: notes-too"))]);
+    let mut test = Test::with_home(cx, home.path());
+    let shown = |test: &mut Test| {
+        let find = |views: &Views, cx: &App| {
+            let list = views.scan(View::Installed, cx).unwrap().read(cx).list().clone();
+            list.read(cx).pane().read(cx).evaluation().cloned()
+        };
+        test.read(find)
+    };
+    select(&mut test, View::Installed, "notes");
+    assert!(shown(&mut test).is_none());
+    test.act(|window, cx| window.click("quality", cx));
+    let evaluation = shown(&mut test).expect("it is finished");
+    assert_eq!((evaluation.items.len(), evaluation.compared_with), (1, 3));
+    assert_eq!(evaluation.items[0].item.name, "notes");
+    assert_eq!(evaluation.items[0].overlaps[0].with.name, "notes-too");
+    select(&mut test, View::Installed, "hidden");
+    assert!(shown(&mut test).is_none(), "it is about another item");
+}
+
+#[gpui_kit::test]
+fn nothing_goes_online_without_a_choice(cx: &mut TestAppContext) {
+    let home = home();
+    let place = home.path().to_owned();
+    // It may use the network, but these items name no packages, so it has nothing to ask.
+    let mut test = Test::new(cx, home.path(), move || Ok(Arc::new(LocalEngine::new(Locations::under(&place)))));
+    let lookups = |test: &mut Test| {
+        let report = test.report(View::Installed);
+        report.items.iter().map(|item| (item.item.name.clone(), item.lookups.len())).collect::<Vec<_>>()
+    };
+    let both = |hidden, notes| vec![("hidden".to_owned(), hidden), ("notes".to_owned(), notes)];
+    select(&mut test, View::Installed, "notes");
+    test.act(|window, cx| window.click("online", cx));
+    test.act(|window, cx| window.click("start-online", cx));
+    assert!(is_there(&mut test, "start-online"), "nothing is picked yet");
+    assert_eq!(lookups(&mut test), both(0, 0));
+    test.act(|window, cx| window.click("online-packages", cx));
+    assert_eq!(lookups(&mut test), both(0, 0));
+    test.act(|window, cx| window.click("start-online", cx));
+    assert_eq!(lookups(&mut test), both(0, 1));
+    assert!(!is_there(&mut test, "start-online"), "the dialog closes by itself");
+
+    // The choice does not last.
+    test.act(|window, cx| window.click("online", cx));
+    test.act(|window, cx| window.click("start-online", cx));
+    assert!(is_there(&mut test, "start-online"));
+    test.act(|window, cx| window.click("close-online", cx));
+    test.act(|window, cx| window.press("cmd-r", cx));
+    // Nobody was asked again, but the answer still counts.
+    assert_eq!(lookups(&mut test), both(0, 1));
+    let sent = test.report(View::Installed).items.iter().flat_map(|item| &item.lookups).next().unwrap().sent.clone();
+    assert_eq!(sent, "nothing now, because it was asked before");
+    test.act(|window, cx| window.click("online-all", cx));
+    test.act(|window, cx| window.click("online-packages", cx));
+    test.act(|window, cx| window.click("start-online", cx));
+    assert_eq!(lookups(&mut test), both(1, 1));
+}
+
+#[gpui_kit::test]
+fn a_failed_online_check_changes_nothing(cx: &mut TestAppContext) {
+    let home = home();
+    // This engine is offline.
+    let mut test = Test::with_home(cx, home.path());
+    let before = test.report(View::Installed);
+    select(&mut test, View::Installed, "notes");
+    test.act(|window, cx| window.click("online", cx));
+    test.act(|window, cx| window.click("online-ai", cx));
+    test.act(|window, cx| window.click("start-online", cx));
+    let error = test.read(|views, cx| views.online.read(cx).error().cloned());
+    assert!(error.unwrap().contains("offline"));
+    assert!(is_there(&mut test, "start-online"));
+    assert_eq!(test.report(View::Installed), before);
 }
 
 #[gpui_kit::test]

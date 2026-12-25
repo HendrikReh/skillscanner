@@ -11,6 +11,8 @@ mod engine;
 mod folders;
 mod items;
 mod model;
+mod online;
+mod quality;
 mod report;
 mod scan;
 mod ui;

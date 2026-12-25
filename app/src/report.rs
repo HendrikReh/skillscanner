@@ -7,16 +7,23 @@ use gpui_kit::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
         clipboard::Clipboard,
-        h_flex, v_flex,
+        h_flex,
+        spinner::Spinner,
+        v_flex,
     },
     prelude::FluentBuilder as _,
     *,
 };
-use skillscanner_api::{ActionKind, Decision, Finding, Item, ItemKind, ItemReport, Report, Rule, Severity, visible};
+use skillscanner_api::{
+    ActionKind, Decision, Evaluation, EvaluationRequest, Finding, Item, ItemKind, ItemReport, Lookup, Report, Rule,
+    ScanRequest, Severity, Source, visible,
+};
 
 use crate::{
-    model::{Paths, agent_label, count},
-    ui,
+    engine::{Running, Shared},
+    model::{Paths, agent_label, count, request_for},
+    online::Ask,
+    quality, ui,
 };
 
 /// Longer lists start folded.
@@ -26,7 +33,9 @@ const MOST: usize = 300;
 
 /// Shows one item of a report.
 pub struct ReportPane {
+    engine: Shared,
     shown: Option<Shown>,
+    quality: Option<Quality>,
     /// What the user has opened.
     open: HashSet<SharedString>,
     rules: Rc<Vec<Rule>>,
@@ -37,6 +46,21 @@ struct Shown {
     report: Arc<Report>,
     /// Positions in the report. The first one stands for all.
     items: Vec<usize>,
+    /// How to look at them again. `None` if that is not possible.
+    request: Option<ScanRequest>,
+}
+
+impl Shown {
+    fn first(&self) -> &ItemReport {
+        &self.report.items[self.items[0]]
+    }
+}
+
+/// How good the item is, once the user wants to know.
+enum Quality {
+    Running(#[allow(dead_code)] Running),
+    Done(Box<Evaluation>),
+    Failed(SharedString),
 }
 
 /// The user wants to compare this item with its repository.
@@ -47,16 +71,78 @@ pub struct Act(pub ActionKind, pub Vec<Item>);
 
 impl EventEmitter<Compare> for ReportPane {}
 impl EventEmitter<Act> for ReportPane {}
+impl EventEmitter<Ask> for ReportPane {}
 
 impl ReportPane {
-    pub fn new(rules: Rc<Vec<Rule>>, paths: Paths) -> Self {
-        Self { shown: None, open: HashSet::new(), rules, paths }
+    pub fn new(engine: Shared, rules: Rc<Vec<Rule>>, paths: Paths) -> Self {
+        Self { engine, shown: None, quality: None, open: HashSet::new(), rules, paths }
     }
 
-    pub fn show(&mut self, report: Arc<Report>, items: Vec<usize>, cx: &mut Context<Self>) {
-        self.open.clear();
-        self.shown = Some(Shown { report, items });
+    pub fn show(&mut self, source: &Source, report: Arc<Report>, items: Vec<usize>, cx: &mut Context<Self>) {
+        let all: Vec<_> = items.iter().map(|index| &report.items[*index].item).collect();
+        let request = request_for(source, &report, &all);
+        let new = Shown { report, items, request };
+        let is_same = self.shown.as_ref().is_some_and(|old| {
+            let (old, new) = (old.first(), new.first());
+            old.item.id == new.item.id && old.content_hash == new.content_hash
+        });
+        if !is_same {
+            self.open.clear();
+            self.quality = None;
+        }
+        self.shown = Some(new);
         cx.notify();
+    }
+
+    fn evaluate(&mut self, cx: &mut Context<Self>) {
+        let request = self.shown.as_ref().and_then(|shown| shown.request.clone());
+        let Some(ScanRequest { source, items, .. }) = request else { return };
+        let running = Running::new(
+            &self.engine,
+            cx,
+            move |engine| engine.start_evaluation(EvaluationRequest { source, items }),
+            |engine, job| engine.evaluation(job),
+            |_: &mut Self, _, _| {},
+            |this, result, _| {
+                this.quality = Some(match result {
+                    Ok(evaluation) => Quality::Done(Box::new(evaluation)),
+                    Err(error) => Quality::Failed(this.paths.in_text(&error.to_string()).into()),
+                });
+            },
+        );
+        self.quality = Some(Quality::Running(running));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn evaluation(&self) -> Option<&Evaluation> {
+        match &self.quality {
+            Some(Quality::Done(evaluation)) => Some(evaluation),
+            _ => None,
+        }
+    }
+
+    fn quality(&self, cx: &App) -> Option<Div> {
+        Some(match self.quality.as_ref()? {
+            Quality::Running(_) => {
+                h_flex().gap_2().child(Spinner::new()).child(ui::note("Comparing it with your other skills…", cx))
+            }
+            Quality::Done(evaluation) => quality::evaluation(evaluation, &self.paths, cx),
+            Quality::Failed(error) => ui::error(error.clone(), cx),
+        })
+    }
+
+    fn lookups(lookups: &[Lookup], cx: &App) -> Div {
+        ui::panel(cx).child(ui::section("Checked online")).children(lookups.iter().map(|lookup| {
+            let sent = format!("Sent {} ({}).", visible(&lookup.sent), visible(&lookup.server));
+            v_flex()
+                .gap_1()
+                .child(div().text_sm().child(sentence(lookup.check.label())))
+                .child(ui::note(sent, cx))
+                .children(
+                    lookup.problem.as_ref().map(|text| ui::warning(format!("Not complete: {}", visible(text)), cx)),
+                )
+        }))
     }
 
     fn toggle(&self, key: &SharedString, closed: String, cx: &mut Context<Self>) -> Button {
@@ -186,7 +272,7 @@ impl ReportPane {
 
 impl Render for ReportPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(Shown { report: whole, items }) = &self.shown else { return div() };
+        let Some(Shown { report: whole, items, request }) = &self.shown else { return div() };
         let whole = whole.clone();
         let report = &whole.items[items[0]];
         let item = &report.item;
@@ -215,6 +301,13 @@ impl Render for ReportPane {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Compare(compare.clone())))),
             );
         }
+        if let Some(request) = request {
+            let quality = Button::new("quality").small().outline().label("Check quality");
+            buttons.push(quality.on_click(cx.listener(|this, _, _, cx| this.evaluate(cx))));
+            let ask = Ask { name: item.name.clone(), request: request.clone() };
+            let online = Button::new("online").small().outline().label("Check online…");
+            buttons.push(online.on_click(cx.listener(move |_, _, _, cx| cx.emit(ask.clone()))));
+        }
         let is_refused = report.decision == Decision::Block && !item.install_for.is_empty();
         v_flex()
             .gap_3()
@@ -230,6 +323,8 @@ impl Render for ReportPane {
             .when(is_refused, |this| {
                 this.child(ui::note("Skillscanner does not install items with strong evidence of harm.", cx))
             })
+            .when(!report.lookups.is_empty(), |this| this.child(Self::lookups(&report.lookups, cx)))
+            .children(self.quality(cx))
             .child(ui::panel(cx).child(ui::section("What it can do")).map(|this| {
                 if abilities.is_empty() {
                     this.child(ui::note("Nothing found that acts outside the conversation.", cx))

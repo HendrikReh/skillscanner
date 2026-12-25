@@ -22,7 +22,10 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use skillscanner_api::{Error, RemoteSource, ResolvedSource, visible};
 use tempfile::TempDir;
 
-use crate::tree::{MAX_ENTRIES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, Tree};
+use crate::{
+    online::Online,
+    tree::{MAX_ENTRIES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, Tree},
+};
 
 const MAX_TIME: Duration = Duration::from_secs(180);
 const MAX_DOWNLOAD: u64 = 512 << 20;
@@ -81,13 +84,13 @@ enum Stop {
 
 impl Repository {
     /// Asks the server which commit is meant, without downloading it.
-    pub fn resolve(source: &RemoteSource, cancel: &AtomicBool) -> Result<ResolvedSource, Error> {
+    pub fn resolve(_: &Online, source: &RemoteSource, cancel: &AtomicBool) -> Result<ResolvedSource, Error> {
         let source = checked(source)?;
         Git::new()?.resolve(source, cancel)
     }
 
     /// Downloads one commit, without its history.
-    pub fn fetch(source: &RemoteSource, cancel: &AtomicBool) -> Result<Self, Error> {
+    pub fn fetch(_: &Online, source: &RemoteSource, cancel: &AtomicBool) -> Result<Self, Error> {
         let source = checked(source)?;
         let git = Git::new()?;
         let source = git.resolve(source, cancel)?;

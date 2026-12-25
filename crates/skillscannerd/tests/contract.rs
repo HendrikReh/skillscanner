@@ -14,8 +14,9 @@ use std::{
 
 use serde::Serialize;
 use skillscanner_api::{
-    API_VERSION, Action, ActionId, ActionRequest, Agent, CompareRequest, CompareWith, Decision, Engine, Event,
-    EventKind, InventoryQuery, JobId, Outcome, RemoteSource, ScanRequest, Source, data_folder,
+    API_VERSION, Action, ActionId, ActionRequest, Agent, CompareRequest, CompareWith, Decision, Engine,
+    EvaluationRequest, Event, EventKind, InventoryQuery, JobId, OnlineCheck, Outcome, RemoteSource, ScanRequest,
+    Source, data_folder,
 };
 use skillscanner_client::Service;
 use skillscanner_engine::{LocalEngine, Locations};
@@ -166,7 +167,7 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
         Source::Remote(RemoteSource { url: world.url(), ..Default::default() }),
         Source::Remote(RemoteSource { url: world.url(), reference: Some("missing".into()), path: None }),
     ] {
-        let job = engine.start_scan(ScanRequest { source }).unwrap();
+        let job = engine.start_scan(ScanRequest::from(source)).unwrap();
         note("events", &finish(engine, job));
         let report = engine.report(job);
         note("decision", &report.as_ref().map(skillscanner_api::Report::decision).map_err(Clone::clone));
@@ -175,6 +176,53 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
     }
 
     let plugin = inventory.items.iter().find(|item| item.name == "p").unwrap();
+    for source in [
+        Source::Installed(InventoryQuery::default()),
+        Source::Items { ids: vec![plugin.id.clone(), "0".into()] },
+        Source::Local { paths: vec![world.path("folder"), world.path("folder/good")] },
+        Source::Remote(RemoteSource { url: world.url(), ..Default::default() }),
+        Source::Remote(RemoteSource { url: world.url(), reference: Some("missing".into()), path: None }),
+    ] {
+        let job = engine.start_evaluation(EvaluationRequest::from(source)).unwrap();
+        note("events", &finish(engine, job));
+        let evaluation = engine.evaluation(job);
+        note("evaluation", &evaluation);
+        note("not a report", &engine.report(job));
+        if let Ok(evaluation) = evaluation {
+            assert_eq!((evaluation.items.is_empty(), evaluation.compared_with), (false, 3));
+        }
+    }
+    // Single items of a source, by the numbers that an earlier scan gave them.
+    for source in [
+        Source::Installed(InventoryQuery::default()),
+        Source::Local { paths: vec![world.path("folder")] },
+        Source::Remote(RemoteSource { url: world.url(), ..Default::default() }),
+    ] {
+        let job = engine.start_scan(source.clone().into()).unwrap();
+        finish(engine, job);
+        let all = engine.report(job).unwrap();
+        let last = all.items.last().unwrap();
+        let items = vec![last.item.id.clone()];
+        let job =
+            engine.start_scan(ScanRequest { source: source.clone(), items: items.clone(), online: vec![] }).unwrap();
+        note("events", &finish(engine, job));
+        let report = engine.report(job).unwrap();
+        assert!(all.items.len() > 1 && report.items == [last.clone()], "{report:?}");
+        let job = engine.start_evaluation(EvaluationRequest { source, items: items.clone() }).unwrap();
+        note("events", &finish(engine, job));
+        let evaluation = engine.evaluation(job).unwrap();
+        assert!(evaluation.items.iter().all(|item| item.item.id == items[0]), "{evaluation:?}");
+        assert_eq!(evaluation.items.len() + evaluation.skipped, 1);
+        note("one evaluation", &evaluation);
+    }
+    // Without packages, there is nothing to send, so this needs no server.
+    let source = Source::Local { paths: vec![world.path("folder/good")] };
+    let job =
+        engine.start_scan(ScanRequest { source, items: Vec::new(), online: vec![OnlineCheck::Packages] }).unwrap();
+    finish(engine, job);
+    let report = engine.report(job).unwrap();
+    assert_eq!(report.items[0].lookups.len(), 1);
+    note("online", &report);
     for with in [CompareWith::Newest, CompareWith::Installed] {
         let job = engine.start_compare(CompareRequest { item: plugin.id.clone(), with: with.clone() }).unwrap();
         note("events", &finish(engine, job));
@@ -187,11 +235,20 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
     note("resolve", &engine.resolve(&RemoteSource { url: world.url(), ..Default::default() }));
 
     for error in [
-        engine.start_scan(ScanRequest { source: Source::Local { paths: vec![] } }).map(|_| ()),
-        engine.start_scan(ScanRequest { source: Source::Local { paths: vec![world.path("missing")] } }).map(|_| ()),
+        engine.start_scan(ScanRequest::from(Source::Local { paths: vec![] })).map(|_| ()),
+        engine.start_scan(ScanRequest::from(Source::Local { paths: vec![world.path("missing")] })).map(|_| ()),
         engine.events(JobId(1), 0, LONG).map(|_| ()),
         engine.cancel(JobId(1)),
         engine.report(JobId(1)).map(|_| ()),
+        engine.evaluation(JobId(1)).map(|_| ()),
+        engine.start_evaluation(EvaluationRequest::from(Source::Local { paths: vec![] })).map(|_| ()),
+        engine
+            .start_scan(ScanRequest {
+                source: Source::Installed(InventoryQuery::default()),
+                items: Vec::new(),
+                online: OnlineCheck::ALL.to_vec(),
+            })
+            .map(|_| ()),
         engine.include_folder(&world.path("missing")),
     ] {
         assert!(error.is_err());
@@ -201,7 +258,7 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
     let other = inventory.items.iter().find(|item| item.name == "other").unwrap().id.clone();
     let install = |path: &str, item, agent| {
         let source = Source::Local { paths: vec![world.path(path)] };
-        ActionRequest::Install { source, item, agent }
+        ActionRequest::Install { source, item, agent, online: Vec::new() }
     };
     for request in [
         ActionRequest::Quarantine { items: vec![other.clone()] },
@@ -217,8 +274,9 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
             source: Source::Remote(RemoteSource { url: world.url(), ..Default::default() }),
             item: Some("0".into()),
             agent: Agent::Claude,
+            online: Vec::new(),
         },
-        ActionRequest::Approve { item: other, reason: "x".into() },
+        ActionRequest::Approve { item: other, reason: "x".into(), online: Vec::new() },
         ActionRequest::Undo { action: ActionId(9) },
     ] {
         let job = engine.start_action(request).unwrap();
@@ -235,9 +293,9 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
     note("history", &history);
 
     let skill = |agent| Source::Skill { agent, name: "p:a".into(), project: Some(world.path("folder")) };
-    note("another agent", &engine.start_scan(ScanRequest { source: skill(Agent::Codex) }));
+    note("another agent", &engine.start_scan(ScanRequest::from(skill(Agent::Codex))));
     for source in [skill(Agent::Claude), Source::Items { ids: vec![plugin.id.clone(), "0".into()] }] {
-        let job = engine.start_scan(ScanRequest { source }).unwrap();
+        let job = engine.start_scan(ScanRequest::from(source)).unwrap();
         finish(engine, job);
         let report = engine.report(job).unwrap();
         assert_eq!(report.items.len(), 1);
@@ -299,14 +357,14 @@ fn both_ways_give_the_same_answers() {
 fn waiting_and_cancelling(engine: &dyn Engine) {
     let start = Instant::now();
     let source = || Source::Installed(InventoryQuery { all: true, ..Default::default() });
-    let job = engine.start_scan(ScanRequest { source: source() }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(source())).unwrap();
     engine.cancel(job).unwrap();
     finish(engine, job);
     let report = engine.report(job).unwrap();
     assert!(report.cancelled && report.decision() >= Decision::Incomplete);
 
     // A client can wait for one job and do something else meanwhile.
-    let job = engine.start_scan(ScanRequest { source: source() }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(source())).unwrap();
     thread::scope(|scope| {
         let waiting: Vec<_> = (0..4).map(|_| scope.spawn(|| finish(engine, job).len())).collect();
         for _ in 0..5 {

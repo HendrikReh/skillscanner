@@ -9,6 +9,7 @@
   <a href="https://hendrikreh.github.io/skillscanner/"><strong>Website</strong></a> ·
   <a href="https://hendrikreh.github.io/skillscanner/guide.html">User guide</a> ·
   <a href="#scan-your-mac">Scan your Mac</a> ·
+  <a href="#use-it-on-another-system">Other systems</a> ·
   <a href="PLAN.md">Plan</a> ·
   <a href="docs/agent-behaviour.md">What agents run by themselves</a>
 </p>
@@ -56,6 +57,7 @@ skillscanner scan --installed        # check all of it
 skillscanner scan ~/Downloads/thing  # check a folder, file or archive before you install it
 skillscanner scan https://github.com/anthropics/skills    # check a git repository
 skillscanner compare my-plugin       # show what an update of an installed plugin would change
+skillscanner evaluate my-skill       # how good it is, and which installed skills are like it
 skillscanner explain autorun.hook    # say what a rule means
 ```
 
@@ -87,13 +89,41 @@ BLOCK  release-notes  plugin
           → Read the script or command first. It runs with your permissions.
 ```
 
-It never runs what it checks, and `scan` changes none of your files. Only `scan` and `install` with a web address and
-`compare` use the network, and `--offline` refuses all three. Add `--details` for everything it saw, `--format json` for scripts, or
-`--format sarif` for code hosts and editors. The
+It never runs what it checks, and `scan` changes none of your files. Add `--details` for everything it saw,
+`--format json` for scripts, or `--format sarif` for code hosts and editors. The
 [user guide](https://hendrikreh.github.io/skillscanner/guide.html) explains the results and exit codes.
 
 A repository is fetched with your installed `git` into a private temporary folder, never checked out, and deleted
 afterwards. Your git settings and logins are not used, so private repositories have to be cloned first.
+
+### What uses the network
+
+Everything on your disk is checked without the network. Only these need it, and `--offline` refuses them all:
+
+- a web address, and `compare`. They contact the git host.
+- `--osv` looks up the packages that an item names in [OSV](https://osv.dev), a public list of malware and weaknesses.
+  It sends their names and versions.
+- `--ai` lets Claude read an item and raise concerns. It sends the text of the item's files and the list of what it can
+  do to Anthropic, without the passwords and keys that Skillscanner recognises. It can only add a finding, never remove
+  one.
+
+```bash
+skillscanner scan ~/Downloads/thing --osv --ai
+```
+
+The AI review uses your own account for the Claude API, costs money, and takes at most ten items at once. Anthropic
+[keeps the data for 30 days](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention) for the model that it
+uses, Claude Opus 5.6. If this model refuses to read an item, another Claude model may take over. Otherwise the item is
+marked incomplete. Sign in first:
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+[A test](crates/skillscanner-cli/tests/offline.rs) runs every command in a sandbox that kills the program at its first
+attempt to use the network.
+
+### Your own folders and rules
 
 If your agents keep their files in another place, or you want `--installed` to cover more folders, write
 `~/.config/skillscanner/config.yaml`:
@@ -115,10 +145,11 @@ for an item that you checked. The [guide](https://hendrikreh.github.io/skillscan
 2. **X-ray.** Check the whole plugin without running any of it: files, hidden text, hooks and servers, instructions,
    code in shell, Python and JavaScript, and the packages it asks for.
 3. **Decide.** Show what it can do and why it needs attention: `pass`, `review`, `block` or `incomplete`. Never "safe".
+   How good a skill is, is a separate question with a separate answer.
 4. **Act.** Install exactly the files that were checked, or take an item away. Every step is written down first, so that
    it can be undone.
 
-One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v5.json). The command-line tool and
+One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v6.json). The command-line tool and
 the desktop app are both clients of it, so they give the same answer.
 
 ## Use the app
@@ -132,7 +163,8 @@ skillscanner-app
 
 The first build takes a few minutes. The app checks your installed items when it opens. It can also check a repository
 address, folders that you pick or drop on it, and what an update would change. Buttons in each report install,
-quarantine, switch off or approve an item. While the app is open, it tells you when an installed item changes.
+quarantine, switch off or approve an item, show how good it is, or check it online. While the app is open, it tells you
+when an installed item changes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/assets/screens/quarantine-dark.png">
@@ -144,6 +176,47 @@ quarantine, switch off or approve an item. While the app is open, it tells you w
 The engine runs in a small background service, which the app brings along. It has no network port, answers only programs
 of your own user, and ends a minute after you close the app.
 
+## Use it on another system
+
+Skillscanner was written and tested on one kind of system, a Mac with Apple silicon, for the agents Claude Code, Codex,
+Gemini CLI, Antigravity and Hermes. Nothing in it belongs to one person's computer. All paths start at your home folder.
+
+**Another Mac, or folders in other places.** Change no code. Name your folders in
+[`config.yaml`](#your-own-folders-and-rules).
+
+**Linux.** The compiler accepts the engine, the command-line tool, the service and the app for Linux (x86-64), but nobody
+has built or run them there yet. These parts are made for macOS:
+
+| Part | On a Mac | On Linux |
+| --- | --- | --- |
+| Skillscanner's own files | `~/Library/Application Support/Skillscanner` | Done: `~/.local/state/skillscanner` |
+| Check who calls the service | `getpeereid` | Done: `SO_PEERCRED` |
+| Claude Desktop | `~/Library/Application Support/Claude` | Set `claude-desktop` in `config.yaml`, or change `Locations::under` in [`agents/mod.rs`](crates/skillscanner-engine/src/agents/mod.rs) |
+| Folders that `--everywhere` leaves out | The Trash, photo libraries, private data of Apple's apps | Add yours to `PRIVATE` and `PACKAGES` in the same file |
+| Rules for things that start by themselves | `launchd`, `cron` and shell start files | Add `~/.config/systemd/user` and `~/.config/autostart` to `changes` in [`analyse/code/mod.rs`](crates/skillscanner-engine/src/analyse/code/mod.rs) |
+| Rules for saved logins | Keychain, browsers in `Application Support`, Chrome and Firefox on Linux | Add GNOME Keyring, KWallet and other browsers to [`analyse/code/secrets.rs`](crates/skillscanner-engine/src/analyse/code/secrets.rs) |
+| App | ⌘ shortcuts, "Show in Finder", the font Menlo | Change them in [`window.rs`](app/src/window.rs), [`report.rs`](app/src/report.rs) and [`ui.rs`](app/src/ui.rs) |
+| Proof of offline mode | `sandbox-exec` | The [two](crates/skillscanner-cli/tests/offline.rs) [tests](crates/skillscannerd/tests/offline.rs) are skipped. They need another sandbox. |
+
+Without the changes to the rules, Skillscanner should work but would miss these places. Start with `cargo test --workspace`.
+
+**Windows.** It does not compile there. Reading and writing files, quarantine and the service rely on Unix permissions,
+owners, links, process groups and sockets. That concerns `tree.rs`, `store.rs`, `git.rs`, `watch.rs` and
+`agents/mod.rs` in [the engine](crates/skillscanner-engine/src), and all of
+[`skillscanner-client`](crates/skillscanner-client) and [`skillscannerd`](crates/skillscannerd). The rules would need work,
+too: they search PowerShell only for a few known patterns and don't know the Windows registry.
+
+**Another agent.** If it loads plain `SKILL.md` folders, add its folder to `extra_folders` and you are done. To cover its
+plugins, hooks and servers as well:
+
+1. Find out what it loads and what starts by itself. [Our results](docs/agent-behaviour.md) show how we did it. They hold
+   for the versions named there, and agents change quickly.
+2. Add it to `Agent` in [the API](crates/skillscanner-api/src/lib.rs), and its folder to `Locations` and
+   [`config.rs`](crates/skillscanner-engine/src/config.rs).
+3. Write a file next to [`hermes.rs`](crates/skillscanner-engine/src/agents/hermes.rs) that lists what it loads, and call
+   it from `agents/mod.rs`. If the agent can switch an item off, say how with `switch`, as `claude.rs` does.
+4. Say where a new skill goes in [`install.rs`](crates/skillscanner-engine/src/install.rs).
+
 ## Status
 
 | Milestone | |
@@ -154,7 +227,8 @@ of your own user, and ends a minute after you close the app.
 | M3 Instructions, code and packages; editor extensions; policy; SARIF | Done |
 | M4 Desktop app and background service | Done |
 | M5 Safe installation, quarantine, undo, watching for changes, hook for Claude Code | Done |
-| M6 Evaluation: quality and overlap of skills | Next |
+| M6 Quality and overlap of skills, optional online checks | Done |
+| M7 Try skills out in a throwaway virtual machine | Not started |
 
 The [plan](PLAN.md) has the threat model, architecture and later milestones. [How well it detects](docs/detection.md)
 says what we measured and what still gets past it.

@@ -24,7 +24,7 @@ fn scan(home: &Path, policy: &str) -> Result<Report, Error> {
 
 fn run(home: &Path, engine: &LocalEngine) -> Result<Report, Error> {
     let source = Source::Local { paths: vec![home.join("item").to_string_lossy().into_owned()] };
-    let job = engine.start_scan(ScanRequest { source })?;
+    let job = engine.start_scan(ScanRequest::from(source))?;
     let mut seen = 0;
     loop {
         for event in engine.events(job, seen, Duration::from_secs(60))? {
@@ -111,6 +111,10 @@ fn mistakes_are_not_ignored() {
         ("rules: {code.sends-secret: review}", "code.sends-secret blocks"),
         ("rules: {code.covers-tracks: off}", "policy"),
         ("ignore: [a]", "ignore"),
+        (
+            &format!("accept: [{{item: a, content: '{hash}', rules: [supply.known-malware], reason: x}}]"),
+            "needs `entries` as well",
+        ),
         ("accept: [{item: a, content: 12, rules: [code.sends-secret], reason: x}]", "64 characters"),
         (&format!("accept: [{{item: a, content: '{hash}', rules: [], reason: x}}]"), "name the rules"),
         (&format!("accept: [{{item: a, content: '{hash}', rules: [code.sends-secret], reason: ' '}}]"), "a reason"),

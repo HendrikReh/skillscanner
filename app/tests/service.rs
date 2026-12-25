@@ -14,7 +14,7 @@ use skillscanner_client::Service;
 use skillscanner_engine::{LocalEngine, Locations};
 
 fn scan(engine: &dyn Engine, folder: &str) -> Report {
-    let job = engine.start_scan(ScanRequest { source: Source::Local { paths: vec![folder.into()] } }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(Source::Local { paths: vec![folder.into()] })).unwrap();
     let mut seen = 0;
     loop {
         for event in engine.events(job, seen, Duration::from_secs(60)).unwrap() {

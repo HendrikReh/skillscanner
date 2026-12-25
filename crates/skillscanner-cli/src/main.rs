@@ -7,7 +7,7 @@ use std::{
     collections::HashSet,
     fmt,
     io::{self, IsTerminal as _, Read as _, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{
         OnceLock,
@@ -20,15 +20,16 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use skillscanner_api::{
     ActionId, ActionKind, ActionRequest, ActionState, Agent, CompareRequest, CompareWith, Decision, Engine, Error,
-    EventKind, InventoryQuery, Item, JobId, Outcome, RemoteSource, ScanRequest, Source, visible,
+    EvaluationRequest, EventKind, Grade, InventoryQuery, Item, JobId, OnlineCheck, Outcome, RemoteSource, ScanRequest,
+    Source, visible,
 };
 use skillscanner_client::{Service, socket_file};
 use skillscanner_engine::{LocalEngine, Locations};
 
 /// Checks AI agent skills and plugins before they run on your computer.
 ///
-/// Nothing that is checked is ever run. Only `scan` and `install` with a web address, and `compare`,
-/// use the network. Whatever you change here can be undone.
+/// Nothing that is checked is ever run. The network is used only for web addresses, for `compare`, and
+/// for the options --osv and --ai. Whatever you change here can be undone.
 #[derive(Parser)]
 #[command(name = "skillscanner", version, max_term_width = 100)]
 struct Cli {
@@ -73,12 +74,37 @@ enum Command {
         installed: bool,
         #[command(flatten)]
         filter: Filter,
+        #[command(flatten)]
+        online: Online,
         /// Show every finding, ability and unread file
         #[arg(long)]
         details: bool,
         /// `sarif` is for code hosts and editors
         #[arg(long, value_enum, default_value_t)]
         format: ReportFormat,
+    },
+    /// Say how good skills are, and which installed ones they overlap with
+    ///
+    /// Looks at the header, the description, named files, size, license and forgotten passwords. This
+    /// says nothing about safety, so use `scan` for that. The exit code is 0 if there is nothing to
+    /// improve, 1 if there is, 2 if it failed, and 3 if nothing was found but parts could not be read.
+    #[command(group(ArgGroup::new("which").args(["items", "installed"]).required(true)))]
+    Evaluate {
+        /// Folders, files, one https:// address, or the names of installed items
+        #[arg(value_name = "ITEM")]
+        items: Vec<String>,
+        #[command(flatten)]
+        place: Place,
+        /// Evaluate everything that your agents have installed
+        #[arg(long)]
+        installed: bool,
+        #[command(flatten)]
+        filter: Filter,
+        /// Show what is good as well
+        #[arg(long)]
+        details: bool,
+        #[arg(long, value_enum, default_value_t)]
+        format: Format,
     },
     /// Compare an installed plugin or skill with its git repository
     ///
@@ -122,6 +148,8 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         item: Option<String>,
         #[command(flatten)]
+        online: Online,
+        #[command(flatten)]
         consent: Consent,
     },
     /// Take items away from your agents, and keep them in a safe place
@@ -147,6 +175,8 @@ enum Command {
         /// Why it is fine. Reports show it
         #[arg(long, value_name = "TEXT")]
         reason: String,
+        #[command(flatten)]
+        online: Online,
     },
     /// List what was changed with Skillscanner
     History {
@@ -213,6 +243,26 @@ impl Place {
 
     fn of(self, url: String) -> RemoteSource {
         RemoteSource { url, reference: self.reference, path: self.path }
+    }
+}
+
+/// Checks that send something to a server. They are off unless someone asks for them.
+#[derive(Args)]
+struct Online {
+    /// Also look up the packages that an item names in a public list of malware and weaknesses. Sends
+    /// their names and versions to osv.dev
+    #[arg(long, conflicts_with = "offline")]
+    osv: bool,
+    /// Also let Claude read each item and raise concerns. Sends the text of its files to the Claude API
+    /// with your own account there, and costs money
+    #[arg(long, conflicts_with = "offline")]
+    ai: bool,
+}
+
+impl From<Online> for Vec<OnlineCheck> {
+    fn from(Online { osv, ai }: Online) -> Self {
+        let all = [(osv, OnlineCheck::Packages), (ai, OnlineCheck::Ai)];
+        all.into_iter().filter(|(is_wanted, _)| *is_wanted).map(|(_, check)| check).collect()
     }
 }
 
@@ -316,21 +366,9 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
             print(format, &inventory, || show::inventory(&style, &inventory))?;
             Ok(ExitCode::from(if inventory.problems.is_empty() { 0 } else { 3 }))
         }
-        Command::Scan { mut paths, place, installed, filter, details, format } => {
-            let is_remote = paths.iter().any(|path| is_remote(path));
-            if !installed && (filter.all || filter.everywhere || !filter.agents.is_empty()) {
-                return Err(Failure("--agent, --all and --everywhere only work with --installed.".into()));
-            }
-            if !is_remote && !place.is_empty() {
-                return Err(Failure("--ref and --path only work with an https:// address.".into()));
-            }
-            let source = match paths.len() {
-                _ if installed => Source::Installed(filter.into()),
-                1 if is_remote => Source::Remote(place.of(paths.remove(0))),
-                _ if is_remote => return Err(Failure("Name one https:// address, and nothing else.".into())),
-                _ => Source::Local { paths },
-            };
-            let job = engine.start_scan(ScanRequest { source })?;
+        Command::Scan { paths, place, installed, filter, online, details, format } => {
+            let source = source(paths, place, installed, filter)?;
+            let job = engine.start_scan(ScanRequest { source, items: Vec::new(), online: online.into() })?;
             wait(engine, job, interrupted()?)?;
             let report = engine.report(job)?;
             match format {
@@ -346,6 +384,30 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
                 Decision::Pass => 0,
                 Decision::Review | Decision::Block => 1,
                 Decision::Incomplete => 3,
+            }))
+        }
+        Command::Evaluate { items, place, installed, filter, details, format } => {
+            // A folder can have the same name as an item that is installed from it.
+            let is_name = |item: &String| !is_remote(item) && !Path::new(item).exists();
+            let source = if !installed && items.iter().all(is_name) {
+                let agent = match filter.agents[..] {
+                    [] => None,
+                    [agent] => Some(agent),
+                    _ => return Err(Failure("Name one agent.".into())),
+                };
+                let ids = items.iter().map(|name| find(engine, name, agent)).collect::<Result<_, _>>()?;
+                Source::Items { ids }
+            } else {
+                source(items, place, installed, filter)?
+            };
+            let job = engine.start_evaluation(EvaluationRequest::from(source))?;
+            wait(engine, job, interrupted()?)?;
+            let evaluation = engine.evaluation(job)?;
+            print(format, &evaluation, || show::evaluation(&style, &evaluation, details))?;
+            Ok(ExitCode::from(match evaluation.grade() {
+                Grade::Improve | Grade::Poor => 1,
+                Grade::Good if evaluation.is_partial() => 3,
+                Grade::Good => 0,
             }))
         }
         Command::Compare { item, installed, with, place, agent, details, format } => {
@@ -368,12 +430,12 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
                 Outcome::Incomplete => 3,
             }))
         }
-        Command::Install { source, place, agent, item, consent } => {
+        Command::Install { source, place, agent, item, online, consent } => {
             if !is_remote(&source) && !place.is_empty() {
                 return Err(Failure("--ref and --path only work with an https:// address.".into()));
             }
             let (source, item) = choose(engine, source, place, item)?;
-            act(engine, &style, ActionRequest::Install { source, item, agent }, consent.yes)
+            act(engine, &style, ActionRequest::Install { source, item, agent, online: online.into() }, consent.yes)
         }
         Command::Quarantine { which, consent } => {
             let mut items = Vec::new();
@@ -389,10 +451,10 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
             }
             act(engine, &style, ActionRequest::Disable { items }, consent.yes)
         }
-        Command::Approve { which, reason } => {
+        Command::Approve { which, reason, online } => {
             let [name] = &which.items[..] else { return Err(Failure("Approve one item at a time.".into())) };
             let item = find(engine, name, which.agent)?;
-            act(engine, &style, ActionRequest::Approve { item, reason }, false)
+            act(engine, &style, ActionRequest::Approve { item, reason, online: online.into() }, false)
         }
         Command::History { format } => {
             let history = engine.history()?;
@@ -429,6 +491,23 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// What to read, from the arguments of `scan` and `evaluate`.
+fn source(mut paths: Vec<String>, place: Place, installed: bool, filter: Filter) -> Result<Source, Failure> {
+    let is_remote = paths.iter().any(|path| is_remote(path));
+    if !installed && (filter.all || filter.everywhere || !filter.agents.is_empty()) {
+        return Err(Failure("--agent, --all and --everywhere only work with --installed.".into()));
+    }
+    if !is_remote && !place.is_empty() {
+        return Err(Failure("--ref and --path only work with an https:// address.".into()));
+    }
+    Ok(match paths.len() {
+        _ if installed => Source::Installed(filter.into()),
+        1 if is_remote => Source::Remote(place.of(paths.remove(0))),
+        _ if is_remote => return Err(Failure("Name one https:// address, and nothing else.".into())),
+        _ => Source::Local { paths },
+    })
 }
 
 /// Shows what would happen, asks, and does it.
@@ -478,7 +557,7 @@ fn choose(
     let source =
         if is_remote(&source) { Source::Remote(place.of(source)) } else { Source::Local { paths: vec![source] } };
     let Some(name) = item else { return Ok((source, None)) };
-    let job = engine.start_scan(ScanRequest { source: source.clone() })?;
+    let job = engine.start_scan(ScanRequest::from(source.clone()))?;
     wait(engine, job, interrupted()?)?;
     let report = engine.report(job)?;
     let source = match (source, report.commit) {
@@ -622,7 +701,7 @@ fn wait(engine: &dyn Engine, job: JobId, is_interrupted: &AtomicBool) -> Result<
                 EventKind::Fetching { url } => progress(&format!("reading {}", short(&url))),
                 EventKind::Started { items } => total = items,
                 EventKind::ItemStarted { name, .. } => progress(&format!("{}/{total} {}", done + 1, short(&name))),
-                EventKind::ItemFinished { .. } => done += 1,
+                EventKind::ItemFinished { .. } | EventKind::ItemEvaluated { .. } => done += 1,
                 EventKind::Watching { .. } | EventKind::Changed(_) => {}
                 EventKind::Finished => {
                     progress("");

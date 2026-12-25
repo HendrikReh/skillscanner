@@ -8,18 +8,19 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use skillscanner_api::{Coverage, Decision, Finding, Item, ItemKind, ItemReport, ResolvedSource, Severity, Status};
+use skillscanner_api::{Decision, Item, ItemKind, ItemReport, ResolvedSource, Severity, Status};
 
 use crate::{
     agents::{Content, Found, name_of},
     analyse::{self, words},
     components::Components,
     install,
+    online::Online,
     split::Part,
     tree::{Tree, hex},
 };
 
-pub(crate) fn scan(found: Found, cancel: &AtomicBool) -> ItemReport {
+pub(crate) fn scan(found: Found, online: Option<&Online>, cancel: &AtomicBool) -> ItemReport {
     let referenced = matches!(found.content, Content::None);
     let tree = read(&found, cancel);
     let mut components = Components::default();
@@ -27,7 +28,7 @@ pub(crate) fn scan(found: Found, cancel: &AtomicBool) -> ItemReport {
         components.merge(Components::of_tree(&tree, false, &[]));
     }
     components.merge(found.settings);
-    report(found.item, &tree, components, referenced, cancel)
+    report(found.item, &tree, components, referenced, online, cancel)
 }
 
 /// Reads an installed item, or the scripts that a settings entry calls.
@@ -97,29 +98,41 @@ pub(crate) fn report(
     tree: &Tree,
     components: Components,
     referenced: bool,
+    online: Option<&Online>,
     cancel: &AtomicBool,
 ) -> ItemReport {
     let mut hash = Sha256::new();
     hash.update(tree.hash());
     components.hash(&mut hash);
     let analysis = analyse::analyse(tree, components, referenced, cancel);
-    ItemReport {
-        decision: decide(&analysis.findings, &analysis.coverage),
+    let mut report = ItemReport {
+        decision: Decision::Incomplete,
         item,
         abilities: analysis.abilities,
         findings: analysis.findings,
         coverage: analysis.coverage,
+        lookups: Vec::new(),
         content_hash: hex(&hash.finalize()),
         acceptance_expired: false,
+    };
+    if let Some(online) = online {
+        online.check(&mut report, tree, &analysis.needs, cancel);
     }
+    report.decision = decide(&report);
+    report
 }
 
-/// Unread content can never pass.
-pub(crate) fn decide(findings: &[Finding], coverage: &Coverage) -> Decision {
-    match analyse::worst(findings) {
+/// Whether everything was read, and every check that was asked for has an answer.
+pub(crate) fn is_complete(report: &ItemReport) -> bool {
+    report.coverage.is_complete() && report.lookups.iter().all(|lookup| lookup.problem.is_none())
+}
+
+/// Unread content can never pass, and neither can an item with a check that was asked for and failed.
+pub(crate) fn decide(report: &ItemReport) -> Decision {
+    match analyse::worst(&report.findings) {
         Some(Severity::Block) => Decision::Block,
         Some(Severity::Review) => Decision::Review,
-        _ if !coverage.is_complete() => Decision::Incomplete,
+        _ if !is_complete(report) => Decision::Incomplete,
         _ => Decision::Pass,
     }
 }

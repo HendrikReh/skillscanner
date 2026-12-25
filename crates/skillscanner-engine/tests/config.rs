@@ -98,7 +98,7 @@ fn marketplaces_in_extra_folders_count() {
     fs::create_dir(home.path().join("market/.claude-plugin")).unwrap();
     fs::write(home.path().join("market/.claude-plugin/marketplace.json"), offer).unwrap();
     let engine = engine(home.path());
-    let job = engine.start_scan(ScanRequest { source: Source::Installed(InventoryQuery::default()) }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(Source::Installed(InventoryQuery::default()))).unwrap();
     let report = loop {
         match engine.report(job) {
             Err(Error::NotFinished) => std::thread::sleep(Duration::from_millis(10)),
@@ -128,7 +128,7 @@ fn a_config_file_is_optional_but_never_ignored() {
         let home = home(config, &[]);
         let error = mistake(home.path()).unwrap();
         assert!(error.contains(part) && !error.contains('\n'), "{config}: {error}");
-        let scan = engine(home.path()).start_scan(ScanRequest { source: Source::Installed(InventoryQuery::default()) });
+        let scan = engine(home.path()).start_scan(ScanRequest::from(Source::Installed(InventoryQuery::default())));
         assert_eq!(scan.unwrap_err().to_string(), error, "a scan must not start");
     }
     let home = home("", &[]);

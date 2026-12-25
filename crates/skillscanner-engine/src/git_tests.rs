@@ -83,7 +83,7 @@ impl Origin {
     }
 
     fn tree(&self) -> Tree {
-        Repository::fetch(&self.at(""), &GO).unwrap().tree(&[], &GO)
+        Repository::fetch(&online(), &self.at(""), &GO).unwrap().tree(&[], &GO)
     }
 }
 
@@ -107,9 +107,13 @@ fn finish(engine: &LocalEngine, job: JobId) {
     }
 }
 
+fn online() -> Online {
+    Online::new(false, &[]).unwrap()
+}
+
 fn scan(source: RemoteSource) -> Result<Report, Error> {
     let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
-    let job = engine.start_scan(ScanRequest { source: Source::Remote(source) })?;
+    let job = engine.start_scan(ScanRequest::from(Source::Remote(source)))?;
     finish(&engine, job);
     engine.report(job)
 }
@@ -123,7 +127,7 @@ fn branches_tags_and_commits() {
     let second = origin.commit(&[("a", "two")]);
     origin.git(&["tag", "both"], "");
 
-    let resolve = |name: &str| Repository::resolve(&origin.at(name), &GO).map(|source| source.commit);
+    let resolve = |name: &str| Repository::resolve(&online(), &origin.at(name), &GO).map(|source| source.commit);
     for (name, commit) in
         [("", &second), ("main", &second), ("v1", &first), ("refs/heads/both", &first), (&first, &first)]
     {
@@ -138,10 +142,10 @@ fn branches_tags_and_commits() {
     ] {
         assert!(resolve(name).unwrap_err().to_string().contains(message), "{name}: {:?}", resolve(name));
     }
-    let old = Repository::fetch(&origin.at("v1"), &GO).unwrap().tree(&[], &GO);
+    let old = Repository::fetch(&online(), &origin.at("v1"), &GO).unwrap().tree(&[], &GO);
     assert_eq!(&*old.files[0].data, b"one");
     let unknown = "0123456789012345678901234567890123456789";
-    assert!(matches!(Repository::fetch(&origin.at(unknown), &GO), Err(Error::Network(_))));
+    assert!(matches!(Repository::fetch(&online(), &origin.at(unknown), &GO), Err(Error::Network(_))));
 }
 
 #[test]
@@ -251,7 +255,7 @@ fn hostile_repositories_do_nothing() {
 #[test]
 fn the_temporary_folder_is_private_and_deleted() {
     let origin = Origin::new(&[("a", "")]);
-    let repository = Repository::fetch(&origin.at(""), &GO).unwrap();
+    let repository = Repository::fetch(&online(), &origin.at(""), &GO).unwrap();
     let path = repository.git.dir.path().to_owned();
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
     assert!(!path.join("repository/a").exists(), "nothing is checked out");
@@ -281,7 +285,7 @@ fn endless_repositories_are_stopped() {
 
     // Without a single file there is no output to count.
     origin.publish(&nested(origin.folder(&[])));
-    let mut repository = Repository::fetch(&origin.at(""), &GO).unwrap();
+    let mut repository = Repository::fetch(&online(), &origin.at(""), &GO).unwrap();
     repository.git.until = Instant::now() + Duration::from_millis(300);
     let start = Instant::now();
     let tree = repository.tree(&[], &GO);
@@ -325,7 +329,7 @@ fn offline_means_offline() {
     let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent"))).offline();
     let origin = Origin::new(&[]);
     let request = CompareRequest { item: String::new(), with: CompareWith::Newest };
-    assert!(engine.start_scan(ScanRequest { source: Source::Remote(origin.at("")) }).is_err());
+    assert!(engine.start_scan(ScanRequest::from(Source::Remote(origin.at("")))).is_err());
     assert!(engine.start_compare(request).is_err() && engine.resolve(&origin.at("")).is_err());
 }
 

@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use skillscanner_api::{Decision, Error, EventKind, Item, Report, Rule, ScanRequest, Source, visible};
+use skillscanner_api::{Decision, Error, EventKind, Item, OnlineCheck, Report, Rule, ScanRequest, Source, visible};
 
 use crate::{
     engine::{self, Running, Shared},
@@ -51,7 +51,10 @@ impl Steps {
                     self.done += 1;
                     decisions.extend(self.ids.get(&index).map(|id| (id.clone(), decision)));
                 }
-                EventKind::Finished | EventKind::Watching { .. } | EventKind::Changed(_) => {}
+                EventKind::ItemEvaluated { .. }
+                | EventKind::Finished
+                | EventKind::Watching { .. }
+                | EventKind::Changed(_) => {}
             }
         }
         decisions
@@ -81,7 +84,7 @@ impl Scan {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let list = cx.new(|cx| ItemList::new(rules, paths, window, cx));
+        let list = cx.new(|cx| ItemList::new(engine.clone(), rules, paths, window, cx));
         Self { engine, list, source: None, progress: Steps::default(), running: None, error: None, _inventory: None }
     }
 
@@ -99,6 +102,13 @@ impl Scan {
         model::source_of(self.source.as_ref()?, &report, item)
     }
 
+    /// The checks that this item has gone through, so that an installation repeats them.
+    pub fn online_checks_of(&self, item: &Item, cx: &App) -> Vec<OnlineCheck> {
+        let report = self.list.read(cx).report();
+        let report = report.iter().flat_map(|report| &report.items).find(|report| report.item.id == item.id);
+        report.map(|report| report.lookups.iter().map(|lookup| lookup.check).collect()).unwrap_or_default()
+    }
+
     /// Nothing was scanned yet.
     pub fn is_new(&self) -> bool {
         self.source.is_none()
@@ -108,7 +118,7 @@ impl Scan {
     pub fn start(&mut self, source: Source, items: Option<Vec<Item>>, cx: &mut Context<Self>) {
         let is_same = self.source.as_ref() == Some(&source);
         self.list.update(cx, |list, cx| {
-            list.begin(is_same, cx);
+            list.begin(&source, is_same, cx);
             items.into_iter().for_each(|items| list.show_items(items, cx));
         });
         self.error = None;
@@ -129,7 +139,7 @@ impl Scan {
         self.running = Some(Running::new(
             &self.engine,
             cx,
-            move |engine| engine.start_scan(ScanRequest { source }),
+            move |engine| engine.start_scan(ScanRequest::from(source)),
             |engine, job| engine.report(job),
             |this: &mut Self, events, cx| {
                 let decisions = this.progress.update(events);

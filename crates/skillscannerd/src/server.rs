@@ -164,6 +164,7 @@ fn answer(engine: &dyn Host, request: Request) -> Result<Answer, Error> {
         Request::Resolve(source) => Answer::Resolved(engine.resolve(&source)?),
         Request::StartScan(request) => Answer::Job(engine.start_scan(request)?),
         Request::StartCompare(request) => Answer::Job(engine.start_compare(request)?),
+        Request::StartEvaluation(request) => Answer::Job(engine.start_evaluation(request)?),
         Request::Events { job, after, wait_ms } => {
             Answer::Events(engine.events(job, after, Duration::from_millis(wait_ms).min(MAX_WAIT))?)
         }
@@ -173,6 +174,7 @@ fn answer(engine: &dyn Host, request: Request) -> Result<Answer, Error> {
         }
         Request::Report(job) => Answer::Report(Box::new(engine.report(job)?)),
         Request::Comparison(job) => Answer::Comparison(Box::new(engine.comparison(job)?)),
+        Request::Evaluation(job) => Answer::Evaluation(Box::new(engine.evaluation(job)?)),
         Request::StartAction(request) => Answer::Job(engine.start_action(request)?),
         Request::Plan(job) => Answer::Plan(Box::new(engine.plan(job)?)),
         Request::Apply(job) => Answer::Action(Box::new(engine.apply(job)?)),

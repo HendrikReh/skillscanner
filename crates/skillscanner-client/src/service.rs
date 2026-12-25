@@ -14,8 +14,8 @@ use std::{
 
 use skillscanner_api::{
     API_VERSION, Action, ActionPlan, ActionRequest, Answer, Capabilities, CompareRequest, Comparison, Contents, Engine,
-    Error, Event, History, Inventory, InventoryQuery, JobId, RemoteSource, Report, Request, ResolvedSource,
-    ScanRequest, Source, visible,
+    Error, Evaluation, EvaluationRequest, Event, History, Inventory, InventoryQuery, JobId, RemoteSource, Report,
+    Request, ResolvedSource, ScanRequest, Source, visible,
 };
 
 use crate::Connection;
@@ -147,6 +147,7 @@ impl Service {
                     | Request::Cancel(_)
                     | Request::Report(_)
                     | Request::Comparison(_)
+                    | Request::Evaluation(_)
                     | Request::Plan(_)
                     | Request::Apply(_)
             );
@@ -255,6 +256,11 @@ impl Engine for Service {
         expect!(self.call(&Request::StartCompare(request)), Answer::Job(job) => job)
     }
 
+    fn start_evaluation(&self, mut request: EvaluationRequest) -> Result<JobId, Error> {
+        make_full(&mut request.source);
+        expect!(self.call(&Request::StartEvaluation(request)), Answer::Job(job) => job)
+    }
+
     fn events(&self, job: JobId, after: u64, wait: Duration) -> Result<Vec<Event>, Error> {
         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         expect!(self.call(&Request::Events { job, after, wait_ms }), Answer::Events(events) => events)
@@ -270,6 +276,10 @@ impl Engine for Service {
 
     fn comparison(&self, job: JobId) -> Result<Comparison, Error> {
         expect!(self.call(&Request::Comparison(job)), Answer::Comparison(comparison) => *comparison)
+    }
+
+    fn evaluation(&self, job: JobId) -> Result<Evaluation, Error> {
+        expect!(self.call(&Request::Evaluation(job)), Answer::Evaluation(evaluation) => *evaluation)
     }
 
     fn start_action(&self, mut request: ActionRequest) -> Result<JobId, Error> {

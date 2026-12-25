@@ -8,6 +8,7 @@ use skillscanner_api::{ItemKind, Pointer};
 
 use crate::{
     components::{Components, MANIFEST_FOLDERS, MAX_MANIFEST_BYTES},
+    evaluate::is_license,
     marketplace::{MARKETPLACES, Offer, Place, offers},
     parse,
     tree::Tree,
@@ -29,11 +30,25 @@ pub(crate) struct Part {
 pub(crate) struct Split {
     pub parts: Vec<Part>,
     pub elsewhere: Vec<Pointer>,
+    /// License files anywhere in the tree.
+    licenses: Vec<String>,
+}
+
+impl Split {
+    /// A license in one of the folders around a part.
+    pub fn license_around(&self, folder: &str) -> Option<&str> {
+        let is_around = |path: &str| {
+            let place = path.rfind('/').map_or("", |slash| &path[..=slash]);
+            place.len() < folder.len() && folder.starts_with(place)
+        };
+        self.licenses.iter().map(String::as_str).filter(|path| is_around(path)).max_by_key(|path| path.len())
+    }
 }
 
 /// `only`: leave out everything that is not below this folder, which is empty or ends with `/`.
 pub(crate) fn split(tree: &Tree, name: &str, only: &str) -> Split {
-    let mut out = Split::default();
+    let licenses = tree.files.iter().map(|file| &file.path).filter(|path| is_license(path)).cloned().collect();
+    let mut out = Split { licenses, ..Split::default() };
     let mut chosen: BTreeMap<String, (ItemKind, Vec<Offer>)> = BTreeMap::new();
     // What a marketplace adds to plugins that are not here belongs to the marketplace.
     let mut additions: BTreeMap<String, Components> = BTreeMap::new();

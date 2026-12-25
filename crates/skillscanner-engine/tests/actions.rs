@@ -141,11 +141,11 @@ impl Home {
 
     fn install(&self, path: &str, agent: Agent) -> ActionRequest {
         let paths = vec![self.path(path).to_string_lossy().into_owned()];
-        ActionRequest::Install { source: Source::Local { paths }, item: None, agent }
+        ActionRequest::Install { source: Source::Local { paths }, item: None, agent, online: Vec::new() }
     }
 
     fn scan(&self, id: &str) -> ItemReport {
-        let job = self.engine.start_scan(ScanRequest { source: Source::Items { ids: vec![id.to_owned()] } }).unwrap();
+        let job = self.engine.start_scan(ScanRequest::from(Source::Items { ids: vec![id.to_owned()] })).unwrap();
         loop {
             match self.engine.report(job) {
                 Err(Error::NotFinished) => std::thread::sleep(Duration::from_millis(5)),
@@ -381,7 +381,8 @@ fn approval_counts_for_exactly_this_content() {
     let item = home.item(Agent::Claude, "a");
     let before = home.scan(&item.id);
     assert!(before.decision >= Decision::Review, "{before:?}");
-    let approve = |reason: &str| ActionRequest::Approve { item: item.id.clone(), reason: reason.into() };
+    let approve =
+        |reason: &str| ActionRequest::Approve { item: item.id.clone(), reason: reason.into(), online: Vec::new() };
     assert!(home.act(approve("  ")).unwrap_err().contains("why"));
     let action = home.act(approve("I wrote it")).unwrap();
     assert_eq!((action.decision, action.reason.as_deref()), (Some(before.decision), Some("I wrote it")));

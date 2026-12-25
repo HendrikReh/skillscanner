@@ -5,13 +5,16 @@ mod behaviour;
 mod code;
 mod hidden;
 mod instructions;
+mod needs;
 mod structure;
 mod supply;
 mod units;
 
 pub(crate) use autorun::words;
 pub(crate) use code::STACK;
+pub(crate) use needs::{Named, Need, Needs};
 pub(crate) use structure::is_script;
+pub(crate) use supply::is_well_known;
 
 use std::{
     borrow::Cow,
@@ -37,6 +40,7 @@ pub(crate) struct Analysis {
     pub findings: Vec<Finding>,
     pub abilities: Vec<Ability>,
     pub coverage: Coverage,
+    pub needs: Needs,
 }
 
 /// `referenced`: the files are scripts that a settings entry calls, not files of the item itself.
@@ -116,7 +120,7 @@ pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool, can
 
     coverage.files = coverage.analysed + coverage.identified + coverage.gaps.iter().map(|gap| gap.files).sum::<usize>();
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.confidence.cmp(&a.confidence)));
-    Analysis { findings, abilities, coverage }
+    Analysis { findings, abilities, coverage, needs: supply.needs }
 }
 
 /// What the item says about itself: the `description` of its SKILL.md or manifest.
@@ -133,6 +137,26 @@ fn description<'a>(texts: &'a [(&'a File, Cow<'a, str>)]) -> Option<(&'a str, u3
         let end = found.char_indices().nth(1_500).map_or(found.len(), |(end, _)| end);
         Some((file.path.as_str(), line_at(text, offset), &found[..end]))
     })
+}
+
+/// Files that a person could read, the most important first: what the agent loads, then code, then
+/// the rest.
+pub(crate) fn readable(tree: &Tree) -> Vec<(&File, Cow<'_, str>)> {
+    let mut texts = Vec::new();
+    for file in &tree.files {
+        if let Kind::Text(text, _) = structure::classify(file) {
+            let order = match units::role(&file.path, tree.files.len() == 1) {
+                units::Role::Loaded => 0,
+                units::Role::Script => 1,
+                units::Role::Reference => 2,
+                units::Role::About => 3,
+                units::Role::Test => 4,
+            };
+            texts.push((order, file, text));
+        }
+    }
+    texts.sort_by_key(|(order, _, text)| (*order, text.len()));
+    texts.into_iter().map(|(_, file, text)| (file, text)).collect()
 }
 
 pub(crate) enum Kind<'a> {

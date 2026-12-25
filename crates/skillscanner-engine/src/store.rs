@@ -27,6 +27,7 @@ use skillscanner_api::{
 use crate::{
     compare::lines,
     edit::{Change, Undo, edit, take_back},
+    policy::Accepted,
     tree::{Tree, hex, read_file},
 };
 
@@ -38,6 +39,7 @@ const WATCHED: &str = "watched.json";
 const MAX_RECORD_BYTES: u64 = 64 << 20;
 const MAX_SETTINGS_BYTES: u64 = 64 << 20;
 const MAX_PATCH_BYTES: usize = 64 << 10;
+const SHOWN_ENTRIES: usize = 5;
 /// Another program may be in the middle of an action.
 const LOCK_TIME: Duration = Duration::from_secs(10);
 
@@ -88,6 +90,9 @@ pub(crate) enum Step {
     Accept {
         content: String,
         rules: Vec<String>,
+        /// See [`Accepted::entries`].
+        #[serde(default)]
+        entries: Vec<String>,
     },
 }
 
@@ -148,15 +153,15 @@ impl Store {
         serde_json::from_slice(&data).map(Some).map_err(|error| explain(error.to_string()))
     }
 
-    /// What the user has accepted: the name of the item, its content, the rules and the reason.
-    /// A record that cannot be read accepts nothing.
-    pub fn accepted(&self) -> Vec<(String, String, Vec<String>, String)> {
+    /// What the user has accepted. A record that cannot be read accepts nothing.
+    pub fn accepted(&self) -> Vec<Accepted> {
         let records = self.read().into_iter().flatten();
         let mut out = Vec::new();
         for Record { name, steps, reason, .. } in records.filter(|record| record.state == ActionState::Done) {
             for step in steps {
-                if let Step::Accept { content, rules } = step {
-                    out.push((name.clone(), content, rules, reason.clone().unwrap_or_default()));
+                if let Step::Accept { content, rules, entries } = step {
+                    let (item, reason) = (name.clone(), reason.clone().unwrap_or_default());
+                    out.push(Accepted { item, content, rules, entries, reason });
                 }
             }
         }
@@ -378,8 +383,15 @@ impl Store {
                 Step::TakeAway { path, what, .. } => (StepKind::TakeAway, path, what.clone()),
                 Step::Place { path, what, .. } => (StepKind::Write, path, what.clone()),
                 Step::Edit { file, patch, .. } => (StepKind::Edit, file, patch.clone()),
-                Step::Accept { rules, .. } => {
-                    return Shown { kind: StepKind::Accept, path: record.name.clone(), detail: rules.join(", ") };
+                Step::Accept { rules, entries, .. } => {
+                    let mut detail = rules.join(", ");
+                    if !entries.is_empty() {
+                        let shown = entries.iter().take(SHOWN_ENTRIES).cloned().collect::<Vec<_>>().join(", ");
+                        let more = entries.len().saturating_sub(SHOWN_ENTRIES);
+                        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+                        detail = format!("{detail} (only {shown}{more})");
+                    }
+                    return Shown { kind: StepKind::Accept, path: record.name.clone(), detail };
                 }
             };
             Shown { kind, path: path.to_string_lossy().into_owned(), detail }

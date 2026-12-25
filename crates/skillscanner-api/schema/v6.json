@@ -36,6 +36,12 @@
     "comparison": {
       "$ref": "#/$defs/Comparison"
     },
+    "evaluation_request": {
+      "$ref": "#/$defs/EvaluationRequest"
+    },
+    "evaluation": {
+      "$ref": "#/$defs/Evaluation"
+    },
     "action_request": {
       "$ref": "#/$defs/ActionRequest"
     },
@@ -72,6 +78,8 @@
     "event",
     "report",
     "comparison",
+    "evaluation_request",
+    "evaluation",
     "action_request",
     "action_plan",
     "action",
@@ -685,6 +693,22 @@
       "properties": {
         "source": {
           "$ref": "#/$defs/Source"
+        },
+        "items": {
+          "description": "Only these items of it, by their [`Item::id`]. An empty list stands for all.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "online": {
+          "description": "Checks that send something to a server.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OnlineCheck"
+          },
+          "default": []
         }
       },
       "required": [
@@ -786,6 +810,21 @@
           "required": [
             "type"
           ]
+        }
+      ]
+    },
+    "OnlineCheck": {
+      "description": "A check that sends something to a server. None of them runs unless a request names it.",
+      "oneOf": [
+        {
+          "description": "Looks its packages up in OSV, a public list of weaknesses and malware.",
+          "type": "string",
+          "const": "packages"
+        },
+        {
+          "description": "Lets Claude, an AI model, read it. This can raise a concern, but never clears one.",
+          "type": "string",
+          "const": "ai"
         }
       ]
     },
@@ -956,6 +995,35 @@
           ]
         },
         {
+          "description": "Instead of [`Self::ItemFinished`] in an evaluation. Without a grade, there was nothing to\nevaluate.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "item_evaluated"
+            },
+            "index": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "grade": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Grade"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "index"
+          ]
+        },
+        {
           "description": "The watch knows the current state of this many items. Later changes are noticed.",
           "type": "object",
           "properties": {
@@ -1025,6 +1093,27 @@
           "description": "Strong evidence of harm.",
           "type": "string",
           "const": "block"
+        }
+      ]
+    },
+    "Grade": {
+      "description": "The order is from good to bad.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "good"
+          ]
+        },
+        {
+          "description": "It works, but could be better.",
+          "type": "string",
+          "const": "improve"
+        },
+        {
+          "description": "A part of it does not work, or an agent will hardly use it.",
+          "type": "string",
+          "const": "poor"
         }
       ]
     },
@@ -1212,6 +1301,13 @@
         "coverage": {
           "$ref": "#/$defs/Coverage"
         },
+        "lookups": {
+          "description": "The online checks that were asked for. The other checks never leave the computer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Lookup"
+          }
+        },
         "content_hash": {
           "description": "Covers every path, file and link that was read. Equal hashes mean equal content.",
           "type": "string"
@@ -1227,6 +1323,7 @@
         "abilities",
         "findings",
         "coverage",
+        "lookups",
         "content_hash",
         "acceptance_expired"
       ]
@@ -1349,6 +1446,13 @@
         "advice": {
           "type": "string"
         },
+        "entries": {
+          "description": "The entries of a public list that it is about, for example `MAL-2024-1234`. Such a list can\ngrow while the item stays the same, so accepting the finding covers only these.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "policy": {
           "description": "Set if the user's policy changed the severity.",
           "anyOf": [
@@ -1369,7 +1473,8 @@
         "locations",
         "count",
         "evidence",
-        "advice"
+        "advice",
+        "entries"
       ]
     },
     "Confidence": {
@@ -1463,6 +1568,35 @@
         "path",
         "reason",
         "files"
+      ]
+    },
+    "Lookup": {
+      "description": "What an online check did.",
+      "type": "object",
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/OnlineCheck"
+        },
+        "server": {
+          "description": "The address that was asked.",
+          "type": "string"
+        },
+        "sent": {
+          "description": "What was sent there, in words.",
+          "type": "string"
+        },
+        "problem": {
+          "description": "Why there is no answer, or not about everything. The item cannot pass then.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "check",
+        "server",
+        "sent"
       ]
     },
     "Comparison": {
@@ -1602,6 +1736,380 @@
         }
       ]
     },
+    "EvaluationRequest": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "items": {
+          "description": "Only these items of it, by their [`Item::id`]. An empty list stands for all.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
+    "Evaluation": {
+      "type": "object",
+      "properties": {
+        "api_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ItemEvaluation"
+          }
+        },
+        "skipped": {
+          "description": "Items without skills, commands or subagents, such as hooks and servers.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "compared_with": {
+          "description": "How many installed skills, commands and subagents the items were compared with.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Problem"
+          }
+        },
+        "commit": {
+          "description": "The commit that was read, for a git repository.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolvedSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "elsewhere": {
+          "description": "Plugins that a marketplace offers from somewhere else. They were not read.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pointer"
+          }
+        },
+        "cancelled": {
+          "description": "It was stopped before every item was read.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "api_version",
+        "engine_version",
+        "items",
+        "skipped",
+        "compared_with",
+        "problems",
+        "elsewhere",
+        "cancelled"
+      ]
+    },
+    "ItemEvaluation": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/Item"
+        },
+        "quality": {
+          "description": "One entry for each aspect that applies.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Quality"
+          }
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        },
+        "overlaps": {
+          "description": "The closest first. Long lists are cut.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Overlap"
+          }
+        },
+        "more_overlaps": {
+          "description": "How many further overlaps were left out.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "gaps": {
+          "description": "Files that could not be read.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gap"
+          }
+        }
+      },
+      "required": [
+        "item",
+        "quality",
+        "weight",
+        "overlaps",
+        "more_overlaps",
+        "gaps"
+      ]
+    },
+    "Quality": {
+      "type": "object",
+      "properties": {
+        "aspect": {
+          "$ref": "#/$defs/Aspect"
+        },
+        "grade": {
+          "description": "The worst grade of the notes.",
+          "$ref": "#/$defs/Grade"
+        },
+        "summary": {
+          "description": "The result in a few words.",
+          "type": "string"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Note"
+          }
+        }
+      },
+      "required": [
+        "aspect",
+        "grade",
+        "summary",
+        "notes"
+      ]
+    },
+    "Aspect": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "license"
+          ]
+        },
+        {
+          "description": "The header can be read, and the name follows the rules.",
+          "type": "string",
+          "const": "structure"
+        },
+        {
+          "description": "It says what the skill does, and when to use it.",
+          "type": "string",
+          "const": "description"
+        },
+        {
+          "description": "Files that the text names are there.",
+          "type": "string",
+          "const": "references"
+        },
+        {
+          "description": "How much of the agent's attention it takes.",
+          "type": "string",
+          "const": "size"
+        },
+        {
+          "description": "Passwords and keys that someone forgot in the files.",
+          "type": "string",
+          "const": "secrets"
+        }
+      ]
+    },
+    "Note": {
+      "description": "Something that could be better.",
+      "type": "object",
+      "properties": {
+        "grade": {
+          "$ref": "#/$defs/Grade"
+        },
+        "title": {
+          "type": "string"
+        },
+        "locations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Location"
+          }
+        },
+        "count": {
+          "description": "How often it occurs, including places not listed.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "evidence": {
+          "description": "An excerpt with secrets masked and invisible characters written out.",
+          "type": "string"
+        },
+        "advice": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "grade",
+        "title",
+        "locations",
+        "count",
+        "evidence",
+        "advice"
+      ]
+    },
+    "Weight": {
+      "description": "Roughly how many tokens it takes. Every agent counts a little differently.",
+      "type": "object",
+      "properties": {
+        "always": {
+          "description": "In every session, for names and descriptions.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "in_use": {
+          "description": "When the longest of its skills is used, without further files.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "always",
+        "in_use"
+      ]
+    },
+    "Overlap": {
+      "description": "Two skills that are the same, or that an agent could mix up.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/OverlapKind"
+        },
+        "name": {
+          "description": "The part of the evaluated item. Written by whoever made it, like all names here.",
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/Location"
+        },
+        "with": {
+          "$ref": "#/$defs/Neighbour"
+        },
+        "likeness": {
+          "description": "How much of the text or the description is the same, in percent.",
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "shared": {
+          "description": "Words that both descriptions use, the most telling first.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "same_agent": {
+          "description": "Whether one agent loads both. If not, there is nothing to do.",
+          "type": "boolean"
+        },
+        "explanation": {
+          "description": "What it means, and what to do about it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "location",
+        "with",
+        "likeness",
+        "shared",
+        "same_agent",
+        "explanation"
+      ]
+    },
+    "OverlapKind": {
+      "description": "The order is from most to least alike.",
+      "oneOf": [
+        {
+          "description": "The text is the same.",
+          "type": "string",
+          "const": "copy"
+        },
+        {
+          "description": "Most of the text is the same, as with another version.",
+          "type": "string",
+          "const": "version"
+        },
+        {
+          "description": "Only the name is the same.",
+          "type": "string",
+          "const": "name"
+        },
+        {
+          "description": "The descriptions fit the same requests.",
+          "type": "string",
+          "const": "purpose"
+        }
+      ]
+    },
+    "Neighbour": {
+      "description": "An installed skill, command or subagent.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ItemKind"
+        },
+        "item": {
+          "description": "The [`Item::id`] and name of the item that it belongs to.",
+          "type": "string"
+        },
+        "item_name": {
+          "type": "string"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Agent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "description": "The file, with its full path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "item",
+        "item_name",
+        "path"
+      ]
+    },
     "ActionRequest": {
       "description": "Items are named by their [`Item::id`].",
       "oneOf": [
@@ -1658,6 +2166,14 @@
             },
             "reason": {
               "type": "string"
+            },
+            "online": {
+              "description": "The same as for a scan, so that what they find can be accepted, too.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OnlineCheck"
+              },
+              "default": []
             }
           },
           "required": [
@@ -1687,6 +2203,14 @@
             },
             "agent": {
               "$ref": "#/$defs/Agent"
+            },
+            "online": {
+              "description": "The same as for a scan. What they find can block it as well.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OnlineCheck"
+              },
+              "default": []
             }
           },
           "required": [
@@ -2182,6 +2706,22 @@
           ]
         },
         {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "start_evaluation"
+            },
+            "with": {
+              "$ref": "#/$defs/EvaluationRequest"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
           "description": "The service may answer earlier than asked, with no events.",
           "type": "object",
           "properties": {
@@ -2262,6 +2802,24 @@
             "call": {
               "type": "string",
               "const": "comparison"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "evaluation"
             },
             "with": {
               "type": "integer",
@@ -2483,6 +3041,22 @@
             },
             "with": {
               "$ref": "#/$defs/Comparison"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "evaluation"
+            },
+            "with": {
+              "$ref": "#/$defs/Evaluation"
             }
           },
           "required": [

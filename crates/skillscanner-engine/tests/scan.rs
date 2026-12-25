@@ -27,7 +27,7 @@ fn folder(files: &[(&str, &[u8])]) -> TempDir {
 }
 
 fn run(engine: &LocalEngine, source: Source) -> Result<Report, Error> {
-    let job = engine.start_scan(ScanRequest { source })?;
+    let job = engine.start_scan(ScanRequest::from(source))?;
     let mut seen = 0;
     loop {
         for event in engine.events(job, seen, Duration::from_secs(60))? {
@@ -165,7 +165,7 @@ fn installed_items_and_jobs() {
     assert_eq!(report.summary.values().sum::<usize>(), 2);
 
     assert_eq!(engine.report(JobId(99)), Err(Error::UnknownJob));
-    let missing = ScanRequest { source: Source::Local { paths: vec!["/nonexistent".into()] } };
+    let missing = ScanRequest::from(Source::Local { paths: vec!["/nonexistent".into()] });
     assert!(matches!(engine.start_scan(missing), Err(Error::InvalidRequest(_))));
 }
 
@@ -202,7 +202,7 @@ fn cancelled_scans_never_pass() {
     let dir = folder(&[("data.json", b"{}")]);
     let engine = LocalEngine::new(Locations::under(dir.path()));
     let source = Source::Local { paths: vec![dir.path().to_string_lossy().into_owned()] };
-    let job = engine.start_scan(ScanRequest { source }).unwrap();
+    let job = engine.start_scan(ScanRequest::from(source)).unwrap();
     engine.cancel(job).unwrap();
     while engine.report(job) == Err(Error::NotFinished) {
         engine.events(job, u64::MAX, Duration::from_millis(50)).unwrap();
@@ -273,7 +273,7 @@ fn only_recent_jobs_are_kept() {
     let dir = folder(&[("a.json", b"{}")]);
     let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
     let source = || Source::Local { paths: vec![dir.path().to_string_lossy().into_owned()] };
-    let first = engine.start_scan(ScanRequest { source: source() }).unwrap();
+    let first = engine.start_scan(ScanRequest::from(source())).unwrap();
     for _ in 0..30 {
         run(&engine, source()).unwrap();
     }
@@ -282,5 +282,5 @@ fn only_recent_jobs_are_kept() {
     // A new engine never gives out a number that an earlier one has used.
     std::thread::sleep(Duration::from_millis(2));
     let other = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
-    assert!(other.start_scan(ScanRequest { source: source() }).unwrap() > first);
+    assert!(other.start_scan(ScanRequest::from(source())).unwrap() > first);
 }

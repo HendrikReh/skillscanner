@@ -20,10 +20,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use skillscanner_api::{Decision, Item, RemoteSource, Report, Rule, visible};
+use skillscanner_api::{Decision, Item, RemoteSource, Report, Rule, Source, visible};
 
 use crate::{
+    engine::Shared,
     model::{self, Order, Paths, Row, commit, count},
+    online::Ask,
     report::{ReportPane, sentence},
     ui,
 };
@@ -31,6 +33,8 @@ use crate::{
 const DECISIONS: [Decision; 4] = [Decision::Block, Decision::Review, Decision::Incomplete, Decision::Pass];
 
 pub struct ItemList {
+    /// What was scanned.
+    source: Option<Source>,
     items: Rc<Vec<Item>>,
     decisions: HashMap<String, Decision>,
     report: Option<Arc<Report>>,
@@ -50,6 +54,7 @@ pub struct ItemList {
 pub struct CheckRemote(pub RemoteSource);
 
 impl EventEmitter<CheckRemote> for ItemList {}
+impl EventEmitter<Ask> for ItemList {}
 
 /// The lines that the search leaves over.
 struct Lines {
@@ -133,7 +138,13 @@ impl TableDelegate for Lines {
 }
 
 impl ItemList {
-    pub fn new(rules: Rc<Vec<Rule>>, paths: Paths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        engine: Shared,
+        rules: Rc<Vec<Rule>>,
+        paths: Paths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let lines = Lines {
             rows: Vec::new(),
             order: Order::default(),
@@ -143,7 +154,7 @@ impl ItemList {
         };
         let table = cx.new(|cx| TableState::new(lines, window, cx).col_movable(false).col_selectable(false));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let pane = cx.new(|_| ReportPane::new(rules, paths.clone()));
+        let pane = cx.new(|_| ReportPane::new(engine, rules, paths.clone()));
         let events = [
             cx.subscribe(&table, |this, _, event, cx| match event {
                 TableEvent::SelectRow(row) => this.select(*row, cx),
@@ -160,6 +171,7 @@ impl ItemList {
             }),
         ];
         Self {
+            source: None,
             items: Rc::default(),
             decisions: HashMap::new(),
             report: None,
@@ -198,7 +210,8 @@ impl ItemList {
     }
 
     /// A new scan has started, so what is known so far does not count any more.
-    pub fn begin(&mut self, keep_items: bool, cx: &mut Context<Self>) {
+    pub fn begin(&mut self, source: &Source, keep_items: bool, cx: &mut Context<Self>) {
+        self.source = Some(source.clone());
         if !keep_items {
             self.items = Rc::default();
         }
@@ -231,6 +244,14 @@ impl ItemList {
         let selected = self.table.read(cx).selected_row().filter(|_| self.is_selected);
         if let Some(row) = selected {
             self.select(row, cx);
+        }
+    }
+
+    /// Some items were checked again, for example online.
+    pub fn update_report(&mut self, new: Report, cx: &mut Context<Self>) {
+        // Another scan may have started since. Then these reports are not about its items.
+        if let Some(old) = &self.report {
+            self.show_report(model::updated(Report::clone(old), new), cx);
         }
     }
 
@@ -269,8 +290,8 @@ impl ItemList {
         let Some(row) = self.table.read(cx).delegate().rows.get(row).cloned() else { return };
         self.is_selected = true;
         self.turns += 1;
-        if let Some(report) = &self.report {
-            self.pane.update(cx, |pane, cx| pane.show(report.clone(), row.items, cx));
+        if let (Some(report), Some(source)) = (&self.report, &self.source) {
+            self.pane.update(cx, |pane, cx| pane.show(source, report.clone(), row.items, cx));
         }
         cx.notify();
     }
@@ -341,6 +362,12 @@ impl ItemList {
             })
             .child(v_flex().gap_2().children(summary))
             .child(ui::note("Select an item to see what it can do.", cx))
+            .children(self.source.as_ref().filter(|_| !report.items.is_empty()).map(|source| {
+                let request = model::request_for_all(source, report);
+                let ask = Ask { name: count(report.items.len(), "item"), request };
+                let button = Button::new("online-all").small().outline().label("Check all online…");
+                h_flex().child(button.on_click(cx.listener(move |_, _, _, cx| cx.emit(ask.clone()))))
+            }))
             .when(self.rows.iter().any(|row| row.items.len() > 1), |this| {
                 this.child(ui::note("Agents that use the same folder share a line.", cx))
             })
