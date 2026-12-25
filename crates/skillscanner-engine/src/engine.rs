@@ -6,15 +6,15 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 use skillscanner_api::{
-    API_VERSION, Agent, Capabilities, CompareRequest, CompareWith, Comparison, Decision, Engine, Error, Event,
-    EventKind, Inventory, InventoryQuery, Item, ItemReport, JobId, Pointer, Problem, RemoteSource, Report,
+    API_VERSION, Agent, Capabilities, CompareRequest, CompareWith, Comparison, Contents, Decision, Engine, Error,
+    Event, EventKind, Inventory, InventoryQuery, Item, ItemReport, JobId, Pointer, Problem, RemoteSource, Report,
     ResolvedSource, ScanRequest, Source, Status, Version,
 };
 
@@ -23,6 +23,7 @@ use crate::{
     analyse::{CHECKS, STACK},
     compare::{Side, compare},
     components::Components,
+    config,
     git::{Repository, checked, is_commit, repository_name},
     marketplace::{MARKETPLACES, Offer, Place},
     policy::Policy,
@@ -32,13 +33,23 @@ use crate::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// A service can run for weeks, and a report can be large.
+const FINISHED_JOBS: usize = 20;
+/// Items that are read at the same time. Each can need a lot of memory.
+const MAX_WORKERS: usize = 6;
 
+/// Reads the config file and the policy again for every request, so that a change counts at once.
 pub struct LocalEngine {
     locations: Locations,
-    policy: Arc<Policy>,
+    config: Option<PathBuf>,
+    policy: Option<PathBuf>,
     is_offline: bool,
-    jobs: Mutex<HashMap<JobId, Arc<Job>>>,
-    last_job: AtomicU64,
+    jobs: Mutex<Jobs>,
+}
+
+struct Jobs {
+    last: u64,
+    known: BTreeMap<JobId, Arc<Job>>,
 }
 
 #[derive(Default)]
@@ -46,7 +57,7 @@ struct Job {
     state: Mutex<State>,
     changed: Condvar,
     cancel: AtomicBool,
-    policy: Arc<Policy>,
+    policy: Policy,
 }
 
 #[derive(Default)]
@@ -62,25 +73,44 @@ enum Done {
 }
 
 impl LocalEngine {
+    /// `locations`: the folders to use unless the config file moves them.
     pub fn new(locations: Locations) -> Self {
-        Self {
-            locations,
-            policy: Arc::default(),
-            is_offline: false,
-            jobs: Mutex::default(),
-            last_job: AtomicU64::new(0),
-        }
+        // A client may still hold a number from a service that has stopped since.
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let last = u64::try_from(now.as_millis()).unwrap_or_default();
+        let jobs = Mutex::new(Jobs { last, known: BTreeMap::new() });
+        Self { locations, config: None, policy: None, is_offline: false, jobs }
     }
 
+    /// Reads these files instead of the usual ones. Unlike those, they must exist.
     #[must_use]
-    pub fn with_policy(self, policy: Policy) -> Self {
-        Self { policy: Arc::new(policy), ..self }
+    pub fn with_files(self, config: Option<PathBuf>, policy: Option<PathBuf>) -> Self {
+        Self { config, policy, ..self }
     }
 
     /// Refuses every request that would need the network.
     #[must_use]
     pub fn offline(self) -> Self {
         Self { is_offline: true, ..self }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        lock(&self.jobs).known.values().any(|job| !job.is_finished())
+    }
+
+    /// Cancels all jobs and waits for them, so that no temporary folder is left behind.
+    pub fn stop(&self, wait: Duration) {
+        let until = Instant::now() + wait;
+        let jobs: Vec<_> = lock(&self.jobs).known.values().cloned().collect();
+        jobs.iter().for_each(|job| job.cancel.store(true, Ordering::Relaxed));
+        for job in jobs {
+            let left = until.saturating_duration_since(Instant::now());
+            let _ = job.changed.wait_timeout_while(lock(&job.state), left, |state| state.result.is_none());
+        }
+    }
+
+    fn locations(&self) -> Result<Locations, Error> {
+        self.locations.clone().with_config(self.config.as_deref()).map_err(Error::InvalidRequest)
     }
 
     fn check_online(&self) -> Result<(), Error> {
@@ -90,11 +120,14 @@ impl LocalEngine {
         Ok(())
     }
 
-    fn start(&self, work: impl FnOnce(&Job, &Locations) -> Result<Done, Error> + Send + 'static) -> JobId {
-        let id = JobId(self.last_job.fetch_add(1, Ordering::Relaxed) + 1);
-        let job = Arc::new(Job { policy: self.policy.clone(), ..Job::default() });
-        lock(&self.jobs).insert(id, job.clone());
-        let locations = self.locations.clone();
+    fn start(
+        &self,
+        work: impl FnOnce(&Job, &Locations) -> Result<Done, Error> + Send + 'static,
+    ) -> Result<JobId, Error> {
+        let locations = self.locations()?;
+        let policy = Policy::read(&locations, self.policy.as_deref()).map_err(Error::InvalidRequest)?;
+        let job = Arc::new(Job { policy, ..Job::default() });
+        let id = lock(&self.jobs).add(job.clone());
         let running = job.clone();
         let run = move || {
             let job = running;
@@ -108,11 +141,23 @@ impl LocalEngine {
             lock(&job.state).result = Some(Err(Error::Internal(format!("the scan could not start: {error}"))));
             job.send(EventKind::Finished);
         }
-        id
+        Ok(id)
     }
 
     fn job(&self, id: JobId) -> Result<Arc<Job>, Error> {
-        lock(&self.jobs).get(&id).cloned().ok_or(Error::UnknownJob)
+        lock(&self.jobs).known.get(&id).cloned().ok_or(Error::UnknownJob)
+    }
+}
+
+impl Jobs {
+    fn add(&mut self, job: Arc<Job>) -> JobId {
+        let finished: Vec<_> = self.known.iter().filter(|(_, job)| job.is_finished()).map(|(id, _)| *id).collect();
+        for id in finished.iter().rev().skip(FINISHED_JOBS - 1) {
+            self.known.remove(id);
+        }
+        self.last += 1;
+        self.known.insert(JobId(self.last), job);
+        JobId(self.last)
     }
 }
 
@@ -128,31 +173,35 @@ impl Engine for LocalEngine {
     }
 
     fn inventory(&self, query: &InventoryQuery) -> Result<Inventory, Error> {
-        let mut discovery = discover(&self.locations, query, &AtomicBool::new(false));
+        let mut discovery = discover(&self.locations()?, query, &AtomicBool::new(false));
         let left_out = select(&mut discovery, query);
         let Discovery { found, problems, moved, not_searched, .. } = discovery;
         let items = found.into_iter().map(|found| found.item).collect();
         Ok(Inventory { api_version: API_VERSION, items, left_out, problems, moved, not_searched })
     }
 
+    fn contents(&self, paths: &[String]) -> Result<Vec<Contents>, Error> {
+        check_paths(paths)?;
+        Ok(distinct(paths).iter().map(|path| contents(path)).collect())
+    }
+
+    fn include_folder(&self, path: &str) -> Result<(), Error> {
+        let file = self.config.clone().unwrap_or_else(|| self.locations.config_file());
+        config::include(&self.locations.home, &file, Path::new(path)).map_err(Error::InvalidRequest)
+    }
+
     fn start_scan(&self, request: ScanRequest) -> Result<JobId, Error> {
-        if let Source::Local { paths } = &request.source {
-            if paths.is_empty() {
-                return Err(Error::InvalidRequest("Name at least one folder or file.".into()));
-            }
-            if let Some(path) = paths.iter().find(|path| !Path::new(path).exists()) {
-                return Err(Error::InvalidRequest(format!("{path} does not exist.")));
-            }
+        match &request.source {
+            Source::Local { paths } => check_paths(paths)?,
+            Source::Remote(_) => self.check_online()?,
+            Source::Installed(_) => {}
         }
-        if let Source::Remote(_) = request.source {
-            self.check_online()?;
-        }
-        Ok(self.start(|job, locations| Ok(Done::Scan(Box::new(job.scan(locations, request.source)?)))))
+        self.start(|job, locations| Ok(Done::Scan(Box::new(job.scan(locations, request.source)?))))
     }
 
     fn start_compare(&self, request: CompareRequest) -> Result<JobId, Error> {
         self.check_online()?;
-        Ok(self.start(|job, locations| Ok(Done::Compare(Box::new(job.compare(locations, request)?)))))
+        self.start(|job, locations| Ok(Done::Compare(Box::new(job.compare(locations, request)?))))
     }
 
     fn resolve(&self, source: &RemoteSource) -> Result<ResolvedSource, Error> {
@@ -283,8 +332,9 @@ impl Job {
                 break;
             }
             let index = items.len();
-            self.send(EventKind::ItemStarted { index, name: part.name.clone() });
-            let mut item = report(describe(&part, root, commit), &part.tree, part.components, false, &self.cancel);
+            let item = describe(&part, root, commit);
+            self.send(EventKind::ItemStarted { index, id: item.id.clone(), name: item.name.clone() });
+            let mut item = report(item, &part.tree, part.components, false, &self.cancel);
             self.policy.apply(&mut item);
             self.send(EventKind::ItemFinished { index, decision: item.decision });
             items.push(item);
@@ -319,15 +369,15 @@ impl Job {
             found.settings = Components::default();
         }
         self.send(EventKind::Started { items: 2 });
-        self.send(EventKind::ItemStarted { index: 0, name: item.name.clone() });
+        self.send(EventKind::ItemStarted { index: 0, id: item.id.clone(), name: item.name.clone() });
         let tree = read(&found, &self.cancel);
         let mut components = Components::of_tree(&tree, false, &[]);
         components.merge(found.settings);
         let mut installed = Side { report: report(item, &tree, components, false, &self.cancel), tree };
         self.policy.apply(&mut installed.report);
         self.send(EventKind::ItemFinished { index: 0, decision: installed.report.decision });
-        self.send(EventKind::ItemStarted { index: 1, name: other.name.clone() });
         let described = describe(&other, &commit.url, Some(&commit));
+        self.send(EventKind::ItemStarted { index: 1, id: described.id.clone(), name: described.name.clone() });
         let mut other =
             Side { report: report(described, &other.tree, other.components, false, &self.cancel), tree: other.tree };
         self.policy.apply(&mut other.report);
@@ -428,34 +478,61 @@ impl Job {
         }
     }
 
+    fn is_finished(&self) -> bool {
+        lock(&self.state).result.is_some()
+    }
+
     fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 
     fn scan_all(&self, found: Vec<Found>) -> Vec<ItemReport> {
         self.send(EventKind::Started { items: found.len() });
-        let mut reports: Vec<ItemReport> = Vec::with_capacity(found.len());
         // The same folder is often installed in several agents. Read it once.
-        let mut done: HashMap<String, usize> = HashMap::new();
+        let mut groups: Vec<Vec<(usize, Found)>> = Vec::new();
+        let mut known: HashMap<String, usize> = HashMap::new();
         for (index, found) in found.into_iter().enumerate() {
-            if self.is_cancelled() {
-                break;
-            }
-            self.send(EventKind::ItemStarted { index, name: found.item.name.clone() });
-            let place =
-                place(&found.item).filter(|_| found.settings.starts.is_empty() && found.settings.findings.is_empty());
-            let mut report = match place.as_ref().and_then(|place| done.get(place)) {
-                Some(&earlier) => ItemReport { item: found.item, ..reports[earlier].clone() },
-                None => scan(found, &self.cancel),
+            let is_plain = found.settings.starts.is_empty() && found.settings.findings.is_empty();
+            let group = match place(&found.item).filter(|_| is_plain) {
+                Some(place) => *known.entry(place).or_insert(groups.len()),
+                None => groups.len(),
             };
-            self.policy.apply(&mut report);
-            if let Some(place) = place {
-                done.entry(place).or_insert(index);
-            }
-            self.send(EventKind::ItemFinished { index, decision: report.decision });
-            reports.push(report);
+            groups.resize_with(groups.len().max(group + 1), Vec::new);
+            groups[group].push((index, found));
         }
-        reports
+        let waiting = Mutex::new(groups.into_iter());
+        let reports: Mutex<BTreeMap<usize, ItemReport>> = Mutex::default();
+        let work = || {
+            loop {
+                let next = lock(&waiting).next();
+                let Some(group) = next.filter(|_| !self.is_cancelled()) else { return };
+                let mut first: Option<ItemReport> = None;
+                for (index, found) in group {
+                    self.send(EventKind::ItemStarted {
+                        index,
+                        id: found.item.id.clone(),
+                        name: found.item.name.clone(),
+                    });
+                    let mut report = match &first {
+                        Some(first) => ItemReport { item: found.item, ..first.clone() },
+                        None => scan(found, &self.cancel),
+                    };
+                    self.policy.apply(&mut report);
+                    self.send(EventKind::ItemFinished { index, decision: report.decision });
+                    lock(&reports).insert(index, report.clone());
+                    first.get_or_insert(report);
+                }
+            }
+        };
+        let workers = thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS);
+        thread::scope(|scope| {
+            for _ in 1..workers {
+                // Without a further thread, it only takes longer.
+                let _ = thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work);
+            }
+            work();
+        });
+        reports.into_inner().unwrap_or_else(PoisonError::into_inner).into_values().collect()
     }
 
     fn finish(&self, items: Vec<ItemReport>) -> Report {
@@ -477,6 +554,35 @@ impl Job {
             policy: self.policy.file().map(|file| file.to_string_lossy().into_owned()),
             cancelled: self.is_cancelled(),
         }
+    }
+}
+
+fn check_paths(paths: &[String]) -> Result<(), Error> {
+    if paths.is_empty() {
+        return Err(Error::InvalidRequest("Name at least one folder or file.".into()));
+    }
+    match paths.iter().find(|path| !Path::new(path).exists()) {
+        Some(path) => Err(Error::InvalidRequest(format!("{path} does not exist."))),
+        None => Ok(()),
+    }
+}
+
+/// Splits a folder like a scan does.
+fn contents(path: &Path) -> Contents {
+    let root = path.to_string_lossy().into_owned();
+    match read_local(path, &AtomicBool::new(false)) {
+        Ok(tree) => {
+            let split = split(&tree, &name_of(path), "");
+            let items = split.parts.iter().map(|part| describe(part, &root, None)).collect();
+            let problem = tree.stopped.map(|gap| gap.reason);
+            Contents { path: root, items, elsewhere: split.elsewhere, problem }
+        }
+        Err(error) => Contents {
+            path: root,
+            items: Vec::new(),
+            elsewhere: Vec::new(),
+            problem: Some(format!("could not be opened: {error}")),
+        },
     }
 }
 

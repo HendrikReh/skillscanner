@@ -12,14 +12,16 @@ name = "skillscanner"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
-ctrlc = { version = "3", features = ["termination"] }
+clap.workspace = true
+ctrlc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 skillscanner-api.workspace = true
+skillscanner-client.workspace = true
 skillscanner-engine.workspace = true
 
 [dev-dependencies]
+skillscannerd = { path = "../skillscannerd" }
 tempfile.workspace = true
 
 [lints]

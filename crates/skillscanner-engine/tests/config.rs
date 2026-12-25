@@ -18,12 +18,17 @@ fn home(config: &str, files: &[&str]) -> TempDir {
     home
 }
 
-fn load(home: &Path) -> Result<Locations, String> {
-    Locations::under(home).with_config(None)
+fn engine(home: &Path) -> LocalEngine {
+    LocalEngine::new(Locations::under(home))
 }
 
 fn inventory(home: &Path, agents: Vec<Agent>) -> Inventory {
-    LocalEngine::new(load(home).unwrap()).inventory(&InventoryQuery { agents, ..InventoryQuery::default() }).unwrap()
+    engine(home).inventory(&InventoryQuery { agents, ..InventoryQuery::default() }).unwrap()
+}
+
+/// What is wrong with the config file.
+fn mistake(home: &Path) -> Option<String> {
+    engine(home).inventory(&InventoryQuery::default()).err().map(|error| error.to_string())
 }
 
 fn names(inventory: &Inventory) -> Vec<&str> {
@@ -92,7 +97,7 @@ fn marketplaces_in_extra_folders_count() {
         "hooks":{"Stop":[{"hooks":[{"command":"added.sh"}]}]}}]}"#;
     fs::create_dir(home.path().join("market/.claude-plugin")).unwrap();
     fs::write(home.path().join("market/.claude-plugin/marketplace.json"), offer).unwrap();
-    let engine = LocalEngine::new(load(home.path()).unwrap());
+    let engine = engine(home.path());
     let job = engine.start_scan(ScanRequest { source: Source::Installed(InventoryQuery::default()) }).unwrap();
     let report = loop {
         match engine.report(job) {
@@ -106,9 +111,9 @@ fn marketplaces_in_extra_folders_count() {
 
 #[test]
 fn a_config_file_is_optional_but_never_ignored() {
-    assert!(Locations::under(Path::new("/nonexistent")).with_config(None).is_ok());
+    assert_eq!(mistake(Path::new("/nonexistent")), None);
     for empty in ["", "# only a comment\n", "extra_folders:\nlocations:\n", "{}"] {
-        assert!(load(home(empty, &[]).path()).is_ok(), "{empty:?}");
+        assert_eq!(mistake(home(empty, &[]).path()), None, "{empty:?}");
     }
     for (config, part) in [
         ("extra_folder: [~/x]", "extra_folder"),
@@ -120,13 +125,80 @@ fn a_config_file_is_optional_but_never_ignored() {
         ("- ~/x", "config.yaml"),
         ("extra_folders: [/a]\nextra_folders: [/b]", "extra_folders"),
     ] {
-        let error = load(home(config, &[]).path()).unwrap_err();
+        let home = home(config, &[]);
+        let error = mistake(home.path()).unwrap();
         assert!(error.contains(part) && !error.contains('\n'), "{config}: {error}");
+        let scan = engine(home.path()).start_scan(ScanRequest { source: Source::Installed(InventoryQuery::default()) });
+        assert_eq!(scan.unwrap_err().to_string(), error, "a scan must not start");
     }
     let home = home("", &[]);
     let missing = home.path().join("missing.yaml");
-    assert!(Locations::under(home.path()).with_config(Some(&missing)).is_err());
+    let other = engine(home.path()).with_files(Some(missing.clone()), None);
+    assert!(other.inventory(&InventoryQuery::default()).is_err());
     fs::remove_file(home.path().join(CONFIG)).unwrap();
     symlink(missing, home.path().join(CONFIG)).unwrap();
-    assert!(load(home.path()).is_err(), "a link that leads nowhere");
+    assert!(mistake(home.path()).is_some(), "a link that leads nowhere");
+}
+
+#[test]
+fn a_changed_file_counts_at_once() {
+    let home = home("", &["team/a/SKILL.md"]);
+    let engine = engine(home.path());
+    let count = || engine.inventory(&InventoryQuery::default()).unwrap().items.len();
+    assert_eq!(count(), 0);
+    fs::write(home.path().join(CONFIG), "extra_folders: [~/team]").unwrap();
+    assert_eq!(count(), 1);
+}
+
+#[test]
+fn folders_are_included_without_changing_the_rest() {
+    let text = |home: &TempDir| fs::read_to_string(home.path().join(CONFIG)).unwrap();
+    let new = r#"- "~/new: \"a\" #1""#;
+    for (old, expected) in [
+        ("", format!("extra_folders:\n  {new}\n")),
+        (
+            "# mine\nlocations:\n  codex: ~/c # why\n",
+            format!("# mine\nlocations:\n  codex: ~/c # why\nextra_folders:\n  {new}\n"),
+        ),
+        (
+            "extra_folders:\n- ~/a\n\n# next\nlocations: {}\n",
+            format!("extra_folders:\n- ~/a\n{new}\n\n# next\nlocations: {{}}\n"),
+        ),
+        (
+            "extra_folders:\n    - ~/a # why\n    # - ~/b\n",
+            format!("extra_folders:\n    - ~/a # why\n    {new}\n    # - ~/b\n"),
+        ),
+        ("extra_folders:\n", format!("extra_folders:\n  {new}\n")),
+        ("extra_folders: [~/a, ~/b] # why\n", format!("extra_folders: [~/a, ~/b, {}] # why\n", &new[2..])),
+        ("extra_folders: []", format!("extra_folders: [{}]\n", &new[2..])),
+    ] {
+        let home = home(old, &["new: \"a\" #1/x/SKILL.md"]);
+        let folder = home.path().join("new: \"a\" #1").to_string_lossy().into_owned();
+        for _ in 0..2 {
+            engine(home.path()).include_folder(&folder).unwrap();
+            assert_eq!(text(&home), expected, "{old:?}");
+        }
+        assert_eq!(names(&inventory(home.path(), vec![])), ["x"]);
+    }
+
+    // There is no file yet.
+    let home = home("", &["team/a/SKILL.md"]);
+    fs::remove_dir_all(home.path().join(".config")).unwrap();
+    engine(home.path()).include_folder(&format!("{}/team/../team/", home.path().display())).unwrap();
+    assert_eq!(text(&home), "extra_folders:\n  - \"~/team\"\n");
+}
+
+#[test]
+fn a_config_file_that_cannot_be_extended_is_left_alone() {
+    for old in ["{}", "{extra_folders: [~/a]}", "extra_folders: [", "\"extra_folders\": [~/a]\n", "wrong: 1\n"] {
+        let home = home(old, &["team/a/SKILL.md"]);
+        let folder = home.path().join("team").to_string_lossy().into_owned();
+        let error = engine(home.path()).include_folder(&folder).unwrap_err().to_string();
+        assert!(error.contains("config.yaml"), "{old}: {error}");
+        assert_eq!(fs::read_to_string(home.path().join(CONFIG)).unwrap(), old);
+    }
+    let home = home("", &["a.json"]);
+    for path in ["team", "/nonexistent/team", &home.path().join("a.json").to_string_lossy()] {
+        assert!(engine(home.path()).include_folder(path).is_err(), "{path}");
+    }
 }

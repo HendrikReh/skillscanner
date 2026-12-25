@@ -131,7 +131,7 @@ pub fn report(style: &Style, report: &Report, details: bool) -> String {
     let _ = writeln!(out, "{}", style.bold(&format!("{} checked", count(report.items.len(), "item"))));
     for (decision, number) in report.summary.iter().rev() {
         let label = style.paint(decision_color(*decision), &format!("{:<10}", decision.label()));
-        let _ = writeln!(out, "  {label}  {number:>5}  {}", explain(*decision));
+        let _ = writeln!(out, "  {label}  {number:>5}  {}", decision.meaning());
     }
     if report.cancelled {
         let _ = writeln!(out, "The scan was cancelled.");
@@ -447,14 +447,5 @@ fn decision_color(decision: Decision) -> Color {
         Decision::Incomplete => Color::Blue,
         Decision::Review => Color::Yellow,
         Decision::Block => Color::Red,
-    }
-}
-
-fn explain(decision: Decision) -> &'static str {
-    match decision {
-        Decision::Pass => "nothing found, and everything was checked",
-        Decision::Incomplete => "nothing found, but not everything could be checked",
-        Decision::Review => "read the findings before you use it",
-        Decision::Block => "do not use it",
     }
 }

@@ -3,6 +3,7 @@
 //! This crate holds types and the [`Engine`] trait. It reads no files and makes no decisions.
 
 mod text;
+mod wire;
 
 use std::{collections::BTreeMap, fmt, time::Duration};
 
@@ -10,9 +11,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use text::{is_invisible, visible};
+pub use wire::{Answer, Request};
 
 /// Raised whenever a change could break an existing client.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// Everything a client can ask for. All calls block; run them off the UI thread.
 pub trait Engine: Send + Sync {
@@ -21,10 +23,17 @@ pub trait Engine: Send + Sync {
     /// Lists installed items without reading their contents.
     fn inventory(&self, query: &InventoryQuery) -> Result<Inventory, Error>;
 
+    /// Lists what a scan of these folders or files would check. A folder inside another one of them
+    /// is left out.
+    fn contents(&self, paths: &[String]) -> Result<Vec<Contents>, Error>;
+
+    /// Makes a folder part of every scan of installed items, by adding it to the config file.
+    fn include_folder(&self, path: &str) -> Result<(), Error>;
+
     /// Finds the commit that a branch or tag stands for right now. Uses the network.
     fn resolve(&self, source: &RemoteSource) -> Result<ResolvedSource, Error>;
 
-    /// Starts a scan in the background.
+    /// Starts a scan in the background. Only the results of the latest jobs are kept.
     fn start_scan(&self, request: ScanRequest) -> Result<JobId, Error>;
 
     /// Starts comparing an installed item with its repository. Uses the network.
@@ -44,7 +53,7 @@ pub trait Engine: Send + Sync {
     fn comparison(&self, job: JobId) -> Result<Comparison, Error>;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct JobId(pub u64);
 
@@ -300,6 +309,18 @@ pub struct Problem {
     pub message: String,
 }
 
+/// What is in a folder or file that the user named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Contents {
+    /// The real path, without links.
+    pub path: String,
+    pub items: Vec<Item>,
+    /// Plugins that a marketplace in it offers from somewhere else. A scan does not check them.
+    pub elsewhere: Vec<Pointer>,
+    /// Why it could not be opened, or why not all of it was read.
+    pub problem: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScanRequest {
     pub source: Source,
@@ -356,8 +377,11 @@ pub enum EventKind {
     Started {
         items: usize,
     },
+    /// Several items can be read at the same time, in any order.
     ItemStarted {
         index: usize,
+        /// The [`Item::id`].
+        id: String,
         name: String,
     },
     ItemFinished {
@@ -389,6 +413,16 @@ impl Decision {
             Self::Incomplete => "incomplete",
             Self::Review => "review",
             Self::Block => "block",
+        }
+    }
+
+    /// What a person should make of it.
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Self::Pass => "nothing found, and everything was checked",
+            Self::Incomplete => "nothing found, but not everything could be checked",
+            Self::Review => "read the findings before you use it",
+            Self::Block => "do not use it",
         }
     }
 }
@@ -682,13 +716,15 @@ pub enum Error {
     NotFinished,
     /// The git server could not be reached, or refused the request.
     Network(String),
+    /// The background service stopped, could not be started, or is another version.
+    Service(String),
     Internal(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidRequest(message) | Self::Network(message) => f.write_str(message),
+            Self::InvalidRequest(message) | Self::Network(message) | Self::Service(message) => f.write_str(message),
             Self::UnknownJob => f.write_str("There is no such job."),
             Self::NotFinished => f.write_str("The job is still running."),
             Self::Internal(message) => write!(f, "Internal error: {message}"),

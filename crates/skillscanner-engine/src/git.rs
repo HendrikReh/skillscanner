@@ -27,8 +27,9 @@ use crate::tree::{MAX_ENTRIES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, Tree};
 const MAX_TIME: Duration = Duration::from_secs(180);
 const MAX_DOWNLOAD: u64 = 512 << 20;
 const MAX_LINK_BYTES: u64 = 4096;
-/// Tests read repositories from the disk.
-const PROTOCOLS: &str = if cfg!(test) { "https:file" } else { "https" };
+/// Tests and the screenshots of the app read repositories from the disk.
+const CAN_READ_DISK: bool = cfg!(any(test, feature = "local-git"));
+const PROTOCOLS: &str = if CAN_READ_DISK { "https:file" } else { "https" };
 
 /// What a network that needs a proxy or its own certificates sets. Nothing else is passed on.
 const PASSED_ON: [&str; 9] = [
@@ -211,6 +212,13 @@ fn object(
     Ok(())
 }
 
+/// Lets the screenshots of the app show a made-up address for a repository on the disk.
+fn example_host() -> Vec<String> {
+    let root = env::var("SKILLSCANNER_EXAMPLES").ok().filter(|_| CAN_READ_DISK);
+    let setting = |root| format!("url.file://{root}/.insteadOf=https://git.example.com/");
+    root.map(|root| vec!["-c".into(), setting(root)]).unwrap_or_default()
+}
+
 impl Git {
     fn new() -> Result<Self, Error> {
         let internal = |error: io::Error| Error::Internal(format!("no temporary folder: {error}"));
@@ -243,6 +251,7 @@ impl Git {
         let passed_on = PASSED_ON.iter().filter_map(|name| Some((name, env::var_os(name)?)));
         let mut child = Command::new(&self.program)
             .args(SETTINGS.iter().flat_map(|setting| ["-c", setting]))
+            .args(example_host())
             .args(args)
             .current_dir(self.dir.path().join("repository"))
             .env_clear()
@@ -418,7 +427,7 @@ pub(crate) fn checked(source: &RemoteSource) -> Result<RemoteSource, Error> {
     let url = source.url.trim();
     let shown = visible(url);
     let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
-    let is_test = cfg!(test) && scheme == "file";
+    let is_test = CAN_READ_DISK && scheme == "file";
     if !scheme.eq_ignore_ascii_case("https") && !is_test || url.starts_with("git@") {
         return invalid(format!("{shown} is not an HTTPS address. Only https:// is supported."));
     }

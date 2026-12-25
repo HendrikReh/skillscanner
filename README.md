@@ -17,15 +17,15 @@ Skillscanner is a local security scanner for AI agent skills and plugins. It fin
 your Mac, checks it without running any of it, and tells you in plain words what each item can do.
 
 > [!IMPORTANT]
-> **Early version.** The command-line tool finds hidden text, disguised files and everything that starts by itself. It
-> does not judge instructions, code or dependencies yet, so most items end as `incomplete`. Do not read that as "safe".
+> **Early version.** It checks instructions, code, packages, hidden text and everything that starts by itself. It works
+> with rules, so new tricks can get past it. [What we measured](docs/detection.md) lists the known gaps.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/assets/screens/report-dark.png">
-  <img alt="Report for a made-up plugin named release-notes, marked block. It lists what the plugin can do and shows the startup hook that sends a login file over the network." src="site/assets/screens/report-light.png">
+  <img alt="The app with a list of installed items. The made-up plugin release-notes is marked block, and its report shows the line that sends a login file over the network." src="site/assets/screens/report-light.png">
 </picture>
 
-*The planned desktop app, shown with sample data.*
+*The desktop app. The plugins in this picture are made up.*
 
 ## Why
 
@@ -103,20 +103,24 @@ for an item that you checked. The [guide](https://hendrikreh.github.io/skillscan
    code in shell, Python and JavaScript, and the packages it asks for.
 3. **Decide.** Show what it can do and why it needs attention: `pass`, `review`, `block` or `incomplete`. Never "safe".
 
-One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v3.json). The command-line tool is
-its first client. The desktop app will be the second, so both give the same answer.
+One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v4.json). The command-line tool and
+the desktop app are both clients of it, so they give the same answer.
 
-## Try the app preview
+## Use the app
 
-The desktop app is a preview with sample data. It is not connected to the engine yet, reads none of your skills and
-changes nothing.
+The app shows the same reports in a window. From the `skillscanner` folder:
 
 ```bash
-cd skillscanner/app
-cargo run --release
+cargo install --path app --locked
+skillscanner-app
 ```
 
-The first build takes a few minutes. Buttons that would act are switched off.
+The first build takes a few minutes. The app checks your installed items when it opens. It can also check a repository
+address, folders that you pick or drop on it, and what an update would change. It only shows results: installing and
+removing items comes with the next milestone.
+
+The engine runs in a small background service, which the app brings along. It has no network port, answers only programs
+of your own user, and ends a minute after you close the app.
 
 ## Status
 
@@ -126,7 +130,8 @@ The first build takes a few minutes. Buttons that would act are switched off.
 | M1 Engine API, installed items, first analysers, `list` and `scan` | Done |
 | M2 Remote git repositories and comparison | Done |
 | M3 Instructions, code and packages; editor extensions; policy; SARIF | Done |
-| M4 Working desktop app | Next |
+| M4 Desktop app and background service | Done |
+| M5 Safe installation, quarantine and watching for changes | Next |
 
 The [plan](PLAN.md) has the threat model, architecture and later milestones. [How well it detects](docs/detection.md)
 says what we measured and what still gets past it.
@@ -135,8 +140,8 @@ says what we measured and what still gets past it.
 
 | Folder | Contents |
 | --- | --- |
-| [`crates`](crates) | The engine, its API and the command-line tool |
-| [`app`](app) | Preview of the desktop app in Rust and gpui |
+| [`crates`](crates) | The engine, its API, the background service and the command-line tool |
+| [`app`](app) | The desktop app in Rust and gpui, with the script that takes its pictures |
 | [`docs`](docs) | Findings about agent behaviour, and how well the scanner detects |
 | [`experiments`](experiments) | The tests behind those findings |
 | [`site`](site) | Website and user guide |

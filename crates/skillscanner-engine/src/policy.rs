@@ -15,7 +15,7 @@ use skillscanner_api::{ItemReport, PolicyChange, Severity};
 use crate::{agents::Locations, config, rules, scan::decide};
 
 #[derive(Clone, Debug, Default)]
-pub struct Policy {
+pub(crate) struct Policy {
     file: Option<PathBuf>,
     rules: BTreeMap<String, Severity>,
     accept: Vec<Accepted>,

@@ -243,3 +243,44 @@ fn chosen_folders_are_split_into_their_items() {
     let report = run(&engine, Source::Local { paths }).unwrap();
     assert_eq!((report.items.len(), report.problems.len(), report.decision()), (1, 1, Decision::Incomplete));
 }
+
+#[test]
+fn contents_are_what_a_scan_checks() {
+    let dir = folder(&[
+        ("a/SKILL.md", SKILL.as_bytes()),
+        ("b/.claude-plugin/plugin.json", b"{}"),
+        ("b/skills/c/SKILL.md", SKILL.as_bytes()),
+        ("notes.txt", b"x"),
+    ]);
+    let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    // A folder inside another one is only listed once.
+    let paths = vec![path("a"), path("")];
+    let found = engine.contents(&paths).unwrap();
+    assert_eq!((found.len(), found[0].problem.as_deref()), (1, None));
+    let report = run(&engine, Source::Local { paths }).unwrap();
+    let scanned: Vec<_> = report.items.iter().map(|item| &item.item).collect();
+    assert_eq!(found[0].items.iter().collect::<Vec<_>>(), scanned);
+    assert_eq!(scanned.len(), 3);
+    fs::write(dir.path().join("x.zip"), "no archive").unwrap();
+    let found = engine.contents(&[path("x.zip")]).unwrap();
+    assert!(found[0].items.is_empty() && found[0].problem.is_some());
+    assert!(engine.contents(&[path("missing")]).is_err() && engine.contents(&[]).is_err());
+}
+
+#[test]
+fn only_recent_jobs_are_kept() {
+    let dir = folder(&[("a.json", b"{}")]);
+    let engine = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
+    let source = || Source::Local { paths: vec![dir.path().to_string_lossy().into_owned()] };
+    let first = engine.start_scan(ScanRequest { source: source() }).unwrap();
+    for _ in 0..30 {
+        run(&engine, source()).unwrap();
+    }
+    assert_eq!(engine.report(first), Err(Error::UnknownJob));
+    assert!(!engine.is_busy());
+    // A new engine never gives out a number that an earlier one has used.
+    std::thread::sleep(Duration::from_millis(2));
+    let other = LocalEngine::new(Locations::under(Path::new("/nonexistent")));
+    assert!(other.start_scan(ScanRequest { source: source() }).unwrap() > first);
+}

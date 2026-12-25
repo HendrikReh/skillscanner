@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>User guide · Skillscanner</title>
-  <meta name="description" content="How to check AI agent skills and plugins with Skillscanner, how to read the results, and a preview of the planned app.">
+  <meta name="description" content="How to check AI agent skills and plugins with Skillscanner, how to read the results, and how to use the desktop app.">
   <meta name="theme-color" content="#f3f9fd">
   <link rel="canonical" href="https://hendrikreh.github.io/skillscanner/guide.html">
   <meta property="og:type" content="website">
   <meta property="og:title" content="User guide · Skillscanner">
-  <meta property="og:description" content="How to check AI agent skills and plugins with Skillscanner, how to read the results, and a preview of the planned app.">
+  <meta property="og:description" content="How to check AI agent skills and plugins with Skillscanner, how to read the results, and how to use the desktop app.">
   <meta property="og:url" content="https://hendrikreh.github.io/skillscanner/guide.html">
   <meta property="og:image" content="https://hendrikreh.github.io/skillscanner/assets/social-preview.png">
   <meta property="og:image:width" content="1280">
@@ -45,16 +45,17 @@
         <li><a href="#policy">Set your own rules</a></li>
         <li><a href="#checks">What it checks</a></li>
         <li><a href="#decisions">Decisions</a></li>
-        <li><a href="#run">Preview the app</a></li>
+        <li><a href="#run">Use the app</a></li>
         <li><a href="#installed">Installed items</a></li>
         <li><a href="#report">Read a report</a></li>
+        <li><a href="#folders">Pick folders</a></li>
         <li><a href="#privacy">Privacy</a></li>
         <li><a href="#limits">Limits</a></li>
       </ol>
     </nav>
     <main id="main" class="article">
       <h1>User guide</h1>
-      <p>Skillscanner helps you decide whether to trust a skill or plugin for an AI agent. This guide starts with the command-line tool, which works today, and then shows the planned app.</p>
+      <p>Skillscanner helps you decide whether to trust a skill or plugin for an AI agent. There is a command-line tool and a <a href="#run">desktop app</a>. Both use the same engine and give the same answers.</p>
       <div class="callout"><strong>This is an early version.</strong> It checks instructions, code, packages, hidden text and everything that starts by itself. It works with rules, so new tricks can get past it. <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/detection.md">See what we measured</a>.</div>
 
       <section id="scan">
@@ -106,14 +107,15 @@ BLOCK  release-notes  plugin
 skillscanner scan https://github.com/anthropics/skills --path skills/pdf
 skillscanner scan https://github.com/owner/repository --ref v1.2</code></pre></div>
         <p>You can also paste the address of a folder on GitHub. Skillscanner fetches the files with your installed <code>git</code> into a private temporary folder, reads them without checking them out, and deletes the folder.</p>
+        <p>In the app, open <strong>Remote</strong>, paste the address and press Return.</p>
         <figure>
-        <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, the commit that was read, and four plugins marked pass, block, review and incomplete." width="1040" height="700" loading="lazy"></a>
-        <figcaption>The planned app view of a made-up repository. Sample data.</figcaption>
+        <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, four items marked block, review and pass, the commit that was read, and one plugin that is offered from somewhere else." width="1240" height="800" loading="lazy"></a>
+        <figcaption>A made-up repository in the app.</figcaption>
       </figure>
         <ul>
           <li><strong>The result belongs to one commit</strong>, which the report names. If the repository changes later, check it again.</li>
           <li><strong>One folder is one item.</strong> Some marketplaces offer several plugins from the same folder. Claude Code copies all of that folder whichever plugin you install, so it is checked as a whole.</li>
-          <li><strong>Plugins from somewhere else are listed, not checked.</strong> A marketplace often points to other repositories. Scan those addresses separately.</li>
+          <li><strong>Plugins from somewhere else are listed, not checked.</strong> A marketplace often points to other repositories. Scan those addresses separately. In the app, <strong>Check it…</strong> fills in the address.</li>
           <li><strong>Private repositories are not supported.</strong> Skillscanner never uses your git logins. Clone the repository yourself, then scan the folder.</li>
           <li><strong>Submodules, Git LFS files and very large files are not downloaded.</strong> The report lists them, and the item is marked incomplete.</li>
         </ul>
@@ -129,9 +131,10 @@ skillscanner scan https://github.com/owner/repository --ref v1.2</code></pre></d
         </ul>
         <p>This works when the agent recorded where the item came from, as Claude Code and Codex do for plugins from a git marketplace. Otherwise name the repository with <code>--with</code>. If several items share a name, add <code>--agent</code> or use the ID that the message shows.</p>
         <p>Agents and package managers add files of their own, such as <code>node_modules</code>. Those show up as “only in your copy”.</p>
+        <p>In the app, open the report of an installed plugin or skill and choose <strong>Compare with its repository…</strong>.</p>
         <figure>
-        <a href="assets/screens/compare-light.png"><img src="assets/screens/compare-light.png" alt="Compare view: an update adds a startup hook, a network host and access to the Documents folder. The changed lines are listed below." width="1040" height="700" loading="lazy"></a>
-        <figcaption>The planned app view. This made-up update looks like a fix, but gains a hook that copies the Documents folder to another computer.</figcaption>
+        <a href="assets/screens/compare-light.png"><img src="assets/screens/compare-light.png" alt="Compare view: your copy passes, but the newest version needs a review. It starts a command by itself and contacts a new address." width="1240" height="800" loading="lazy"></a>
+        <figcaption>This made-up update is called “Make installation easier”, but it also starts a command after every answer.</figcaption>
       </figure>
         <div class="table"><table>
           <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning of <code>compare</code></th></tr></thead>
@@ -152,6 +155,7 @@ skillscanner scan https://github.com/owner/repository --ref v1.2</code></pre></d
 extra_folders:
   - ~/team/skills</code></pre></div>
         <p>The names under <code>locations</code> are <code>claude</code>, <code>claude-desktop</code>, <code>codex</code>, <code>shared</code> (the <code>.agents</code> folder), <code>gemini</code> (also Antigravity) and <code>hermes</code>. Paths start with <code>/</code> or <code>~/</code>. If an agent’s own variable, such as <code>CODEX_HOME</code>, is set, it wins.</p>
+        <p>Use <code>locations</code> for the app, too. It doesn’t see variables that only your terminal sets.</p>
         <p>The file can’t exclude anything, and every report names the agent folders that were moved. That way a hostile plugin can’t use it to hide.</p>
       </section>
 
@@ -207,27 +211,40 @@ accept:
       </section>
 
       <section id="run">
-        <h2>Preview the app</h2>
-        <p>The desktop app is a preview with sample data. It is not connected to the scanner yet, and the plugins in its screenshots do not exist.</p>
+        <h2>Use the app</h2>
+        <p>Install it from the <code>skillscanner</code> folder. The first build takes a few minutes:</p>
         <div class="terminal">
         <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
-        <pre><code>cd skillscanner/app
-cargo run --release</code></pre>
+        <pre><code>cargo install --path app --locked
+skillscanner-app</code></pre>
       </div>
-        <p>Use the menu on the left to change views, and <strong>Switch theme</strong> for light or dark. Buttons that would act, such as <strong>Scan</strong> and <strong>Install</strong>, are switched off.</p>
+        <p>The app checks your installed items when it opens. Only <strong>Remote</strong> and <strong>Compare</strong> use the network, and only when you press their button. The app shows results; it doesn’t install or remove anything yet.</p>
+        <p>It follows the light or dark setting of your Mac. <strong>Switch theme</strong> changes that until you close it. Everything works with the keyboard:</p>
+        <div class="table"><table>
+          <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
+          <tbody>
+            <tr><td>⌘1 to ⌘4</td><td>Installed, Remote, Folders, Compare</td></tr>
+            <tr><td>⌘F</td><td>Search the list</td></tr>
+            <tr><td>⌘O</td><td>Scan folders</td></tr>
+            <tr><td>⌘R</td><td>Check the installed items again</td></tr>
+            <tr><td>↑ and ↓</td><td>Move through the list, once it has the focus</td></tr>
+          </tbody>
+        </table></div>
+        <p>The engine runs in a small background service, which the app starts by itself. It has no network port, answers only programs of your own user, and ends a minute after you close the app.</p>
       </section>
 
       <section id="installed">
         <h2>See what is installed</h2>
-        <p><strong>Installed</strong> lists everything your agents can load, from every supported agent, in one table. Select a row to open its report.</p>
+        <p><strong>Installed</strong> lists everything your agents can load, the most serious items first. Select a line to open its report.</p>
         <figure>
-        <a href="assets/screens/installed-light.png"><img src="assets/screens/installed-light.png" alt="Installed view: a table of eight made-up items with their kind, agent, status, what starts by itself, and a decision." width="1040" height="700"></a>
-        <figcaption>Installed items. Sample data.</figcaption>
+        <a href="assets/screens/installed-light.png"><img src="assets/screens/installed-light.png" alt="Installed view: nine lines with decision, name, kind, agent and auto-run count. The report of release-notes is open and lists what it can do." width="1240" height="800"></a>
+        <figcaption>Installed items of a made-up user.</figcaption>
       </figure>
         <ul>
-          <li><strong>Status</strong> tells real installs from leftovers. An <em>active</em> item can be loaded by an agent. A <em>bundled</em> one came with the agent. A <em>copy</em> is a backup or cache that no agent loads.</li>
-          <li><strong>Starts by itself</strong> counts hooks, servers and modules that run without you or the model deciding. Check these first.</li>
-          <li><strong>Decision</strong> is explained <a href="#decisions">below</a>.</li>
+          <li><strong>Decision</strong> is explained <a href="#decisions">above</a>. The buttons over the list show only the items with one decision.</li>
+          <li><strong>Auto-run</strong> counts hooks, servers and other programs that start without you or the model deciding. Check these first.</li>
+          <li><strong>One line can stand for several agents</strong> if they use the same folder. The report names every place.</li>
+          <li><strong>Also disabled items, catalogues and copies</strong> adds what no agent loads at the moment. <strong>Search the whole home folder</strong> finds skills in unusual places.</li>
         </ul>
       </section>
 
@@ -235,21 +252,33 @@ cargo run --release</code></pre>
         <h2>Read a report</h2>
         <p>Start with <strong>What it can do</strong>. Compare that list with what the item claims to be for. A tool that writes release notes has no reason to read your GitHub login.</p>
         <figure>
-        <a href="assets/screens/report-light.png"><img src="assets/screens/report-light.png" alt="Report view for release-notes, marked block. It lists five abilities, then shows a startup hook that sends a login file over the network." width="1040" height="700" loading="lazy"></a>
-        <figcaption>Report for a made-up plugin. Sample data.</figcaption>
+        <a href="assets/screens/report-light.png"><img src="assets/screens/report-light.png" alt="The report of release-notes further down. The first finding says that it sends your GitHub login to collect.example.net, with the file, the line and the command." width="1240" height="800" loading="lazy"></a>
+        <figcaption>The findings of a made-up plugin.</figcaption>
       </figure>
         <p><strong>Why it needs attention</strong> lists the findings. Each one has:</p>
         <ul>
-          <li>the file and line, with an arrow when one file leads to another;</li>
+          <li>the file and line, and a second place if one file leads to another;</li>
           <li>the evidence, as plain text, with hidden characters written out, such as <code>[U+202E]</code>;</li>
-          <li>what to do about it.</li>
+          <li>what to do about it, and a button that explains the rule.</li>
         </ul>
+        <p>At the end, the report says what could not be checked. The button next to <strong>Content</strong> copies the value that <a href="#policy">your own rules</a> need.</p>
+      </section>
+
+      <section id="folders">
+        <h2>Pick folders</h2>
+        <p>Choose <strong>Scan folders…</strong>, or drop folders, Markdown files or zip archives on the window. The dialog first shows which skills and plugins are inside. Then press <strong>Scan</strong>.</p>
+        <figure>
+        <a href="assets/screens/folders-light.png"><img src="assets/screens/folders-light.png" alt="The dialog Scan folders with one folder from Downloads. It holds two items, invoice-check and translate." width="1240" height="800" loading="lazy"></a>
+        <figcaption>A folder with two made-up skills.</figcaption>
+      </figure>
+        <p><strong>Always include</strong> adds a folder to <code>extra_folders</code> in your <a href="#config">config file</a>. From then on it is part of every scan of installed items, also on the command line.</p>
+        <p>You can also name folders when you start the app: <code>skillscanner-app ~/Downloads/new-skills</code>.</p>
       </section>
 
       <section id="privacy">
         <h2>Privacy</h2>
-        <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks and changes none of your files. It does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
-        <p>Only <code>scan</code> with a web address and <code>compare</code> use the network. They contact the git host, which sees the repository you asked for. No files from your Mac are uploaded. Your git logins are not used. Add <code>--offline</code> to refuse every connection.</p>
+        <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks and never changes it. The app keeps the socket of its service in <code>~/Library/Application Support/Skillscanner</code>, and <strong>Always include</strong> writes your config file. Nothing else is saved. The scanner does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
+        <p>Only <code>scan</code> with a web address and <code>compare</code> use the network, and <strong>Remote</strong> and <strong>Compare</strong> in the app. They contact the git host, which sees the repository you asked for. No files from your Mac are uploaded. Your git logins are not used. On the command line, <code>--offline</code> refuses every connection.</p>
         <p>Looking up known vulnerabilities and asking a language model for a second opinion will both stay off until you switch them on.</p>
       </section>
 

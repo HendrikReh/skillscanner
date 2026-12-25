@@ -1,21 +1,32 @@
 [package]
 name = "skillscanner-app"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "Interface preview for Skillscanner. Shows sample data; it does not scan anything yet."
+description = "Desktop app of Skillscanner"
 
 # Stand-alone, so gpui never enters the engine or CLI dependency graph.
 [workspace]
 
 [features]
-# Debug-only window driver, used to take the documentation screenshots.
-# Never enable it in a release build.
-driver = ["gpui-kit/driver"]
+# Debug-only window driver, used to take the documentation screenshots. It also lets the scanner
+# read git repositories on the disk. Never enable it in a release build.
+driver = ["gpui-kit/driver", "skillscanner-engine/local-git"]
 
 [dependencies]
 gpui-kit = "1.1"
+skillscanner-api = { path = "../crates/skillscanner-api" }
+skillscanner-client = { path = "../crates/skillscanner-client" }
+skillscanner-engine = { path = "../crates/skillscanner-engine" }
+skillscannerd = { path = "../crates/skillscannerd" }
+
+[dev-dependencies]
+gpui-kit = { version = "1.1", features = ["test-support"] }
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [profile.dev]
 debug = 0

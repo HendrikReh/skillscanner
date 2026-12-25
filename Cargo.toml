@@ -11,10 +11,13 @@ repository = "https://github.com/HendrikReh/skillscanner"
 publish = false
 
 [workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 skillscanner-api = { path = "crates/skillscanner-api" }
+skillscanner-client = { path = "crates/skillscanner-client" }
 skillscanner-engine = { path = "crates/skillscanner-engine" }
 tempfile = "3"
 

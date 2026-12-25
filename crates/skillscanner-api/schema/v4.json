@@ -12,6 +12,9 @@
     "inventory": {
       "$ref": "#/$defs/Inventory"
     },
+    "contents": {
+      "$ref": "#/$defs/Contents"
+    },
     "remote_source": {
       "$ref": "#/$defs/RemoteSource"
     },
@@ -35,12 +38,21 @@
     },
     "error": {
       "$ref": "#/$defs/Error"
+    },
+    "request": {
+      "description": "What a client sends to the background service.",
+      "$ref": "#/$defs/Request"
+    },
+    "answer": {
+      "description": "What the background service sends back.",
+      "$ref": "#/$defs/Answer"
     }
   },
   "required": [
     "capabilities",
     "inventory_query",
     "inventory",
+    "contents",
     "remote_source",
     "resolved_source",
     "scan_request",
@@ -48,7 +60,9 @@
     "event",
     "report",
     "comparison",
-    "error"
+    "error",
+    "request",
+    "answer"
   ],
   "$defs": {
     "Capabilities": {
@@ -531,6 +545,70 @@
         "set_by"
       ]
     },
+    "Contents": {
+      "description": "What is in a folder or file that the user named.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The real path, without links.",
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Item"
+          }
+        },
+        "elsewhere": {
+          "description": "Plugins that a marketplace in it offers from somewhere else. A scan does not check them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pointer"
+          }
+        },
+        "problem": {
+          "description": "Why it could not be opened, or why not all of it was read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "items",
+        "elsewhere"
+      ]
+    },
+    "Pointer": {
+      "description": "A marketplace entry whose files are in another repository or package.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Written by whoever made the marketplace. Pass it through [`visible`] before display.",
+          "type": "string"
+        },
+        "location": {
+          "description": "Where the files are, in words. Also untrusted.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Can be passed to a scan, if the files are in a git repository.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "location"
+      ]
+    },
     "ResolvedSource": {
       "type": "object",
       "properties": {
@@ -737,6 +815,7 @@
           ]
         },
         {
+          "description": "Several items can be read at the same time, in any order.",
           "type": "object",
           "properties": {
             "type": {
@@ -748,6 +827,10 @@
               "format": "uint",
               "minimum": 0
             },
+            "id": {
+              "description": "The [`Item::id`].",
+              "type": "string"
+            },
             "name": {
               "type": "string"
             }
@@ -755,6 +838,7 @@
           "required": [
             "type",
             "index",
+            "id",
             "name"
           ]
         },
@@ -1196,35 +1280,6 @@
         "files"
       ]
     },
-    "Pointer": {
-      "description": "A marketplace entry whose files are in another repository or package.",
-      "type": "object",
-      "properties": {
-        "name": {
-          "description": "Written by whoever made the marketplace. Pass it through [`visible`] before display.",
-          "type": "string"
-        },
-        "location": {
-          "description": "Where the files are, in words. Also untrusted.",
-          "type": "string"
-        },
-        "source": {
-          "description": "Can be passed to a scan, if the files are in a git repository.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RemoteSource"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "name",
-        "location"
-      ]
-    },
     "Comparison": {
       "description": "How an installed item differs from a version in a git repository.",
       "type": "object",
@@ -1424,6 +1479,23 @@
           ]
         },
         {
+          "description": "The background service stopped, could not be started, or is another version.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "service"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "code": {
@@ -1437,6 +1509,399 @@
           "required": [
             "code",
             "message"
+          ]
+        }
+      ]
+    },
+    "Request": {
+      "description": "Every call of the [`Engine`](crate::Engine).",
+      "oneOf": [
+        {
+          "description": "Refused if the service speaks another version. Answered with [`Answer::Capabilities`].",
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "hello"
+            },
+            "with": {
+              "type": "object",
+              "properties": {
+                "api_version": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "api_version"
+              ]
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "inventory"
+            },
+            "with": {
+              "$ref": "#/$defs/InventoryQuery"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "contents"
+            },
+            "with": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "include_folder"
+            },
+            "with": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "resolve"
+            },
+            "with": {
+              "$ref": "#/$defs/RemoteSource"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "start_scan"
+            },
+            "with": {
+              "$ref": "#/$defs/ScanRequest"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "start_compare"
+            },
+            "with": {
+              "$ref": "#/$defs/CompareRequest"
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "description": "The service may answer earlier than asked, with no events.",
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "events"
+            },
+            "with": {
+              "type": "object",
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "after": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "wait_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "job",
+                "after",
+                "wait_ms"
+              ]
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "cancel"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "report"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string",
+              "const": "comparison"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "call",
+            "with"
+          ]
+        }
+      ]
+    },
+    "Answer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "capabilities"
+            },
+            "with": {
+              "$ref": "#/$defs/Capabilities"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "inventory"
+            },
+            "with": {
+              "$ref": "#/$defs/Inventory"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "contents"
+            },
+            "with": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Contents"
+              }
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "resolved"
+            },
+            "with": {
+              "$ref": "#/$defs/ResolvedSource"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "job"
+            },
+            "with": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "events"
+            },
+            "with": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Event"
+              }
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "report"
+            },
+            "with": {
+              "$ref": "#/$defs/Report"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "comparison"
+            },
+            "with": {
+              "$ref": "#/$defs/Comparison"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
+          ]
+        },
+        {
+          "description": "The call worked and has no result.",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "done"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "error"
+            },
+            "with": {
+              "$ref": "#/$defs/Error"
+            }
+          },
+          "required": [
+            "answer",
+            "with"
           ]
         }
       ]

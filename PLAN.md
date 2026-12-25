@@ -1,6 +1,6 @@
 # Skillscanner plan
 
-Status: 24 December 2026. Milestones 0 and 1 are done: the engine finds and checks installed items, and `skillscanner list` and `scan` work. The [desktop app](app) is still a preview with sample data.
+Status: 25 December 2026. Milestones 0 to 4 are done. The engine checks installed items, folders and git repositories. The command-line tool and the [desktop app](app) both show its reports. Next is milestone 5, which installs and removes items safely.
 
 Skillscanner checks AI agent skills and plugins before they can harm the machine they run on. One Rust engine does all scanning and evaluation behind a versioned API. A CLI and a gpui desktop app are clients of that API. Both can check what is **installed** on a Mac and what is **remote** in a git repository.
 
@@ -62,12 +62,14 @@ A read-only count on one development Mac found more than 1,700 `SKILL.md` files.
     |                |                     |
     +----------------+---------------------+
                      |
-             skillscanner-client        one client, two transports
+             skillscanner-api           types, the `Engine` trait, events, errors
               /              \
-        in-process       Unix socket ---- skillscannerd (watching, app)
+        in-process      skillscanner-client      one contract, two transports
+             |                |
+             |           Unix socket
+             |                |
+             |          skillscannerd           (always for the app)
               \              /
-             skillscanner-api           types, methods, events, errors
-                     |
             skillscanner-engine
     sources > parse > analyse > correlate > policy
                      |                        |
@@ -78,10 +80,10 @@ A read-only count on one development Mac found more than 1,700 `SKILL.md` files.
 | --- | --- |
 | `skillscanner-api` | Request, response and event types plus the `Engine` trait. No I/O. Publishes a JSON Schema. |
 | `skillscanner-engine` | All behaviour: sources, analysers, policy, evaluation, storage. |
-| `skillscanner-client` | Implements `Engine` over the socket. Comes with the daemon in M4; until then clients use the engine directly. |
-| `skillscannerd` | Hosts the engine, watches folders, sends events. |
-| `skillscanner-cli` | Arguments, output and exit codes only. |
-| `app/` (own workspace) | gpui views only, so gpui stays out of the engine and CLI builds. |
+| `skillscanner-client` | Implements `Engine` over the socket, and starts the service if it is not running. |
+| `skillscannerd` | Hosts the engine for several clients. Watches folders from M5 on. A library as well, so the app needs no second program. |
+| `skillscanner-cli` | Arguments, output and exit codes only. Uses the engine directly, or the service with `--service`. |
+| `app/` (own workspace) | gpui views only, so gpui stays out of the engine and CLI builds. Always uses the service. |
 
 ### API rules
 
@@ -97,6 +99,8 @@ pub trait Engine {
     // Discover
     fn capabilities(&self) -> Capabilities;                             // M1
     fn inventory(&self, query: &InventoryQuery) -> Result<Inventory>;   // M1
+    fn contents(&self, paths: &[String]) -> Result<Vec<Contents>>;      // M4, what a scan would check
+    fn include_folder(&self, path: &str) -> Result<()>;                 // M4, adds to the config file
     fn resolve(&self, source: &RemoteSource) -> Result<ResolvedSource>; // M2, pins a commit
 
     // Work
@@ -279,7 +283,7 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 | **M1** (done) | API contract, installed and local sources, structure, hidden-text and auto-run analysers, `list` and `scan` | It scans the five agents offline, gives each item a status, and accounts for every skipped file |
 | **M2** (done) | Remote git source, marketplaces, `compare` | A hostile test repository cannot write outside the temporary folder or trigger a program |
 | **M3** (done) | Editor extensions and the sweep; code, instruction and supply-chain analysers, correlation, policy, SARIF | Detection targets below are met |
-| **M4** | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
+| **M4** (done) | Daemon, socket transport, app with Installed, Remote, Report and Compare | Contract tests pass on both transports; CLI and app give identical reports |
 | **M5** | Safe install, approvals, quarantine, watcher, Claude hook adapter | Every action can be undone; approved files equal installed files byte for byte |
 | **M6** | Evaluation E1 and E2, optional LLM review and OSV | Offline mode proven to make no network calls |
 | **M7** | E3 in a disposable VM | Separate design and security review first |
@@ -287,6 +291,10 @@ Keyboard navigation and light and dark themes are included from the start. A dec
 The CLI covers installed items since M1 and remote repositories since M2.
 
 **What it can and cannot say after M3.** It reads instructions, code in shell, Python and JavaScript or TypeScript, and lists of packages, next to everything from M1. It does not read other languages in depth, compiled programs, the packages themselves, or an editor extension's own code; an item with such parts is `incomplete`, never `pass`. Signatures of known malware were moved out of M3.
+
+**What the app can do after M4.** Installed, Remote, Folders (with the scan dialog) and Compare; the report opens beside each list. Still missing: a map of a plugin's parts in the report, a signed app bundle, and everything that changes files, which is M5.
+
+**The service.** The app starts it, and it ends one minute after the last client has left. Whoever calls must be the same user. After an update it makes room for the new version, and also when someone deleted its socket. A service that the app starts does not see variables that only a terminal sets, such as `CODEX_HOME`; `locations` in the config file does the same for every client.
 
 ### Detection targets
 

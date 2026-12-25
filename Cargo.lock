@@ -452,6 +452,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -467,6 +476,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -772,8 +782,20 @@ dependencies = [
  "serde",
  "serde_json",
  "skillscanner-api",
+ "skillscanner-client",
  "skillscanner-engine",
+ "skillscannerd",
  "tempfile",
+]
+
+[[package]]
+name = "skillscanner-client"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "serde",
+ "serde_json",
+ "skillscanner-api",
 ]
 
 [[package]]
@@ -798,6 +820,21 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-typescript",
  "zip",
+]
+
+[[package]]
+name = "skillscannerd"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ctrlc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "skillscanner-api",
+ "skillscanner-client",
+ "skillscanner-engine",
+ "tempfile",
 ]
 
 [[package]]

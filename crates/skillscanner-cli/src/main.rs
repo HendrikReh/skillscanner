@@ -22,7 +22,8 @@ use skillscanner_api::{
     Agent, CompareRequest, CompareWith, Decision, Engine, EventKind, InventoryQuery, Item, JobId, Outcome,
     RemoteSource, ScanRequest, Source, visible,
 };
-use skillscanner_engine::{LocalEngine, Locations, Policy};
+use skillscanner_client::{Service, socket_file};
+use skillscanner_engine::{LocalEngine, Locations};
 
 /// Checks AI agent skills and plugins before they run on your computer.
 ///
@@ -41,6 +42,9 @@ struct Cli {
     /// Refuse everything that would need the network
     #[arg(long, global = true)]
     offline: bool,
+    /// Let the background service do the work, with its own settings. Start it with `skillscannerd`
+    #[arg(long, global = true, conflicts_with_all = ["config", "policy", "offline"])]
+    service: bool,
 }
 
 #[derive(Subcommand)]
@@ -197,13 +201,16 @@ impl<E: std::error::Error> From<E> for Failure {
     }
 }
 
-fn run(Cli { command, config, policy, offline }: Cli) -> Result<ExitCode, Failure> {
+fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCode, Failure> {
     let locations = Locations::from_env().ok_or(Failure("your home folder could not be found".into()))?;
-    let locations = locations.with_config(config.as_deref()).map_err(Failure)?;
     let style = show::Style::new(locations.home.clone());
-    let policy = Policy::read(&locations, policy.as_deref()).map_err(Failure)?;
-    let engine = LocalEngine::new(locations).with_policy(policy);
-    let engine = if offline { engine.offline() } else { engine };
+    let engine: Box<dyn Engine> = if service {
+        Box::new(Service::connect(socket_file(&locations.home))?)
+    } else {
+        let engine = LocalEngine::new(locations).with_files(config, policy);
+        Box::new(if offline { engine.offline() } else { engine })
+    };
+    let engine = &*engine;
     match command {
         Command::List { filter, format } => {
             let inventory = engine.inventory(&filter.into())?;
@@ -225,7 +232,7 @@ fn run(Cli { command, config, policy, offline }: Cli) -> Result<ExitCode, Failur
                 _ => Source::Local { paths },
             };
             let job = engine.start_scan(ScanRequest { source })?;
-            wait(&engine, job)?;
+            wait(engine, job)?;
             let report = engine.report(job)?;
             match format {
                 ReportFormat::Text => write(&show::report(&style, &report, details))?,
@@ -251,9 +258,9 @@ fn run(Cli { command, config, policy, offline }: Cli) -> Result<ExitCode, Failur
                 None if installed => CompareWith::Installed,
                 None => CompareWith::Newest,
             };
-            let item = find(&engine, &item, agent)?;
+            let item = find(engine, &item, agent)?;
             let job = engine.start_compare(CompareRequest { item, with })?;
-            wait(&engine, job)?;
+            wait(engine, job)?;
             let comparison = engine.comparison(job)?;
             print(format, &comparison, || show::comparison(&style, &comparison, details))?;
             Ok(ExitCode::from(match comparison.outcome() {
@@ -309,7 +316,7 @@ fn is_remote(path: &str) -> bool {
 
 /// Shows progress until the job is done. Ctrl-C stops the job, not the program, so that nothing is
 /// left behind and what is done so far is still shown.
-fn wait(engine: &LocalEngine, job: JobId) -> Result<(), Failure> {
+fn wait(engine: &dyn Engine, job: JobId) -> Result<(), Failure> {
     let is_interrupted = Arc::new(AtomicBool::new(false));
     let flag = is_interrupted.clone();
     ctrlc::set_handler(move || {
@@ -318,7 +325,7 @@ fn wait(engine: &LocalEngine, job: JobId) -> Result<(), Failure> {
         }
     })?;
     let show_progress = io::stderr().is_terminal();
-    let (mut seen, mut total) = (0, 0);
+    let (mut seen, mut total, mut done) = (0, 0, 0);
     let progress = |text: &str| {
         if show_progress {
             eprint!("\r\x1b[2K{text}");
@@ -334,8 +341,8 @@ fn wait(engine: &LocalEngine, job: JobId) -> Result<(), Failure> {
             match event.kind {
                 EventKind::Fetching { url } => progress(&format!("reading {}", short(&url))),
                 EventKind::Started { items } => total = items,
-                EventKind::ItemStarted { index, name } => progress(&format!("{}/{total} {}", index + 1, short(&name))),
-                EventKind::ItemFinished { .. } => {}
+                EventKind::ItemStarted { name, .. } => progress(&format!("{}/{total} {}", done + 1, short(&name))),
+                EventKind::ItemFinished { .. } => done += 1,
                 EventKind::Finished => {
                     progress("");
                     return Ok(());

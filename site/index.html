@@ -38,14 +38,14 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="headline">
       <div>
-        <a class="release" href="https://github.com/HendrikReh/skillscanner#status">Early version <span>Command line</span></a>
+        <a class="release" href="https://github.com/HendrikReh/skillscanner#status">Early version <span>App and CLI</span></a>
         <h1 id="headline">Know what a skill can do <span>before it runs<svg viewBox="0 0 330 20" preserveAspectRatio="none" aria-hidden="true"><path fill="#ffb454" d="M1 14C44 5 179-4 281 3c19 1 41 4 47 7l-6 2 5 2C237 5 101 9 10 19L2 17l6-2Z"/></svg></span></h1>
         <p>Skillscanner is a local security scanner for AI agent skills and plugins. It checks what your agents have installed on your Mac, and git repositories before you install from them, without running any of it.</p>
         <div class="actions">
           <a class="button primary" href="#start">Scan your Mac</a>
           <a class="button" href="guide.html">Read the user guide</a>
         </div>
-        <p class="note">It finds hidden text, disguised files and everything that starts by itself. Checks for instructions and code come later.</p>
+        <p class="note">A desktop app and a command-line tool. Both check instructions, code, packages, hidden text and everything that starts by itself.</p>
       </div>
       <div class="illustration">
         <img src="assets/scanner.svg" alt="An airport-style scanner X-rays plugins on a conveyor belt. Its screen shows a hook hidden inside one of them." width="760" height="560" fetchpriority="high">
@@ -70,8 +70,8 @@
         <p>Each finding then points to the file and line. Hidden characters are made visible, so they can’t trick you either.</p>
       </div>
       <figure>
-        <a href="assets/screens/report-light.png"><img src="assets/screens/report-light.png" alt="Report view for release-notes, marked block. It lists five abilities, then shows a startup hook that sends a login file over the network." width="1040" height="700" loading="lazy"></a>
-        <figcaption>Planned report view with sample data.</figcaption>
+        <a href="assets/screens/report-light.png"><img src="assets/screens/report-light.png" alt="The app with a list of installed items. The report of release-notes, marked block, shows the line that sends a login file over the network." width="1240" height="800" loading="lazy"></a>
+        <figcaption>The desktop app. The plugins are made up.</figcaption>
       </figure>
     </section>
 
@@ -79,11 +79,11 @@
       <div>
         <h2 id="remote-heading">Look before you install</h2>
         <p>Give the scanner a repository address and it checks every plugin and skill in it. The result names the exact commit, because a branch can change after you look.</p>
-        <p>Later, <code>compare</code> shows what an update would change. <a href="guide.html#remote">How to check a repository</a></p>
+        <p>Later, <strong>Compare</strong> shows what an update would change. <a href="guide.html#remote">How to check a repository</a></p>
       </div>
       <figure>
-        <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, the commit that was read, and four plugins marked pass, block, review and incomplete." width="1040" height="700" loading="lazy"></a>
-        <figcaption>This works on the command line today. Planned app view with sample data.</figcaption>
+        <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, four items marked block, review and pass, the commit that was read, and one plugin that is offered from somewhere else." width="1240" height="800" loading="lazy"></a>
+        <figcaption>A made-up repository in the desktop app.</figcaption>
       </figure>
     </section>
 
@@ -105,14 +105,18 @@
         <h2 id="quick-heading">Scan your Mac</h2>
         <p>You need a Mac and a current stable <a href="https://rustup.rs">Rust</a> toolchain.</p>
         <p>The scanner never runs what it checks and changes none of your files. It uses the network only when you name a repository or compare an update.</p>
-        <p><a href="guide.html#scan">How to read the results</a></p>
+        <p>The last two commands are for the desktop app. Its first build takes a few minutes.</p>
+        <p><a href="guide.html#decisions">How to read the results</a></p>
       </div>
       <div class="terminal">
         <button type="button" hidden class="copy" aria-label="Copy commands">Copy</button>
         <pre><code>git clone https://github.com/HendrikReh/skillscanner.git
 cd skillscanner
 cargo install --path crates/skillscanner-cli --locked
-skillscanner scan --installed</code></pre>
+skillscanner scan --installed
+
+cargo install --path app --locked
+skillscanner-app</code></pre>
       </div>
     </section>
 

@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Also accepts git repositories on the disk. Only for tests and for screenshots of the app; never
+# enable it in a build that people use.
+local-git = []
+
 [dependencies]
 base64 = "0.22"
 libc = "0.2"
