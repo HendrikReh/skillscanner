@@ -339,6 +339,58 @@ fn subprocess_inputs_are_separate_from_output_and_authentication() {
 }
 
 #[test]
+fn subprocess_argument_limit_only_matters_when_positions_are_lost() {
+    let start = format!("import subprocess as sp\ncmd = ['echo', {}]\n", "'x',".repeat(super::MAX_FACTS - 2));
+    let check = |tail: &str| look(Language::Python, &format!("{start}{tail}")).gap;
+    for exact in ["cmd.append('x')", "cmd.extend(['x'])", "cmd += ['x']"] {
+        assert_eq!(check(&format!("{exact}\ncmd.extend([])\nsp.run(cmd)")), None, "{exact}");
+        assert_eq!(
+            check(&format!("{exact}\ncmd.append('extra')\nsp.run(args=cmd)")),
+            Some("uses a subprocess argument list too long to track in full"),
+            "{exact}"
+        );
+    }
+    for overflow in ["cmd.extend(['x', 'y'])", "cmd += ['x', 'y']"] {
+        assert!(check(&format!("{overflow}\nsp.Popen(cmd)")).is_some(), "{overflow}");
+    }
+}
+
+#[test]
+fn subprocess_argument_gaps_follow_the_command_list() {
+    let start = format!("import os, asyncio, subprocess as sp\ncmd = ['echo']\n{}", "cmd.extend(cmd)\n".repeat(20));
+    let check = |tail: &str| look(Language::Python, &format!("{start}{tail}")).gap;
+    for tail in [
+        "sp.run(cmd)",
+        "sp.call(cmd.copy())",
+        "sp.run(tuple(cmd))",
+        "sp.run(list(cmd))",
+        "sp.run(cmd, shell=True)",
+        "other = list()\nother += cmd\nsp.run(other)",
+        "sp.check_call([*cmd])",
+        "sp.check_output(cmd + ['suffix'])",
+        "other = []\nother.extend(cmd)\nsp.run(other)",
+        "os.execvp('echo', cmd)",
+        "os.execl('echo', *cmd)",
+        "os.spawnl(0, 'echo', *cmd)",
+        "import pty\npty.spawn(argv=cmd)",
+        "os.spawnv(0, 'echo', cmd)",
+        "asyncio.create_subprocess_exec(*cmd)",
+    ] {
+        assert_eq!(check(tail), Some("uses a subprocess argument list too long to track in full"), "{tail}");
+    }
+    for tail in [
+        "print(cmd)",
+        "print(*cmd)\nsp.run(['echo'])",
+        "sp.run(['echo'], input=list(cmd))",
+        "sp.run(['echo', cmd[0]], input=cmd)",
+        "sp.run(['echo'], env={'large': cmd})",
+        "cmd = ['echo']\nsp.run(cmd)",
+    ] {
+        assert_eq!(check(tail), None, "{tail}");
+    }
+}
+
+#[test]
 fn subprocess_uploads_built_in_stages() {
     check(
         Language::Python,

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Offline scans now report a coverage gap when a Python subprocess uses an
+  argument list that exceeded the tracking limit. Findings from the retained
+  arguments still count. Long lists used only as data do not trigger this gap.
+
 ## [0.3.0](https://github.com/HendrikReh/skillscanner/releases/tag/v0.3.0) (2026-12-26)
 
 This release changes the license, adds an About dialog and puts the license texts of all

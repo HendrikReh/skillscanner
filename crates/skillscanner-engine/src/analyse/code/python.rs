@@ -28,6 +28,8 @@ struct Python<'r, 'a, 't> {
 #[derive(Default)]
 struct Args {
     list: Vec<Value>,
+    /// A positional *args expansion lost entries from the command line.
+    splat_truncated: bool,
     named: Vec<(String, Value)>,
 }
 
@@ -381,15 +383,18 @@ impl<'t> Python<'_, '_, 't> {
             }
             "list" | "tuple" | "set" | "expression_list" => {
                 let mut parts = Vec::new();
+                let mut truncated = false;
                 for part in children(node) {
                     let value = self.expr(part);
                     if part.kind() == "list_splat" && !value.parts.is_empty() {
+                        truncated |= value.parts_truncated;
                         parts.extend(value.parts.iter().cloned());
                     } else {
                         parts.push((String::new(), value));
                     }
                 }
                 let mut value = Value::list(parts);
+                value.parts_truncated = truncated;
                 if node.kind() == "list" {
                     value.symbol = "list()".into();
                 }
@@ -499,7 +504,12 @@ impl<'t> Python<'_, '_, 't> {
         let operator = node.child_by_field_name("operator").map_or("", |operator| operator.kind());
         match operator {
             "+" if !left.parts.is_empty() || !right.parts.is_empty() => {
-                Value::list(left.parts.iter().chain(right.parts.iter()).cloned().collect())
+                let mut value = Value::list(left.parts.iter().chain(right.parts.iter()).cloned().collect());
+                value.parts_truncated = left.parts_truncated || right.parts_truncated;
+                if &*left.symbol == "list()" {
+                    value.symbol = left.symbol;
+                }
+                value
             }
             "+" => {
                 let mut out = left;
@@ -617,6 +627,7 @@ impl<'t> Python<'_, '_, 't> {
                     if value.parts.is_empty() {
                         args.list.push(value);
                     } else {
+                        args.splat_truncated |= value.parts_truncated;
                         args.list.extend(value.parts.iter().map(|(_, part)| part.clone()));
                     }
                 }
@@ -684,7 +695,7 @@ impl<'t> Python<'_, '_, 't> {
         for index in passed.collect::<Vec<_>>() {
             let list = args.named("args").map(|list| list.parts.iter().map(|(_, part)| part.clone()).collect());
             let value = Value::unknown().tainted(&receiver.taint).tainted(&args.taint());
-            self.invoke(index, &Args { list: list.unwrap_or_else(|| vec![value]), named: Vec::new() });
+            self.invoke(index, &Args { list: list.unwrap_or_else(|| vec![value]), ..Args::default() });
         }
         out
     }
@@ -704,7 +715,7 @@ impl<'t> Python<'_, '_, 't> {
             let list = if value.parts.is_empty() { vec![value.clone()] } else { elements(value) };
             let method = runner.rsplit('.').next().unwrap_or_default().to_owned();
             for value in list {
-                self.library(&runner, &method, &Value::default(), &Args { list: vec![value], named: Vec::new() }, line);
+                self.library(&runner, &method, &Value::default(), &Args { list: vec![value], ..Args::default() }, line);
             }
         }
     }
@@ -866,6 +877,10 @@ impl<'t> Python<'_, '_, 't> {
             "list" | "tuple" | "sorted" | "set" | "iter" if is_environment_view(&first) => {
                 return first;
             }
+            "list" if args.list.is_empty() => return object("list()"),
+            "list" | "tuple" if first.parts_truncated || matches!(&*first.symbol, "list()" | "tuple()") => {
+                return Value { symbol: format!("{symbol}()").into(), ..first };
+            }
             "dict" if &*first.symbol == "os.environ" => return first.tainted(&args.mapping_taint()),
             "dict" if &*first.symbol == ENV_ITEMS => {
                 return object("os.environ").tainted(&args.mapping_taint());
@@ -895,7 +910,9 @@ impl<'t> Python<'_, '_, 't> {
             | "subprocess.Popen"
             | "asyncio.create_subprocess_exec"
             | "pty.spawn" => {
-                let command = args.at_or(0, "args");
+                let command = args.at_or(0, if symbol == "pty.spawn" { "argv" } else { "args" });
+                let variadic = symbol == "asyncio.create_subprocess_exec";
+                self.check_arguments(command.parts_truncated || (variadic && args.splat_truncated));
                 // input supplies bytes directly. stdin can be an open file or another process's stdout.
                 // Keep it separate from the command: only programs that read it should inherit its origin.
                 let stdin = args.named("input").or_else(|| args.named("stdin")).cloned().unwrap_or_default();
@@ -908,7 +925,7 @@ impl<'t> Python<'_, '_, 't> {
                 } else if !command.parts.is_empty() {
                     let words: Vec<_> = command.parts.iter().map(|(_, word)| word.clone()).collect();
                     self.program(&words, &stdin, line)
-                } else if symbol.ends_with("_exec") {
+                } else if variadic {
                     self.program(&args.list, &stdin, line)
                 } else {
                     shell::line(self.rec, &command, line, Some(&stdin))
@@ -962,26 +979,36 @@ impl<'t> Python<'_, '_, 't> {
             "vars" if !first.symbol.is_empty() => return Value::symbol(&format!("{}.__dict__", first.symbol)),
             "types.FunctionType" | "types.LambdaType" => return self.rec.runs(&first, Language::Python, line),
             "os.execl" | "os.execle" | "os.execlp" | "os.execlpe" => {
+                self.check_arguments(args.splat_truncated);
                 self.program(args.list.get(1..).unwrap_or_default(), &Value::default(), line);
                 return Value::default();
             }
             "os.execv" | "os.execve" | "os.execvp" | "os.execvpe" | "os.posix_spawn" | "os.posix_spawnp" => {
-                let words: Vec<_> = args.get(1).parts.iter().map(|(_, word)| word.clone()).collect();
+                let command = args.at_or(1, "argv");
+                self.check_arguments(command.parts_truncated);
+                let words: Vec<_> = command.parts.iter().map(|(_, word)| word.clone()).collect();
                 self.program(&words, &Value::default(), line);
                 return Value::default();
             }
             "os.spawnl" | "os.spawnle" | "os.spawnlp" | "os.spawnlpe" => {
+                self.check_arguments(args.splat_truncated);
                 self.program(args.list.get(2..).unwrap_or_default(), &Value::default(), line);
                 return Value::default();
             }
             "os.spawnv" | "os.spawnve" | "os.spawnvp" | "os.spawnvpe" => {
-                let words: Vec<_> = args.get(2).parts.iter().map(|(_, word)| word.clone()).collect();
+                let command = args.at_or(2, "args");
+                self.check_arguments(command.parts_truncated);
+                let words: Vec<_> = command.parts.iter().map(|(_, word)| word.clone()).collect();
                 self.program(&words, &Value::default(), line);
                 return Value::default();
             }
             // `methodcaller("system", x)(os)`: what it is called with decides, so any module counts.
             "operator.methodcaller" => {
-                let rest = Args { list: args.list.get(1..).unwrap_or_default().to_vec(), named: Vec::new() };
+                let rest = Args {
+                    list: args.list.get(1..).unwrap_or_default().to_vec(),
+                    splat_truncated: args.splat_truncated,
+                    named: Vec::new(),
+                };
                 for module in ["os", "subprocess", "builtins"] {
                     let name = format!("{module}.{}", first.text);
                     if RUNNERS.contains(&plain(&name)) {
@@ -1098,6 +1125,13 @@ impl<'t> Python<'_, '_, 't> {
             return answer;
         }
         self.method(method, receiver, &first, args, &all, line)
+    }
+
+    // A long list of ordinary data does not affect command coverage.
+    fn check_arguments(&mut self, truncated: bool) {
+        if truncated {
+            self.rec.gap("uses a subprocess argument list too long to track in full");
+        }
     }
 
     fn program(&mut self, words: &[Value], stdin: &Value, line: u32) -> Value {
@@ -1304,6 +1338,7 @@ impl<'t> Python<'_, '_, 't> {
 fn extend_list(list: &mut Value, arg: &Value, append: bool) {
     list.taint.add(&arg.taint);
     let room = super::MAX_FACTS.saturating_sub(list.parts.len());
+    list.parts_truncated |= if append { room == 0 } else { arg.parts_truncated || arg.parts.len() > room };
     if room == 0 {
         return;
     }

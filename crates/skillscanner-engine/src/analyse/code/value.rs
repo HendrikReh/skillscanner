@@ -20,6 +20,8 @@ pub(super) struct Value {
     pub symbol: Rc<str>,
     /// Elements of a list, or fields of an object with their names.
     pub parts: Rc<Vec<(String, Value)>>,
+    /// Some list positions were omitted to bound expansion. Only relevant when order matters.
+    pub parts_truncated: bool,
     /// The position of a function of the program itself in the evaluator's table.
     pub function: Option<usize>,
 }

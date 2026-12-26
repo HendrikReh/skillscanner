@@ -168,8 +168,10 @@ malicious packages were blocked.
 Synthetic tests cover private files, credentials and ordinary authentication. The changes
 to `code.sends-secret` produced no additional alerts on the measured split. The scanner
 can follow a Python argument list built in stages and input supplied later through
-`Popen.communicate`. The analysis can still miss transfers in dynamically generated commands
-and long argument lists.
+`Popen.communicate`. For lists built with `append`, `extend` or `+=`, the scanner tracks
+up to 400 positions. If it drops arguments and the list is used as a command, the scan
+reports a coverage gap for that file. Findings from the tracked arguments still count.
+Dynamically generated commands and omitted arguments can still hide transfers.
 
 The [full counts](../experiments/skilltrustbench/transfers.json) cover the same 438 measured
 packages. The scanner still passed 50 suspicious or malicious packages and gave 19 others
