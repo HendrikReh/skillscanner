@@ -167,8 +167,8 @@ impl BenefitRequest {
     /// What the user gives away, and what it costs.
     pub const SENDS: &str = "Sends Anthropic the text files of the skill, the task, and what the commands of Claude \
                              print in the virtual machine, without the passwords and keys that Skillscanner \
-                             recognises. Needs an account for the Claude API. Each task costs at most about 5 dollars, \
-                             usually much less.";
+                             recognises. Needs an account for the Claude API. Allow about 5 dollars per task at current rates. \
+                             Costs vary. If another model takes over, Anthropic may charge for both attempts.";
 }
 
 /// One run is a hint and not a measurement. It never changes the decision about an item.

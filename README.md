@@ -143,7 +143,7 @@ differently there, notice the machine, or wait. A trial needs Apple silicon and 
 
 `skillscanner try my-skill --ai` answers another question: does the skill help? Claude does a task with and without it,
 each time in a new machine, and then says which result is better. This sends the text of the skill to Anthropic and costs
-money, at most about 5 dollars for a task.
+money. Allow about $5 per task at current rates. If another model takes over, Anthropic may charge for both attempts.
 
 [How trials work](docs/trials.md) explains the design, its limits, and what the security reviews changed.
 

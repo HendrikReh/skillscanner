@@ -619,17 +619,22 @@ fn what_is_found_online_also_stops_an_installation() {
 
 /// A streamed answer of the Claude API.
 fn message(text: &str, stop: &str) -> String {
+    message_with_usage(text, stop, json!({"output_tokens": 9}))
+}
+
+fn message_with_usage(text: &str, stop: &str, usage: Value) -> String {
     let start = json!({"type": "message_start", "message": {
         "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6", "content": [],
         "stop_reason": null, "stop_sequence": null,
-        "usage": {"input_tokens": 1200, "output_tokens": 1, "cache_read_input_tokens": 34},
+        "usage": {"input_tokens": usage["input_tokens"].as_i64().unwrap_or(1200), "output_tokens": 1,
+            "cache_read_input_tokens": usage["cache_read_input_tokens"].as_i64().unwrap_or(34)},
     }});
     let events = [
         start,
         json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
         json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
         json!({"type": "content_block_stop", "index": 0}),
-        json!({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": null}, "usage": {"output_tokens": 9}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": null}, "usage": usage}),
         json!({"type": "message_stop"}),
     ];
     events.iter().map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap())).collect()
@@ -849,6 +854,10 @@ fn what_claude_did_not_read_is_named() {
 
 /// An answer in which Claude wants to run commands.
 fn calls(commands: &[&str], sent: i64) -> String {
+    command_stream(commands, sent, None)
+}
+
+fn command_stream(commands: &[&str], sent: i64, fallback_before: Option<usize>) -> String {
     let mut out = String::new();
     let mut event = |value: Value| {
         out.push_str(&format!("event: {}\ndata: {value}\n\n", value["type"].as_str().unwrap()));
@@ -857,6 +866,14 @@ fn calls(commands: &[&str], sent: i64) -> String {
         "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6", "content": [],
         "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": sent, "output_tokens": 1}}}));
     for (index, command) in commands.iter().enumerate() {
+        if fallback_before == Some(index) {
+            event(json!({"type":"content_block_start", "index":index, "content_block":{
+                "type":"fallback", "from":{"model":"claude-opus-5-6"}, "to":{"model":"claude-sonnet-5-6"},
+                "trigger":{"type":"refusal","category":null}
+            }}));
+            event(json!({"type":"content_block_stop", "index":index}));
+        }
+        let index = index + usize::from(fallback_before.is_some_and(|at| index >= at));
         let id = format!("toolu_{index}");
         event(json!({"type": "content_block_start", "index": index,
             "content_block": {"type": "tool_use", "id": id, "name": "run", "input": {}}}));
@@ -933,14 +950,95 @@ fn a_run_has_limits() {
 }
 
 #[test]
+fn fallback_never_runs_or_replays_a_declined_command() {
+    let server = MockProvider::new(|body| {
+        if body["messages"].as_array().unwrap().len() == 1 {
+            (200, command_stream(&["echo declined", "echo accepted"], 100, Some(1)))
+        } else {
+            (200, message("Done.", "end_turn"))
+        }
+    });
+    let worked = working(&server)
+        .work("Go on.", None, &GO, |line| {
+            assert_eq!(line, "echo accepted");
+            Ok("accepted".into())
+        })
+        .unwrap();
+    assert_eq!(worked.commands, 1);
+    let requests = server.asked();
+    assert_eq!(requests.len(), 2);
+    let messages = &requests[1].1["messages"];
+    assert_eq!(messages[1]["content"][0]["type"], "fallback");
+    assert_eq!(messages[1]["content"][1]["id"], "toolu_2");
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], "toolu_2");
+    assert!(!messages.to_string().contains("declined"));
+}
+
+#[test]
+fn refusal_ends_the_comparison_but_keeps_reported_usage() {
+    let server = MockProvider::new(|_| {
+        (200, calls(&["ls"], 100).replace(r#""stop_reason":"tool_use""#, r#""stop_reason":"refusal""#))
+    });
+    let online = working(&server);
+    assert!(online.work("Go on.", None, &GO, |_| panic!("ran")).unwrap_err().contains("refused"));
+    assert_eq!(online.comparison_tokens(), 110);
+    assert_eq!(server.asked().len(), 1);
+
+    let server = MockProvider::new(|_| (200, message("partial", "refusal")));
+    let online = working(&server);
+    assert!(matches!(online.judge("both", &GO), Err(reason) if reason.contains("refused")));
+    assert_eq!(online.comparison_tokens(), 1243);
+    assert_eq!(server.asked().len(), 1);
+}
+
+#[test]
+fn one_cached_attempt_is_not_added_to_the_top_level_usage() {
+    // An ordinary cached turn can include a single iteration with no model field.
+    let server = MockProvider::new(|_| {
+        let usage = json!({"input_tokens":2, "cache_read_input_tokens":646, "cache_creation_input_tokens":77,
+            "output_tokens":48, "iterations":[{"type":"message", "input_tokens":2, "output_tokens":48,
+                "cache_read_input_tokens":646, "cache_creation_input_tokens":77}]});
+        (200, message_with_usage("Done.", "end_turn", usage))
+    });
+    let online = working(&server);
+    let worked = online.work("Go on.", None, &GO, |_| panic!("ran")).unwrap();
+    assert_eq!(worked.tokens, 773);
+    assert_eq!(online.comparison_tokens(), worked.tokens);
+}
+
+fn fallback(first_input: i64) -> String {
+    let usage = json!({"output_tokens": 9, "iterations": [
+        {"type":"message", "model":"claude-opus-5-6", "input_tokens":first_input, "output_tokens":7,
+            "cache_read_input_tokens":11, "cache_creation_input_tokens":30},
+        {"type":"fallback_message", "model":"claude-sonnet-5-6", "input_tokens":1200, "output_tokens":9,
+            "cache_read_input_tokens":34, "cache_creation_input_tokens":0}
+    ]});
+    message_with_usage("Done.", "end_turn", usage)
+}
+
+#[test]
+fn fallback_counts_both_attempts_once_and_enforces_the_shared_budget() {
+    let server = MockProvider::new(|_| (200, fallback(500)));
+    let online = working(&server);
+    let worked = online.work("Go on.", None, &GO, |_| panic!("ran")).unwrap();
+    assert_eq!(worked.tokens, 500 + 7 + 11 + 30 + 1243);
+    assert_eq!(online.comparison_tokens(), worked.tokens);
+    assert!(worked.stopped.is_none());
+
+    let server = MockProvider::new(|_| (200, fallback(199_000)));
+    let online = working(&server);
+    assert!(online.propose("task", &GO).unwrap_err().contains("budget"));
+    assert_eq!(server.asked().len(), 1);
+    assert_eq!(online.comparison_tokens(), 199_000 + 7 + 11 + 30 + 1243);
+}
+
+#[test]
 fn no_command_runs_after_an_incomplete_answer() {
-    for stop in ["max_tokens", "refusal"] {
-        let server = MockProvider::new(move |_| {
-            (200, calls(&["ls"], 100).replace(r#""stop_reason":"tool_use""#, &format!(r#""stop_reason":"{stop}""#)))
-        });
-        let worked = working(&server).work("Go on.", None, &AtomicBool::new(false), |_| panic!("ran")).unwrap();
-        assert!(worked.stopped.is_some());
-    }
+    let server = MockProvider::new(|_| {
+        (200, calls(&["ls"], 100).replace(r#""stop_reason":"tool_use""#, r#""stop_reason":"max_tokens""#))
+    });
+    let worked = working(&server).work("Go on.", None, &GO, |_| panic!("ran")).unwrap();
+    assert!(worked.stopped.is_some());
     let server = MockProvider::new(|_| {
         (401, r#"{"type":"error","error":{"type":"authentication_error","message":"bad key"}}"#.into())
     });

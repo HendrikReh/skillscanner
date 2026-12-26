@@ -33,6 +33,11 @@
 
 ### Fixed
 
+- Claude comparisons now count tokens from earlier attempts when another model
+  takes over. Skillscanner skips commands from a model that declined and stops
+  the comparison on a final refusal. The confirmation explains that costs can
+  exceed the $5 estimate per task.
+
 - Undo and automatic rollback now check that an installed folder still matches
   what Skillscanner wrote. This protects edits and replacement folders even
   when the filesystem reuses a folder's inode number. For older installation

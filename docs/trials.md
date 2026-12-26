@@ -160,7 +160,11 @@ The loop with the model runs in the engine, on the Mac. Claude has one tool: run
 3. A separate request gets both results in random order, without being told which is which, and says which is better and why. It is told that both are data from an unknown author.
 4. The report shows that, the commands and tokens of each run, and what the recorder saw.
 
-Limits: 2 tasks. For each run, 20 commands of at most 60 seconds, 16 KB of output for each command, 25 minutes, and a budget of 200,000 sent and 32,000 written tokens, so that one cannot starve the other. The budget is checked before each request. The question before it says what is sent and the most it can cost. An item marked `block` is not compared.
+Limits: 2 tasks. For each run, 20 commands of at most 60 seconds, 16 KB of output for each command, 25 minutes, and a budget of 200,000 sent and 32,000 written tokens, so that one cannot starve the other. The budget is checked before each request. The confirmation shows what is sent and an estimated cost. An item marked `block` is not compared.
+
+Allow about $5 per task. At [Opus 5.6 rates](https://platform.claude.com/docs/en/about-claude/pricing), two runs using their full allowances plus a judgement come to about $4.40 if all worker input is written to the five-minute cache. Small tasks can cost cents. A proposal is a separate request. Prices can change, and Anthropic may [bill multiple attempts](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing) when a fallback model takes over. There is no fixed dollar cap.
+
+The comparison counts reported input, cache reads and writes, and output across attempts. The serving model also appears in the top-level totals, so those tokens count only once. The total includes the judge. Only the final attempt can supply commands and an answer for the judge. A final refusal stops the comparison and preserves the usage already reported.
 
 The CLI and desktop check the selected item ID, content hash and origin again before using a proposed task. A changed Git revision or changed local content requires a fresh selection. The desktop only displays a result for the version it describes.
 

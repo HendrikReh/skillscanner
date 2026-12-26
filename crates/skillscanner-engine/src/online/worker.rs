@@ -83,15 +83,26 @@ pub(crate) struct Worked {
     pub stopped: Option<String>,
 }
 
-/// The tokens of a message: sent and written.
+fn sent(input: i64, read: Option<i64>, created: Option<i64>) -> i64 {
+    input.max(0).saturating_add(read.unwrap_or_default().max(0)).saturating_add(created.unwrap_or_default().max(0))
+}
+
+/// On a fallback the top level describes only the serving attempt. It also
+/// appears in iterations, so use the top level as a floor while streaming.
 fn usage(message: &BetaMessage) -> (i64, i64) {
-    let usage = &message.usage;
-    let input = usage
-        .input_tokens
-        .max(0)
-        .saturating_add(usage.cache_read_input_tokens.unwrap_or_default().max(0))
-        .saturating_add(usage.cache_creation_input_tokens.unwrap_or_default().max(0));
-    (input, usage.output_tokens.max(0))
+    let u = &message.usage;
+    let input = sent(u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens);
+    let mut inputs = 0_i64;
+    let mut outputs = 0_i64;
+    for attempt in u.iterations.as_deref().unwrap_or_default() {
+        inputs = inputs.saturating_add(sent(
+            attempt.input_tokens().unwrap_or_default(),
+            attempt.cache_read_input_tokens(),
+            attempt.cache_creation_input_tokens(),
+        ));
+        outputs = outputs.saturating_add(attempt.output_tokens().unwrap_or_default().max(0));
+    }
+    (inputs.max(input), outputs.max(u.output_tokens))
 }
 
 fn total((sent, written): (i64, i64)) -> u64 {
@@ -165,6 +176,10 @@ impl Claude {
             sent = sent.saturating_add(used.0);
             written = written.saturating_add(used.1);
             out.tokens = total((sent, written));
+            // Do not pay for another run or judge a partial answer after a refusal.
+            if matches!(reply.stop_reason, Some(BetaStopReason::Refusal)) {
+                return Err("Claude refused to go on".into());
+            }
             if sent > MAX_SENT || written > MAX_WRITTEN {
                 out.stopped = Some("it used up its tokens".into());
                 return Ok(out);
@@ -182,15 +197,14 @@ impl Claude {
                 reason => {
                     out.stopped = Some(match reason {
                         Some(BetaStopReason::MaxTokens) => "it used up its tokens".into(),
-                        Some(BetaStopReason::Refusal) => "Claude refused to go on".into(),
                         _ => "it ended in an unexpected way".into(),
                     });
                     return Ok(out);
                 }
             }
             let mut results = Vec::new();
-            for block in &reply.content {
-                let BetaContentBlock::ToolUse(call) = block else { continue };
+            // The SDK only yields calls after the last fallback boundary.
+            for call in reply.tool_uses() {
                 // Every call needs an answer.
                 results.push(match call.parse_input::<Command>() {
                     _ if out.commands >= MAX_COMMANDS => call.error_result("There are no commands left. Answer now."),
@@ -211,6 +225,11 @@ impl Claude {
             }
             // The provider may count more for the previous turn than its wire size.
             next = used.0.saturating_add(used.1).saturating_add(allowance(&results)?);
+            // Keep the boundary and signed thinking blocks in their original order.
+            // Replaying a declined call would require a result for a command we skipped.
+            if let Some(last) = reply.content.iter().rposition(|b| matches!(b, BetaContentBlock::Fallback(_))) {
+                reply.content.extract_if(..last, |b| matches!(b, BetaContentBlock::ToolUse(_))).for_each(drop);
+            }
             params = params.add_message(reply).add_message(BetaMessageParam::user(results));
         }
     }
@@ -268,7 +287,8 @@ impl Claude {
 }
 
 fn text_of(message: &BetaMessage) -> String {
-    let texts = message.content.iter().filter_map(|block| match block {
+    let answer = message.content.rsplit(|b| matches!(b, BetaContentBlock::Fallback(_))).next().unwrap_or_default();
+    let texts = answer.iter().filter_map(|block| match block {
         BetaContentBlock::Text(text) => Some(text.text.as_str()),
         _ => None,
     });
