@@ -13,8 +13,8 @@ use gpui_kit::{
     *,
 };
 use skillscanner_api::{
-    Act, Benefit, BenefitRequest, BenefitVersion, ComparisonEvents, Decision, Error, EventKind, Item, ItemKind,
-    Machine, Run, Severity, Trial, TrialRequest, TrialStep, visible,
+    Act, Benefit, BenefitRequest, BenefitVersion, ComparisonEvents, ComparisonModels, Decision, Error, EventKind, Item,
+    ItemKind, Machine, Run, Severity, Trial, TrialRequest, TrialStep, visible,
 };
 
 use crate::{
@@ -52,6 +52,7 @@ pub struct TrialDialog {
     task: Entity<InputState>,
     proposal_tokens: u64,
     proposal_events: ComparisonEvents,
+    proposal_models: ComparisonModels,
     running: Option<Running>,
     asking: Option<Task<()>>,
     step: SharedString,
@@ -68,6 +69,7 @@ impl TrialDialog {
             asked: None,
             proposal_tokens: 0,
             proposal_events: ComparisonEvents::default(),
+            proposal_models: ComparisonModels::default(),
             machine: None,
             task,
             running: None,
@@ -86,6 +88,7 @@ impl TrialDialog {
             (this.running, this.error, this.machine) = (None, None, None);
             this.proposal_tokens = 0;
             this.proposal_events = ComparisonEvents::default();
+            this.proposal_models = ComparisonModels::default();
             this.asked = Some((ask, pane));
             this.task.update(cx, |task, cx| task.set_value("", window, cx));
             this.look(cx);
@@ -216,7 +219,8 @@ impl TrialDialog {
             move |this, result, cx| {
                 this.running = None;
                 match result {
-                    Ok(Benefit { proposed: Some(task), tokens, provider_events, .. }) => {
+                    Ok(Benefit { proposed: Some(task), tokens, provider_events, provider_models, .. }) => {
+                        this.proposal_models.proposal.extend(provider_models.proposal);
                         this.proposal_events.include(provider_events);
                         this.proposal_tokens = this.proposal_tokens.saturating_add(tokens);
                         let input = this.task.clone();
@@ -230,6 +234,10 @@ impl TrialDialog {
                     Ok(mut benefit) => {
                         benefit.tokens = benefit.tokens.saturating_add(this.proposal_tokens);
                         benefit.provider_events.include(this.proposal_events);
+                        benefit
+                            .provider_models
+                            .proposal
+                            .splice(..0, std::mem::take(&mut this.proposal_models.proposal));
                         this.done(Tried::Benefit(Box::new(benefit)), window, cx);
                     }
                     Err(error) => this.failed(&error),
@@ -279,6 +287,7 @@ impl TrialDialog {
                 .child(ui::section("Does it help?"))
                 .child(ui::note(about, cx))
                 .child(ui::warning(BenefitRequest::SENDS, cx))
+                .children(self.proposal_models.notes().into_iter().map(|note| ui::note(note, cx)))
                 .children(self.proposal_events.note().map(|note| ui::note(note, cx)))
                 .when(self.proposal_tokens > 0, |this| {
                     this.child(ui::note(
@@ -416,15 +425,17 @@ pub fn benefit(benefit: &Benefit, cx: &App) -> Div {
     ui::panel(cx)
         .child(ui::section("Does it help?"))
         .children(benefit.problem.as_ref().map(|text| ui::warning(format!("Not complete: {}.", visible(text)), cx)))
-        .children(benefit.tasks.iter().map(|result| {
+        .children(benefit.tasks.iter().enumerate().map(|(index, result)| {
             v_flex()
                 .gap_2()
                 .child(ui::note(format!("Task: {}", visible(&result.task)), cx))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(sentence(result.better.label())))
                 .child(div().text_sm().child(visible(&result.reason)))
+                .children(benefit.provider_models.warning(index).map(|note| ui::warning(note, cx)))
                 .child(shown_run("With the skill", &result.with, cx))
                 .child(shown_run("Without it", &result.without, cx))
         }))
+        .children(benefit.provider_models.notes().into_iter().map(|note| ui::note(note, cx)))
         .children(benefit.provider_events.note().map(|note| ui::note(note, cx)))
         .child(ui::note(sent, cx).text_xs())
 }

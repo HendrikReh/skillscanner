@@ -204,6 +204,7 @@ impl Workflow<'_> {
             problem: None,
             server: online.server(),
             tokens: 0,
+            provider_models: Default::default(),
             provider_events: Default::default(),
         };
         let of = request.tasks.len();
@@ -214,7 +215,8 @@ impl Workflow<'_> {
                 Err(reason) => out.problem = Some(format!("no task was proposed: {reason}")),
             }
             out.tokens = online.comparison_tokens();
-            out.provider_events = online.comparison_events();
+            out.provider_models = online.comparison_models();
+            out.provider_events = out.provider_models.events();
             return Ok(out);
         };
         let host = Host { image, helper, cancel: &self.job.cancel };
@@ -232,7 +234,8 @@ impl Workflow<'_> {
             }
         }
         out.tokens = online.comparison_tokens();
-        out.provider_events = online.comparison_events();
+        out.provider_models = online.comparison_models();
+        out.provider_events = out.provider_models.events();
         Ok(out)
     }
 }

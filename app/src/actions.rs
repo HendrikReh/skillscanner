@@ -292,6 +292,9 @@ impl ActionDialog {
                     .child(ui::decision_tag(report.decision, cx))
                     .child(div().flex_1().min_w_0().text_sm().child(sentence(report.decision.meaning()))),
             )
+            .when(!report.lookups.is_empty(), |this| {
+                this.child(crate::report::ReportPane::lookups(&report.lookups, cx))
+            })
             .children(serious.iter().take(MOST).map(|finding| ui::note(format!("• {}", visible(&finding.title)), cx)))
             .when(more > 0, |this| this.child(ui::note(format!("+ {more} more"), cx)))
     }

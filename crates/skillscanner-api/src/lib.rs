@@ -4,6 +4,7 @@
 
 mod action;
 mod evaluation;
+mod models;
 mod text;
 mod trial;
 mod wire;
@@ -26,6 +27,7 @@ pub use evaluation::{
     Aspect, Evaluation, EvaluationRequest, Grade, ItemEvaluation, Neighbour, Note, Overlap, OverlapKind, Quality,
     Weight,
 };
+pub use models::{ComparisonModels, ModelCall, TaskModels};
 pub use text::{ago, is_invisible, visible};
 pub use trial::{
     Act, Benefit, BenefitRequest, BenefitVersion, Better, ComparisonEvents, Machine, NotTried, Run, TaskResult, Trial,
@@ -464,6 +466,12 @@ pub struct Lookup {
     pub server: String,
     /// What was sent there, in words.
     pub sent: String,
+    /// Requests behind this review, including when a previous answer was reused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_calls: Vec<ModelCall>,
+    /// An earlier check supplied the answer without a new request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
     /// Why there is no answer, or not about everything. The item cannot pass then.
     pub problem: Option<String>,
 }

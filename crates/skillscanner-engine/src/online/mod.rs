@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use skillscanner_api::{ComparisonEvents, Error, Finding, ItemReport, Lookup, OnlineCheck};
+use skillscanner_api::{ComparisonModels, Error, Finding, ItemReport, Lookup, OnlineCheck, TaskModels};
 use tokio::runtime::{Builder, Runtime};
 
 use crate::{analyse::Needs, tree::Tree};
@@ -86,7 +86,11 @@ impl Memory {
     }
 
     /// Another agent uses the same files, so they were only checked once.
-    pub fn share(&self, from: &ItemReport, to: &ItemReport) {
+    pub fn share(&self, from: &ItemReport, to: &mut ItemReport) {
+        for lookup in &mut to.lookups {
+            lookup.reused = true;
+            lookup.sent = "nothing now, because another agent uses the same files".into();
+        }
         for (lookup, findings) in self.of(from).values() {
             self.keep(to, lookup, findings);
         }
@@ -102,6 +106,7 @@ impl Memory {
             if report.lookups.iter().any(|lookup| lookup.check == check) || is_empty && !with_failed {
                 continue;
             }
+            lookup.reused = true;
             lookup.sent = "nothing now, because it was asked before".into();
             report.lookups.push(lookup);
             report.findings.extend(findings);
@@ -170,11 +175,15 @@ impl Online {
         self.claude.as_ref().map_or(0, |client| client.comparison_tokens.load(Ordering::Relaxed))
     }
 
-    pub fn comparison_events(&self) -> ComparisonEvents {
-        self.claude.as_ref().map_or_else(ComparisonEvents::default, |client| ComparisonEvents {
-            fallback: client.fallback_seen.load(Ordering::Relaxed),
-            refusal: client.refusal_seen.load(Ordering::Relaxed),
+    pub fn comparison_models(&self) -> ComparisonModels {
+        self.claude.as_ref().map_or_else(ComparisonModels::default, |client| {
+            client.models.lock().unwrap_or_else(PoisonError::into_inner).clone()
         })
+    }
+
+    #[cfg(test)]
+    pub fn comparison_events(&self) -> skillscanner_api::ComparisonEvents {
+        self.comparison_models().events()
     }
 
     /// Claude does a task with commands that `run` runs. `skill` is what it knows about one.
@@ -185,20 +194,46 @@ impl Online {
         cancel: &AtomicBool,
         run: impl FnMut(&str) -> Result<String, String>,
     ) -> Result<Worked, String> {
-        let answer = self.claude()?.work(task, skill, run);
-        self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer))
+        let claude = self.claude()?;
+        let mut calls = Vec::new();
+        let answer = claude.work(task, skill, &mut calls, run);
+        let result = self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer));
+        let mut models = claude.models.lock().unwrap_or_else(PoisonError::into_inner);
+        if skill.is_some() || models.tasks.is_empty() {
+            models.tasks.push(TaskModels::default());
+        }
+        let task = models.tasks.last_mut().expect("started a task");
+        if skill.is_some() {
+            task.with_skill = calls;
+        } else {
+            task.without_skill = calls;
+        }
+        result
     }
 
     /// Returns a task for a skill, and the tokens.
     pub fn propose(&self, text: &str, cancel: &AtomicBool) -> Result<(String, u64), String> {
-        let answer = self.claude()?.propose(text);
-        self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer))
+        let claude = self.claude()?;
+        let mut calls = Vec::new();
+        let answer = claude.propose(text, &mut calls);
+        let result = self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer));
+        let mut models = claude.models.lock().unwrap_or_else(PoisonError::into_inner);
+        models.proposal.extend(calls);
+        result
     }
 
     /// Says which of two results is better, and returns the tokens.
     pub fn judge(&self, text: &str, cancel: &AtomicBool) -> Result<(Verdict, u64), String> {
-        let answer = self.claude()?.judge(text);
-        self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer))
+        let claude = self.claude()?;
+        let mut calls = Vec::new();
+        let answer = claude.judge(text, &mut calls);
+        let result = self.runtime.block_on(unless_cancelled(cancel, "it was stopped".to_owned(), answer));
+        let mut models = claude.models.lock().unwrap_or_else(PoisonError::into_inner);
+        if models.tasks.is_empty() {
+            models.tasks.push(TaskModels::default());
+        }
+        models.tasks.last_mut().expect("started a task").judge = calls;
+        result
     }
 
     pub fn has(&self, check: OnlineCheck) -> bool {

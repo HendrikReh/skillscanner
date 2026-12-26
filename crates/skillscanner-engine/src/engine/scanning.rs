@@ -184,8 +184,8 @@ impl Workflow<'_> {
                 });
                 let mut report = match reports.first() {
                     Some((_, first)) => {
-                        let report = ItemReport { item: found.item, ..first.clone() };
-                        self.memory.share(first, &report);
+                        let mut report = ItemReport { item: found.item, ..first.clone() };
+                        self.memory.share(first, &mut report);
                         report
                     }
                     None => scan(&self.trials, found, online, &self.job.cancel),

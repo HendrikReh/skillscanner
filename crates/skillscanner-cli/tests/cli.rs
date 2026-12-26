@@ -296,6 +296,31 @@ fn purge_needs_a_number_and_interactive_confirmation() {
 }
 
 #[test]
+fn unavailable_ai_stops_unattended_install_and_is_visible_alongside_block_in_sarif() {
+    let home = home();
+    let source = home.path().join("good");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("SKILL.md"), GOOD).unwrap();
+    let vars = [("ANTHROPIC_API_KEY", "dummy"), ("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")];
+    let install = ["install", "good", "--agent", "claude", "--yes", "--ai"];
+    let (code, out, error) = run_with(&home, &install, &vars);
+    assert_eq!(code, Some(3), "{out}{error}");
+    assert!(out.contains("INCOMPLETE") && error.contains("Nothing was installed"), "{out}{error}");
+    assert!(!home.path().join(".claude/skills/good").exists());
+    assert!(run(&home, &["history"]).1.contains("Nothing was changed"));
+    fs::write(source.join("SKILL.md"), format!("{GOOD}\u{e0041}\u{e0042}")).unwrap();
+    let (code, out, error) = run_with(&home, &["scan", "good", "--ai", "--format", "sarif"], &vars);
+    assert_eq!(code, Some(1), "{out}{error}");
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let report = &value["runs"][0];
+    assert!(!report["results"].as_array().unwrap().is_empty());
+    let notes = report["invocations"][0]["toolExecutionNotifications"].as_array().unwrap();
+    assert!(notes.iter().any(|note| note["message"]["text"].as_str().unwrap().contains("AI review incomplete")));
+    assert_eq!(run_with(&home, &install, &vars).0, Some(1));
+    assert!(!home.path().join(".claude/skills/good").exists());
+}
+
+#[test]
 fn blocked_items_are_not_installed() {
     let home = home();
     fs::create_dir_all(home.path().join("bad")).unwrap();

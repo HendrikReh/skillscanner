@@ -176,13 +176,14 @@ impl ReportPane {
         })
     }
 
-    fn lookups(lookups: &[Lookup], cx: &App) -> Div {
+    pub(crate) fn lookups(lookups: &[Lookup], cx: &App) -> Div {
         ui::panel(cx).child(ui::section("Checked online")).children(lookups.iter().map(|lookup| {
             let sent = format!("Sent {} ({}).", visible(&lookup.sent), visible(&lookup.server));
             v_flex()
                 .gap_1()
                 .child(div().text_sm().child(sentence(lookup.check.label())))
                 .child(ui::note(sent, cx))
+                .children(lookup.model_calls.iter().map(|call| ui::note(call.description(), cx)))
                 .children(
                     lookup.problem.as_ref().map(|text| ui::warning(format!("Not complete: {}", visible(text)), cx)),
                 )

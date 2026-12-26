@@ -14,6 +14,11 @@
   reports a fallback or a final refusal. This includes task proposals. JSON
   reports include the optional `provider_events` field when either occurs.
 
+- AI reviews retain the reported models and refusal categories, including on cache hits.
+  Comparisons show the models used in each phase and flag differences between workers.
+  SARIF reports incomplete checks even alongside blocking findings.
+  See [Claude Opus 5.6 and cybersecurity safeguards](docs/claude-safeguards.md).
+
 - In **Activity**, choose **Delete permanently…** on a completed quarantine,
   or run `skillscanner purge NUMBER` with the number from `skillscanner history`.
   Review the saved items and confirm to delete the entire quarantine and its
@@ -36,6 +41,10 @@
   `python3-seccomp`.
 
 ### Changed
+
+- `install --ai --yes` leaves files untouched and returns exit code 3 when the requested AI
+  review cannot be confirmed. Existing installation refusals still return 1. In a terminal,
+  omit `--yes` to decide whether to proceed with an incomplete review.
 
 - The engine now manages job limits, cancellation and progress separately
   from scans, actions, comparisons, evaluations and VM trials. The app,

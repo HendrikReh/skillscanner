@@ -846,9 +846,12 @@ fn what_claude_did_not_read_is_named() {
     let report = review(&server, &tree(&[("SKILL.md", "Hello"), ("references/long.md", &long)]));
     assert_eq!(report.lookups[0].problem.as_deref(), Some("the AI did not read long files: references/long.md"));
     assert_eq!(report.decision, Decision::Incomplete);
-    // An item without any text needs no answer.
-    let report = review(&server, &tree(&[]));
-    assert_eq!(report.lookups[0].problem, None);
+    // No API call is possible if even the first file was too long.
+    for files in [&[][..], &[("SKILL.md", long.as_str())]] {
+        let report = review(&server, &tree(files));
+        assert_eq!(report.decision, Decision::Incomplete);
+        assert!(report.lookups[0].model_calls.is_empty());
+    }
     assert_eq!(server.asked().len(), 1);
 }
 
@@ -1049,6 +1052,9 @@ fn an_interrupted_handoff_keeps_the_signal_without_inventing_a_final_refusal() {
     let online = working(&server);
     assert!(online.work("Go on.", None, &GO, |_| panic!("ran")).is_err());
     assert_eq!(online.comparison_events(), ComparisonEvents { fallback: true, refusal: false });
+    let models = online.comparison_models();
+    let call = &models.tasks[0].without_skill[0];
+    assert!(call.fallback && !call.refusal);
     assert_eq!(online.comparison_tokens(), 101);
     assert_eq!(working(&server).comparison_events(), ComparisonEvents::default());
 }
@@ -1064,6 +1070,7 @@ fn comparison_reports_keep_proposal_events_and_accept_older_results() {
         problem: None,
         server: "test".into(),
         tokens: 42,
+        provider_models: Default::default(),
         provider_events: ComparisonEvents::default(),
     };
     let old = serde_json::to_value(&benefit).unwrap();
@@ -1266,4 +1273,90 @@ fn retry_reserves_the_previous_input_charge() {
     assert!(online.propose("task", &GO).unwrap_err().contains("budget"));
     assert_eq!(server.asked().len(), 1);
     assert_eq!(online.comparison_tokens(), 110_000 + 34 + 9);
+}
+
+#[test]
+fn review_preserves_both_refusal_categories_but_no_provider_secrets() {
+    let server = MockProvider::new(|_| {
+        let body = command_stream(&["discard"], 100, Some(0))
+            .replace(r#""category":null"#, r#""category":"cyber""#)
+            .replace(r#""stop_reason":"tool_use""#, r#""stop_reason":"refusal","stop_details":{"type":"refusal","category":"general_harms","explanation":"private","fallback_credit_token":"secret","fallback_has_prefill_claim":null,"recommended_model":null,"resumption":null}"#);
+        (200, body)
+    });
+    let report = review(&server, &tree(&[("SKILL.md", "Example")]));
+    assert_eq!(report.decision, Decision::Incomplete);
+    let lookup = &report.lookups[0];
+    let call = &lookup.model_calls[0];
+    assert!(call.fallback && call.refusal, "{lookup:?}");
+    assert_eq!(call.fallback_category.as_deref(), Some("cyber"));
+    assert_eq!(call.refusal_category.as_deref(), Some("general_harms"));
+    let wire = serde_json::to_string(lookup).unwrap();
+    assert!(!wire.contains("private") && !wire.contains("secret"));
+    assert_eq!(server.asked().len(), 1);
+}
+
+#[test]
+fn routed_review_keeps_the_serving_model_in_both_caches() {
+    let server = MockProvider::new(|_| (200, fallback(500, r#"{"concerns":[]}"#)));
+    let mut online = working(&server);
+    online.checks = [OnlineCheck::Ai].into();
+    let files = tree(&[("SKILL.md", "Example")]);
+    let ask = || {
+        let mut item = report(ItemKind::Skill);
+        online.check(&mut item, &files, &Needs::default(), &GO);
+        item.lookups.remove(0)
+    };
+    let original = ask();
+    assert!(!original.reused && original.problem.is_none(), "{original:?}");
+    let call = &original.model_calls[0];
+    assert!(call.fallback && !call.refusal);
+    assert_eq!(call.model.as_deref(), Some("claude-sonnet-5-6"));
+    assert_eq!(call.fallback_category, None);
+    assert!(original.sent.contains("1775 tokens"), "{original:?}");
+    let cached = ask();
+    let mut previous = report(ItemKind::Skill);
+    online.memory.add_to(&mut previous, false);
+    let mut shared = report(ItemKind::Skill);
+    shared.item.id = "another-agent".into();
+    shared.lookups.push(original.clone());
+    online.memory.share(&previous, &mut shared);
+    for lookup in [cached, previous.lookups.remove(0), shared.lookups.remove(0)] {
+        assert!(lookup.reused);
+        assert_eq!(lookup.model_calls, original.model_calls);
+    }
+    assert_eq!(server.asked().len(), 1);
+}
+
+#[test]
+fn model_changes_are_attributed_to_each_phase_and_task() {
+    let server = MockProvider::new(|body| {
+        let system = body["system"].to_string();
+        let reply = if system.contains("Two assistants") {
+            fallback(20, r#"{"better":"neither","reason":"Equal."}"#)
+        } else if system.contains("Propose one task") {
+            message(r#"{"task":"Count."}"#, "end_turn")
+        } else if system.contains("additional context") {
+            fallback(20, "Done")
+        } else {
+            message("Done", "end_turn")
+        };
+        (200, reply)
+    });
+    let online = working(&server);
+    online.propose("Example", &GO).unwrap();
+    for skill in ["additional context", "ordinary"] {
+        online.work("Count.", Some(skill), &GO, |_| panic!()).unwrap();
+        online.work("Count.", None, &GO, |_| panic!()).unwrap();
+        online.judge("both", &GO).unwrap();
+    }
+    let models = online.comparison_models();
+    assert_eq!(models.proposal.len(), 1);
+    assert!(!models.proposal[0].fallback);
+    assert_eq!(models.tasks.len(), 2);
+    assert!(models.tasks[0].with_skill[0].fallback);
+    assert!(!models.tasks[0].without_skill[0].fallback);
+    assert!(models.tasks[1].judge[0].fallback);
+    assert!(models.warning(0).is_some());
+    assert!(models.warning(1).is_none());
+    assert!(models.notes().iter().any(|note| note.contains("Task 1 with skill") && note.contains("fallback")));
 }

@@ -525,6 +525,7 @@ fn comparison_results_belong_to_one_version(cx: &mut TestAppContext) {
         problem: None,
         server: "test".into(),
         tokens: 10,
+        provider_models: Default::default(),
         provider_events: skillscanner_api::ComparisonEvents { fallback: true, refusal: false },
     };
     test.act(|_, cx| {

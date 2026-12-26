@@ -1756,6 +1756,17 @@
           "description": "What was sent there, in words.",
           "type": "string"
         },
+        "model_calls": {
+          "description": "Requests behind this review, including when a previous answer was reused.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelCall"
+          }
+        },
+        "reused": {
+          "description": "An earlier check supplied the answer without a new request.",
+          "type": "boolean"
+        },
         "problem": {
           "description": "Why there is no answer, or not about everything. The item cannot pass then.",
           "type": [
@@ -1768,6 +1779,46 @@
         "check",
         "server",
         "sent"
+      ]
+    },
+    "ModelCall": {
+      "description": "One Messages API request, including any server-side handoff during the request.",
+      "type": "object",
+      "properties": {
+        "requested_model": {
+          "type": "string"
+        },
+        "model": {
+          "description": "Last model reported by the provider. This alone does not imply a usable answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fallback": {
+          "type": "boolean"
+        },
+        "fallback_category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refusal": {
+          "description": "An explicit refusal at the end of the response, independent of any earlier handoff.",
+          "type": "boolean"
+        },
+        "refusal_category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "requested_model",
+        "fallback",
+        "refusal"
       ]
     },
     "Comparison": {
@@ -3028,6 +3079,10 @@
         "provider_events": {
           "description": "Provider signals observed during this comparison, including proposals.",
           "$ref": "#/$defs/ComparisonEvents"
+        },
+        "provider_models": {
+          "description": "Provider metadata by phase, when available.",
+          "$ref": "#/$defs/ComparisonModels"
         }
       },
       "required": [
@@ -3152,6 +3207,56 @@
       "required": [
         "fallback",
         "refusal"
+      ]
+    },
+    "ComparisonModels": {
+      "description": "Calls in order, including interrupted requests and any unfinished last task.",
+      "type": "object",
+      "properties": {
+        "proposal": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelCall"
+          }
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskModels"
+          }
+        }
+      },
+      "required": [
+        "proposal",
+        "tasks"
+      ]
+    },
+    "TaskModels": {
+      "type": "object",
+      "properties": {
+        "with_skill": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelCall"
+          }
+        },
+        "without_skill": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelCall"
+          }
+        },
+        "judge": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelCall"
+          }
+        }
+      },
+      "required": [
+        "with_skill",
+        "without_skill",
+        "judge"
       ]
     },
     "Error": {

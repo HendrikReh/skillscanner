@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Skillscanner · Know what a skill can do before it runs</title>
   <meta name="description" content="A local security scanner for AI agent skills and plugins. See what each item on your Mac can do, and what starts by itself, before it runs.">
-  <meta name="theme-color" content="#f3f9fd">
+  <meta name="theme-color" content="#ffffff">
   <link rel="canonical" href="https://hendrikreh.github.io/skillscanner/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Skillscanner · Know what a skill can do before it runs">
@@ -25,90 +25,127 @@
   <a class="skip" href="#main">Skip to content</a>
   <header>
     <div class="wrap bar">
-      <a href="#top" class="brand"><img src="assets/skillscanner-logo.svg" alt="Skillscanner home" width="215" height="39"></a>
+      <a href="#top" class="brand"><img src="assets/mark.svg" alt="" width="36" height="36">Skillscanner</a>
       <nav class="main" aria-label="Main">
         <a href="#how-it-works">How it works</a>
-        <a href="#start">Get started</a>
+        <a href="#deep-dive">Deep dive</a>
         <a href="guide.html">User guide</a>
+        <a href="#docs">Docs</a>
       </nav>
-      <a class="github" href="https://github.com/HendrikReh/skillscanner">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="github" href="https://github.com/HendrikReh/skillscanner">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.38c.6.1.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.38-1.34-1.75-1.34-1.75-1.09-.75.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.83 2.8 1.3 3.49.99.1-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.31-.54-1.53.12-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.3-1.55 3.3-1.23 3.3-1.23.66 1.65.24 2.87.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.82 1.1.82 2.23v3.29c0 .32.22.69.82.58A12 12 0 0 0 12 .5Z"/></svg>
+        GitHub <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg>
+      </a>
     </div>
   </header>
 
   <main id="main">
     <section class="hero wrap" aria-labelledby="headline">
       <div>
-        <a class="release" href="https://github.com/HendrikReh/skillscanner#status">Early version <span>App and CLI</span></a>
-        <h1 id="headline">Know what a skill can do <span>before it runs<svg viewBox="0 0 330 20" preserveAspectRatio="none" aria-hidden="true"><path fill="#ffb454" d="M1 14C44 5 179-4 281 3c19 1 41 4 47 7l-6 2 5 2C237 5 101 9 10 19L2 17l6-2Z"/></svg></span></h1>
-        <p>Skillscanner is a local security scanner for AI agent skills and plugins. It checks what your agents have installed on your Mac, and git repositories before you install from them, without running any of it. If you ask, it tries an item out in a throwaway virtual machine.</p>
+        <div class="meta"><a href="https://github.com/HendrikReh/skillscanner#status">Early version</a> macOS · Desktop app &amp; CLI</div>
+        <h1 id="headline">Know what a<br> skill can do<br> <span>before it runs.</span></h1>
+        <p>Inspect AI agent skills and plugins without running them. Scan your Mac or a Git repository for hidden instructions, startup hooks and unexpected file access.</p>
         <div class="actions">
-          <a class="button primary" href="#start">Scan your Mac</a>
-          <a class="button" href="guide.html">Read the user guide</a>
+          <a class="button primary" href="#start">Get started <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          <a class="button" href="guide.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></svg> User guide</a>
         </div>
-        <p class="note">A desktop app and a command-line tool. Both check instructions, code, packages, hidden text and everything that starts by itself.</p>
       </div>
-      <div class="illustration">
-        <img src="assets/scanner.svg" alt="An airport-style scanner X-rays plugins on a conveyor belt. Its screen shows a hook hidden inside one of them." width="760" height="560" fetchpriority="high">
+      <div class="illustration" aria-hidden="true">
+        <img src="assets/scan-stack.svg" alt="" width="640" height="500" fetchpriority="high">
+        <span class="file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V3h9l5 5v13ZM14 3v6h5M9 13h6m-6 4h4"/></svg>SKILL.md</span>
+        <span class="hook"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H7q-2 0-2 3v3l-2 3 2 3v3q0 3 2 3h2m6 0h2q2 0 2-3v-3l2-3-2-3V6q0-3-2-3h-2"/></svg>hooks.json</span>
+        <span class="shell"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 5 7 7-7 7m9-1h8"/></svg>setup.sh</span>
       </div>
     </section>
 
-    <section class="steps" id="how-it-works" aria-labelledby="flow-heading">
+    <aside class="wrap" id="deep-dive" aria-labelledby="feature-title">
+      <a class="feature" href="https://github.com/HendrikReh/skillscanner/blob/master/docs/claude-safeguards.md">
+        <svg class="burst" viewBox="0 0 100 100" fill="#ff9975" aria-hidden="true">
+          <path d="M44 42 39 5l8-2 4 35L65 3l8 3-16 35L86 13l6 7-31 25L97 33l2 9-35 9 32 6-2 8-32-9 27 23-6 7-26-26 13 34-9 3-9-33-4 34-9-1 6-34-21 29-8-6 24-28L7 76l-4-8 35-15-37 1v-8l37 1L7 31l4-8 29 19L22 11l8-4Z"/>
+        </svg>
+        <div>
+          <span class="eyebrow">Deep dive <span>Anthropic System Card</span></span>
+          <h2 id="feature-title">Claude Opus 5.6 and cybersecurity safeguards</h2>
+          <p>What happens when Claude declines a review or another model takes over?</p>
+        </div>
+        <span class="read">Read the deep dive <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></span>
+      </a>
+    </aside>
+
+    <section class="wrap steps" id="how-it-works" aria-labelledby="flow-heading">
+      <h2 id="flow-heading">How it works</h2>
+      <ol>
+        <li>
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h3l3 3h8a2 2 0 0 1 2 2v2M3 7v11q0 2 2 2h5m8-3 4 4m-3-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg>
+          <h3>Find skills and plugins</h3>
+          <p>See what Claude Code, Codex, Gemini CLI and other agents can load. You can also check a repository before installing anything.</p>
+        </li>
+        <li>
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3m-8 0H5q-2 0-2-2v-3M1 12h22M8 8h8m-8 8h4"/></svg>
+          <h3>Inspect the files</h3>
+          <p>The local scan reads instructions, code and package lists. It flags hidden text, startup hooks and servers that launch automatically.</p>
+        </li>
+        <li>
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2q4 3 9 4v5q0 7-9 11Q3 18 3 11V6q5-1 9-4Zm-4 10 3 3 5-6"/></svg>
+          <h3>Decide what to trust</h3>
+          <p>Follow each finding to the file and line behind it. The report marks items as pass, review, block or incomplete. A pass can’t guarantee safety.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="tour" aria-labelledby="tour-heading">
       <div class="wrap">
-        <h2 id="flow-heading">How it works</h2>
-        <ol>
-          <li><img src="assets/step-find.svg" alt="" width="100" height="84"><h3>Find</h3><p>List every skill, plugin, hook and server your agents can load. Or check a git repository before you install from it.</p></li>
-          <li><img src="assets/step-xray.svg" alt="" width="100" height="84"><h3>X-ray</h3><p>Check the whole plugin without running any of it: hidden text, hooks, servers, instructions, code and the packages it asks for.</p></li>
-          <li><img src="assets/step-decide.svg" alt="" width="100" height="84"><h3>Decide</h3><p>See what it can do and why it needs attention. The result is pass, review, block or incomplete. It never says “safe”.</p></li>
-        </ol>
-      </div>
-    </section>
+        <h2 id="tour-heading">Inside the desktop app</h2>
+        <div class="views" hidden></div>
+        <section class="explore" id="view-report" data-label="Scan report" aria-labelledby="report-heading">
+          <div>
+            <h3 id="report-heading">See what a plugin can do</h3>
+            <p>A report opens with a plain list: what starts by itself, what it reads, which computers it contacts and what it may run without asking you.</p>
+            <p>Each finding then points to the file and line. The report makes hidden characters visible. <a href="guide.html#report">How to read a report</a></p>
+          </div>
+          <figure>
+            <a href="assets/screens/report-light.png"><img src="assets/screens/report-light.png" alt="The app with a list of installed items. The report of release-notes, marked block, shows the line that sends a login file over the network." width="1240" height="800" loading="lazy"></a>
+            <figcaption>Example scan of a fictional plugin.</figcaption>
+          </figure>
+        </section>
 
-    <section class="wrap explore" aria-labelledby="report-heading">
-      <div>
-        <h2 id="report-heading">First, what it can do</h2>
-        <p>A report opens with a plain list: what starts by itself, what it reads, which computers it contacts and what it may run without asking you.</p>
-        <p>Each finding then points to the file and line. Hidden characters are made visible, so they can’t trick you either.</p>
-      </div>
-      <figure>
-        <a href="assets/screens/report-light.png"><img src="assets/screens/report-light.png" alt="The app with a list of installed items. The report of release-notes, marked block, shows the line that sends a login file over the network." width="1240" height="800" loading="lazy"></a>
-        <figcaption>The desktop app. The plugins are made up.</figcaption>
-      </figure>
-    </section>
+        <section class="explore" id="view-remote" data-label="Repositories" aria-labelledby="remote-heading">
+          <div>
+            <h3 id="remote-heading">Check before you install</h3>
+            <p>Give the scanner a repository address and it checks every plugin and skill in it. The result names the exact commit, because a branch can change after you look.</p>
+            <p>If you like what you see, <strong>Install</strong> writes exactly the files that were checked. Later, <strong>Compare</strong> shows what an update would change. <a href="guide.html#remote">How to check a repository</a></p>
+          </div>
+          <figure>
+            <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, four items marked block, review and pass, the commit that was read, and one plugin that is offered from somewhere else." width="1240" height="800" loading="lazy"></a>
+            <figcaption>Example repository with four items.</figcaption>
+          </figure>
+        </section>
 
-    <section class="wrap explore flip" aria-labelledby="remote-heading">
-      <div>
-        <h2 id="remote-heading">Look before you install</h2>
-        <p>Give the scanner a repository address and it checks every plugin and skill in it. The result names the exact commit, because a branch can change after you look.</p>
-        <p>If you like what you see, <strong>Install</strong> writes exactly the files that were checked. Later, <strong>Compare</strong> shows what an update would change. <a href="guide.html#remote">How to check a repository</a></p>
-      </div>
-      <figure>
-        <a href="assets/screens/remote-light.png"><img src="assets/screens/remote-light.png" alt="Remote view: a repository address, four items marked block, review and pass, the commit that was read, and one plugin that is offered from somewhere else." width="1240" height="800" loading="lazy"></a>
-        <figcaption>A made-up repository in the desktop app.</figcaption>
-      </figure>
-    </section>
+        <section class="explore" id="view-try" data-label="Isolated trials" aria-labelledby="try-heading">
+          <div>
+            <h3 id="try-heading">Observe a trial run</h3>
+            <p>A trial runs an item in a virtual machine that exists only for that. It has no network, none of your files, and made-up logins that show who takes them.</p>
+            <p>What a trial finds stays with exactly these files. If it finds nothing, that doesn’t prove an item harmless. <a href="guide.html#try">How to try an item out</a></p>
+          </div>
+          <figure>
+            <a href="assets/screens/trial-light.png"><img src="assets/screens/trial-light.png" alt="A report after a trial. It lists what the hook of a plugin did: it ran a script, opened the GitHub login and contacted collect.example.net." width="1240" height="800" loading="lazy"></a>
+            <figcaption>Trial results for a fictional plugin.</figcaption>
+          </figure>
+        </section>
 
-    <section class="wrap explore" aria-labelledby="try-heading">
-      <div>
-        <h2 id="try-heading">See what it really does</h2>
-        <p>A trial runs an item in a virtual machine that exists only for that. It has no network, none of your files, and made-up logins that show who takes them.</p>
-        <p>What a trial finds stays with exactly these files. If it finds nothing, that doesn’t prove an item harmless. <a href="guide.html#try">How to try an item out</a></p>
-      </div>
-      <figure>
-        <a href="assets/screens/trial-light.png"><img src="assets/screens/trial-light.png" alt="A report after a trial. It lists what the hook of a plugin did: it ran a script, opened the GitHub login and contacted collect.example.net." width="1240" height="800" loading="lazy"></a>
-        <figcaption>What a made-up plugin did.</figcaption>
-      </figure>
-    </section>
+        <section class="explore" id="view-act" data-label="Quarantine" aria-labelledby="act-heading">
+          <div>
+            <h3 id="act-heading">Quarantine a plugin</h3>
+            <p>Quarantine moves an item out of its agent’s reach. Review the plan first. You can undo the quarantine until you permanently delete it.</p>
+            <p>While the app is open, it also tells you when an installed item changes. Claude Code can ask it before each skill. <a href="guide.html#change">How to take an item away</a></p>
+          </div>
+          <figure>
+            <a href="assets/screens/quarantine-light.png"><img src="assets/screens/quarantine-light.png" alt="The dialog Quarantine release-notes. It shows the lines that are added to the settings and the folder that is taken away." width="1240" height="800" loading="lazy"></a>
+            <figcaption>Quarantine plan for a fictional plugin.</figcaption>
+          </figure>
+        </section>
 
-    <section class="wrap explore" aria-labelledby="act-heading">
-      <div>
-        <h2 id="act-heading">Take it away, and bring it back</h2>
-        <p>Quarantine moves an item out of its agent’s reach. Review the plan first. You can undo the quarantine until you permanently delete it.</p>
-        <p>While the app is open, it also tells you when an installed item changes. Claude Code can ask it before each skill. <a href="guide.html#change">How to take an item away</a></p>
       </div>
-      <figure>
-        <a href="assets/screens/quarantine-light.png"><img src="assets/screens/quarantine-light.png" alt="The dialog Quarantine release-notes. It shows the lines that are added to the settings and the folder that is taken away." width="1240" height="800" loading="lazy"></a>
-        <figcaption>The plan for a made-up plugin.</figcaption>
-      </figure>
     </section>
 
     <section class="wrap facts" aria-labelledby="facts-heading">
@@ -127,7 +164,7 @@
     <section class="wrap quick" id="start" aria-labelledby="quick-heading">
       <div>
         <h2 id="quick-heading">Scan your Mac</h2>
-        <p>You need a Mac and a current stable <a href="https://rustup.rs">Rust</a> toolchain. <a href="https://github.com/HendrikReh/skillscanner#use-it-on-another-system">What to change for another system</a> is in the README.</p>
+        <p>You need a Mac, Xcode’s Command Line Tools and a current stable <a href="https://rustup.rs">Rust</a> toolchain. <a href="https://github.com/HendrikReh/skillscanner#use-it-on-another-system">What to change for another system</a> is in the README.</p>
         <p>A scan never runs what it checks, and changes none of your files. The scanner uses the network only when you name a repository, compare an update, ask for an online check or set up trials.</p>
         <p>The last two commands are for the desktop app. Its first build takes a few minutes.</p>
         <p><a href="guide.html#decisions">How to read the results</a></p>
@@ -148,19 +185,21 @@ skillscanner-app</code></pre>
       <h2 id="docs-heading">Documentation</h2>
       <div class="links">
         <a href="guide.html">User guide</a>
+        <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/claude-safeguards.md">Claude cybersecurity deep dive</a>
         <a href="guide.html#decisions">What the decisions mean</a>
         <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/agent-behaviour.md">What agents run by themselves</a>
         <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/detection.md">How well it detects</a>
         <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/trials.md">How trials work</a>
         <a href="https://github.com/HendrikReh/skillscanner/blob/master/PLAN.md">Plan and threat model</a>
         <a href="https://github.com/HendrikReh/skillscanner/tree/master/experiments">Experiments</a>
+        <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/releases.md">Verify a release</a>
         <a href="https://github.com/HendrikReh/skillscanner/tree/master/branding">Icon and logos</a>
       </div>
     </section>
   </main>
   <footer>
     <div class="wrap">
-      <a href="#top" class="brand"><img src="assets/skillscanner-banner-dark.svg" alt="Skillscanner home" width="380" height="95" loading="lazy"></a>
+      <a href="#top" class="brand"><img src="assets/mark.svg" alt="" width="36" height="36">Skillscanner</a>
       <span>© 2026 Hendrik Reh</span>
       <a href="guide.html">User guide</a>
       <a href="https://github.com/HendrikReh/skillscanner/blob/master/PLAN.md">Plan</a>

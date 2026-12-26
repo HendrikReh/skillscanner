@@ -189,6 +189,9 @@ pub struct Benefit {
     /// Provider signals observed during this comparison, including proposals.
     #[serde(default, skip_serializing_if = "ComparisonEvents::is_empty")]
     pub provider_events: ComparisonEvents,
+    /// Provider metadata by phase, when available.
+    #[serde(default, skip_serializing_if = "crate::ComparisonModels::is_empty")]
+    pub provider_models: crate::ComparisonModels,
 }
 
 /// Presence only. Repeated streaming updates and repeated proposals can report the same event.

@@ -274,6 +274,9 @@ fn item(style: &Style, out: &mut String, report: &ItemReport, details: bool) {
     for lookup in &report.lookups {
         let _ =
             writeln!(out, "  {}: sent {} ({})", lookup.check.label(), visible(&lookup.sent), visible(&lookup.server));
+        for call in &lookup.model_calls {
+            let _ = writeln!(out, "    {}", call.description());
+        }
         if let Some(problem) = &lookup.problem {
             let _ = writeln!(out, "    {}", style.paint(Color::Yellow, &format!("Not complete: {}", visible(problem))));
         }
@@ -411,9 +414,12 @@ pub fn benefit(style: &Style, benefit: &Benefit) -> String {
     let mut out = String::new();
     let item = &benefit.report.item;
     let _ = writeln!(out, "{}  {}", style.bold(&visible(&item.name)), item.kind.label());
-    for result in &benefit.tasks {
+    for (index, result) in benefit.tasks.iter().enumerate() {
         let _ = writeln!(out, "\n  Task: {}", visible(&result.task));
         let _ = writeln!(out, "  {}: {}", style.bold(&capital(result.better.label())), visible(&result.reason));
+        if let Some(warning) = benefit.provider_models.warning(index) {
+            let _ = writeln!(out, "  {}", style.paint(Color::Yellow, warning));
+        }
         run(style, &mut out, "With the skill", &result.with);
         run(style, &mut out, "Without it", &result.without);
     }
@@ -422,6 +428,9 @@ pub fn benefit(style: &Style, benefit: &Benefit) -> String {
         let _ = writeln!(out, "\n  {}", style.paint(Color::Yellow, &text));
     }
     let _ = writeln!(out, "\n{} reported {} tokens.", visible(&benefit.server), benefit.tokens);
+    for note in benefit.provider_models.notes() {
+        let _ = writeln!(out, "{note}");
+    }
     if let Some(note) = benefit.provider_events.note() {
         let _ = writeln!(out, "{note}");
     }

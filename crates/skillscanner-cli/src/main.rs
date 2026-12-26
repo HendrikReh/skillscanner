@@ -174,7 +174,8 @@ enum Command {
     ///
     /// Anything that is there already is kept, so that `undo` can bring it back. What is blocked is
     /// not installed. For this and all other changes, the exit code is 0 if it was done, 1 if you or
-    /// Skillscanner refused, and 2 if it failed.
+    /// Skillscanner refused, and 2 if it failed. With --ai, an incomplete AI review
+    /// stops unattended installation (exit 3). In a terminal, omit --yes to decide yourself.
     Install {
         /// A folder, .md file or archive, or an https:// address
         source: String,
@@ -646,6 +647,7 @@ fn benefit(
     let is_interrupted = interrupted()?;
     let mut proposal_tokens = 0;
     let mut proposal_events = ComparisonEvents::default();
+    let mut proposal_calls = Vec::new();
     if request.tasks.is_empty() {
         let job = engine.start_benefit(request.clone())?;
         wait(engine, job, is_interrupted)?;
@@ -657,6 +659,10 @@ fn benefit(
         };
         proposal_tokens = proposal.tokens;
         proposal_events = proposal.provider_events;
+        for note in proposal.provider_models.notes() {
+            eprintln!("{note}");
+        }
+        proposal_calls = proposal.provider_models.proposal;
         if let Some(note) = proposal_events.note() {
             eprintln!("{note}");
         }
@@ -673,6 +679,7 @@ fn benefit(
     let mut benefit = engine.benefit(job)?;
     benefit.tokens = benefit.tokens.saturating_add(proposal_tokens);
     benefit.provider_events.include(proposal_events);
+    benefit.provider_models.proposal.splice(..0, proposal_calls);
     print(format, &benefit, || show::benefit(style, &benefit))?;
     Ok(ExitCode::from(if benefit.problem.is_some() { 3 } else { 0 }))
 }
@@ -738,8 +745,17 @@ fn ask(question: &str, nothing: &str, is_interrupted: &AtomicBool) -> Result<boo
     Ok(["y", "yes"].contains(&answer.trim().to_lowercase().as_str()))
 }
 
+/// Another finding can take precedence over INCOMPLETE in the item decision.
+/// Require evidence from the installation plan itself, including in service mode.
+fn reviewed(lookups: &[skillscanner_api::Lookup]) -> bool {
+    lookups.iter().find(|lookup| lookup.check == OnlineCheck::Ai).is_some_and(|lookup| {
+        lookup.problem.is_none() && lookup.model_calls.last().is_some_and(|call| call.model.is_some() && !call.refusal)
+    })
+}
+
 /// Shows what would happen, asks, and does it.
 fn act(engine: &dyn Engine, style: &show::Style, request: ActionRequest, is_agreed: bool) -> Result<ExitCode, Failure> {
+    let needs_review = matches!(&request, ActionRequest::Install { online, .. } if online.contains(&OnlineCheck::Ai));
     let always_ask = matches!(request, ActionRequest::Approve { .. } | ActionRequest::Purge { .. });
     let is_interrupted = interrupted()?;
     let job = engine.start_action(request)?;
@@ -753,12 +769,19 @@ fn act(engine: &dyn Engine, style: &show::Style, request: ActionRequest, is_agre
     if plan.refusal.is_some() {
         return Ok(ExitCode::from(1));
     }
+    let missing_review = needs_review && !plan.report.as_ref().is_some_and(|report| reviewed(&report.lookups));
+    if missing_review && (is_agreed || !io::stdin().is_terminal()) {
+        eprintln!("Nothing was installed. A complete AI review could not be confirmed.");
+        return Ok(ExitCode::from(3));
+    }
     if !is_agreed || always_ask {
         if !io::stdin().is_terminal() {
             let way = if always_ask { "Do this in a terminal." } else { "Add --yes to do this without a terminal." };
             return Err(Failure(format!("Nothing was changed, because nobody can be asked. {way}")));
         }
-        let question = if plan.kind == ActionKind::Purge {
+        let question = if missing_review {
+            "A complete AI review could not be confirmed. Install anyway?"
+        } else if plan.kind == ActionKind::Purge {
             "Permanently delete this quarantine? This cannot be undone."
         } else {
             "Go on?"
@@ -957,5 +980,45 @@ fn write(output: &str) -> Result<(), Failure> {
         // The reader, such as `head`, has seen enough.
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+    use skillscanner_api::{Lookup, ModelCall};
+
+    #[test]
+    fn unattended_review_requires_a_usable_final_answer() {
+        let mut lookup = Lookup {
+            check: OnlineCheck::Ai,
+            sent: String::new(),
+            server: String::new(),
+            model_calls: Vec::new(),
+            reused: false,
+            problem: None,
+        };
+        let complete = |lookup: &Lookup| reviewed(std::slice::from_ref(lookup));
+        assert!(!reviewed(&[]));
+        assert!(!complete(&lookup));
+        lookup.model_calls.push(ModelCall {
+            requested_model: "primary".into(),
+            model: Some("other".into()),
+            fallback: true,
+            refusal: true,
+            refusal_category: Some("cyber".into()),
+            ..Default::default()
+        });
+        lookup.problem = Some("the model refused to read it".into());
+        assert!(!complete(&lookup));
+        lookup.problem = None;
+        assert!(!complete(&lookup));
+        lookup.model_calls[0].refusal = false;
+        lookup.model_calls[0].refusal_category = None;
+        assert!(complete(&lookup));
+        lookup.reused = true;
+        assert!(complete(&lookup));
+        lookup.problem = Some("the AI did not read long files".into());
+        assert!(!complete(&lookup));
     }
 }

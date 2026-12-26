@@ -21,7 +21,9 @@ use anthropic::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use skillscanner_api::{Confidence, Finding, ItemReport, Lookup, OnlineCheck, Severity, visible};
+use skillscanner_api::{
+    ComparisonModels, Confidence, Finding, ItemReport, Lookup, ModelCall, OnlineCheck, Severity, visible,
+};
 
 use super::{count, unless_cancelled};
 use crate::{
@@ -99,8 +101,7 @@ enum Certainty {
 pub(super) struct Claude {
     /// Each comparison job owns its client. Keep reported usage even on a failed or cancelled stream.
     pub comparison_tokens: std::sync::atomic::AtomicU64,
-    pub fallback_seen: AtomicBool,
-    pub refusal_seen: AtomicBool,
+    pub models: Mutex<ComparisonModels>,
     pub client: Client,
     pub reviews: Reviews,
 }
@@ -111,7 +112,7 @@ pub(super) struct Claude {
 pub(crate) struct Reviews(Arc<Mutex<HashMap<[u8; 32], Arc<Review>>>>);
 
 /// Empty until there is an answer. Whoever asks holds the lock, and others wait for it.
-type Review = tokio::sync::Mutex<Option<Answer>>;
+type Review = tokio::sync::Mutex<Option<(Answer, Vec<ModelCall>)>>;
 
 impl Reviews {
     fn of(&self, text: &str) -> Arc<Review> {
@@ -134,6 +135,23 @@ struct Payload {
     doubtful: Vec<String>,
 }
 
+impl Payload {
+    fn gaps(&self) -> Option<String> {
+        let problems = [
+            ("the AI did not read long files", &self.left_out),
+            ("the AI did not see text that looks like a secret, but may be something else", &self.doubtful),
+        ];
+        let problems = problems.into_iter().filter(|(_, files)| !files.is_empty()).map(|(what, files)| {
+            let first = &files[..files.len().min(SHOWN)];
+            let more = files.len() - first.len();
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            format!("{what}: {}{more}", first.join(", "))
+        });
+        let problems: Vec<_> = problems.collect();
+        (!problems.is_empty()).then(|| problems.join("; "))
+    }
+}
+
 impl Claude {
     /// # Errors
     /// If there is no way to sign in.
@@ -143,13 +161,7 @@ impl Claude {
     }
 
     pub fn with(client: Client) -> Self {
-        Self {
-            client,
-            reviews: Reviews::default(),
-            comparison_tokens: Default::default(),
-            fallback_seen: AtomicBool::new(false),
-            refusal_seen: AtomicBool::new(false),
-        }
+        Self { client, reviews: Reviews::default(), comparison_tokens: Default::default(), models: Mutex::default() }
     }
 
     pub fn server(&self) -> String {
@@ -159,20 +171,30 @@ impl Claude {
     pub async fn check(&self, report: &ItemReport, tree: &Tree, cancel: &AtomicBool) -> (Lookup, Vec<Finding>) {
         let server = self.server();
         let payload = payload(report, tree);
-        let mut lookup =
-            Lookup { check: OnlineCheck::Ai, server, sent: count(payload.files.len(), "text file"), problem: None };
+        let mut lookup = Lookup {
+            check: OnlineCheck::Ai,
+            server,
+            sent: count(payload.files.len(), "text file"),
+            model_calls: Vec::new(),
+            reused: false,
+            problem: None,
+        };
         if payload.files.is_empty() && report.abilities.is_empty() {
-            lookup.sent = "nothing, because it has no text".into();
+            lookup.sent = "nothing".into();
+            lookup.problem =
+                payload.gaps().or_else(|| Some("the AI review had no readable text or abilities to check".into()));
             return (lookup, Vec::new());
         }
         let review = self.reviews.of(&payload.text);
         let answer = async {
             let mut known = review.lock().await;
-            if let Some(answer) = &*known {
+            if let Some((answer, calls)) = &*known {
+                lookup.model_calls.clone_from(calls);
+                lookup.reused = true;
                 return Ok((answer.clone(), None));
             }
-            let (answer, tokens, model) = self.ask(&payload.text).await?;
-            *known = Some(answer.clone());
+            let (answer, tokens, model) = self.ask(&payload.text, &mut lookup.model_calls).await?;
+            *known = Some((answer.clone(), lookup.model_calls.clone()));
             Ok((answer, Some((tokens, model))))
         };
         let (answer, usage) = match unless_cancelled(cancel, after("it was stopped"), answer).await {
@@ -191,24 +213,13 @@ impl Claude {
             }
             None => lookup.sent = "nothing, because the same text was reviewed before".into(),
         }
-        let problems = [
-            ("the AI did not read long files", &payload.left_out),
-            ("the AI did not see text that looks like a secret, but may be something else", &payload.doubtful),
-        ];
-        let problems = problems.into_iter().filter(|(_, files)| !files.is_empty()).map(|(what, files)| {
-            let first = &files[..files.len().min(SHOWN)];
-            let more = files.len() - first.len();
-            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-            format!("{what}: {}{more}", first.join(", "))
-        });
-        let problems: Vec<_> = problems.collect();
-        lookup.problem = (!problems.is_empty()).then(|| problems.join("; "));
+        lookup.problem = payload.gaps();
         let concerns = answer.concerns.iter().take(MAX_CONCERNS);
         (lookup, concerns.map(|concern| about(concern, &payload.files)).collect())
     }
 
     /// Also returns how much was sent, and which model has answered.
-    async fn ask(&self, text: &str) -> Result<(Answer, i64, String), Failure> {
+    async fn ask(&self, text: &str, calls: &mut Vec<ModelCall>) -> Result<(Answer, i64, String), Failure> {
         let format = BetaJsonOutputFormat::for_type::<Answer>();
         let config = BetaOutputConfig::new().effort(BetaEffortLevel::High).format(format);
         let params = MessageCreateParams::new(MODEL, [BetaMessageParam::user(text)], MAX_TOKENS)
@@ -217,29 +228,19 @@ impl Claude {
             // If the model refuses to read malware, another one takes over.
             .add_beta("server-side-fallback-2026-07-01")
             .fallbacks(BetaFallbacksParam::Default);
-        let mut is_first = true;
+        let mut tokens = 0_i64;
         loop {
-            // A stream, because the connection would be silent for minutes otherwise.
-            let message = async {
-                let stream = self.client.beta().messages().create_stream(&params).accumulate().await;
-                stream.map_err(|error| explain(&error))?.final_message().await.map_err(|error| after(&error))
-            };
-            let message = tokio::time::timeout(TIMEOUT, message).await.map_err(|_| after("it took too long"))??;
-            let usage = &message.usage;
-            let tokens = usage.input_tokens
-                + usage.cache_read_input_tokens.unwrap_or_default()
-                + usage.cache_creation_input_tokens.unwrap_or_default();
+            let message = self.message(&params, calls, super::worker::Purpose::Review).await?;
+            tokens = tokens.saturating_add(super::worker::usage(&message).0);
             let why = match (message.parse_output(), &message.stop_reason) {
                 (Ok(answer), Some(BetaStopReason::EndTurn)) => {
-                    return Ok((answer, tokens, message.model.as_str().to_owned()));
+                    let model = calls.last().and_then(|call| call.model.clone()).unwrap_or_default();
+                    return Ok((answer, tokens, model));
                 }
                 (_, Some(BetaStopReason::Refusal)) => "the model refused to read it",
                 (_, Some(BetaStopReason::MaxTokens)) => "the answer was too long",
                 // Another attempt often works.
-                _ if is_first => {
-                    is_first = false;
-                    continue;
-                }
+                _ if calls.len() == 1 => continue,
                 _ => "the answer was not understood",
             };
             return Err(after(why));

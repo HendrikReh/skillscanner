@@ -8,11 +8,12 @@ use std::sync::atomic::Ordering;
 
 use anthropic::types::beta::messages::{
     BetaCacheControl, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaIterationsUsageItem,
-    BetaJsonOutputFormat, BetaMessage, BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTool,
+    BetaJsonOutputFormat, BetaMessage, BetaMessageParam, BetaOutputConfig, BetaStopDetails, BetaStopReason, BetaTool,
     MessageCreateParams,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
+use skillscanner_api::ModelCall;
 
 use super::claude::{Claude, Failure, MODEL, TIMEOUT, after, explain};
 use crate::mask::mask;
@@ -90,7 +91,7 @@ fn sent(input: i64, read: Option<i64>, created: Option<i64>) -> i64 {
 
 /// On a fallback the top level describes only the serving attempt. It also
 /// appears in iterations, so use the top level as a floor while streaming.
-fn usage(message: &BetaMessage) -> (i64, i64) {
+pub(super) fn usage(message: &BetaMessage) -> (i64, i64) {
     let u = &message.usage;
     let input = sent(u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens);
     let mut inputs = 0_i64;
@@ -117,30 +118,58 @@ fn allowance(value: &impl serde::Serialize) -> Result<i64, String> {
     Ok(i64::try_from(bytes.len()).unwrap_or(i64::MAX).saturating_add(FRAMING))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Purpose {
+    Review,
+    Comparison,
+}
+
+/// A handoff can precede a broken stream. A routed response may identify the
+/// serving model only in usage. Never infer a refusal category from the prompt.
+fn observe(call: &mut ModelCall, part: &BetaMessage) {
+    if call.model.is_none() {
+        call.model = Some(part.model.as_str().to_owned());
+    }
+    if let Some(BetaContentBlock::Fallback(block)) = part.content.last() {
+        call.fallback = true;
+        call.model = Some(block.to.model.as_str().to_owned());
+        call.fallback_category = block.trigger.category.as_ref().map(ToString::to_string);
+    }
+    for attempt in part.usage.iterations.iter().flatten() {
+        if let BetaIterationsUsageItem::FallbackMessage(usage) = attempt {
+            call.fallback = true;
+            call.model = Some(usage.model.as_str().to_owned());
+        }
+    }
+    if matches!(part.stop_reason, Some(BetaStopReason::Refusal)) {
+        call.refusal = true;
+        if let Some(BetaStopDetails::Refusal(details)) = &part.stop_details {
+            call.refusal_category = details.category.as_ref().map(ToString::to_string);
+        }
+    }
+}
+
 impl Claude {
-    async fn message(&self, params: &MessageCreateParams) -> Result<BetaMessage, Failure> {
+    pub(super) async fn message(
+        &self,
+        params: &MessageCreateParams,
+        calls: &mut Vec<ModelCall>,
+        purpose: Purpose,
+    ) -> Result<BetaMessage, Failure> {
+        let call = calls.push_mut(ModelCall { requested_model: MODEL.into(), ..Default::default() });
         let message = async {
-            let stream = self.client.beta().messages().create_stream(params).max_retries(0).accumulate().await;
+            let request = self.client.beta().messages().create_stream(params);
+            let request = if purpose == Purpose::Comparison { request.max_retries(0) } else { request };
+            let stream = request.accumulate().await;
             let mut stream = stream.map_err(|error| explain(&error))?;
             // Usage events are cumulative for this response. Capture increments
             // immediately so cancellation or a later protocol error cannot erase them.
             let mut counted = 0;
             while stream.try_next().await.map_err(|error| after(&error))?.is_some() {
                 if let Some(part) = stream.message_so_far() {
-                    // A boundary can arrive before an interrupted stream ends. A routed
-                    // response can also report a fallback only in its usage breakdown.
-                    if matches!(part.content.last(), Some(BetaContentBlock::Fallback(_)))
-                        || part
-                            .usage
-                            .iterations
-                            .iter()
-                            .flatten()
-                            .any(|it| matches!(it, BetaIterationsUsageItem::FallbackMessage(_)))
-                    {
-                        self.fallback_seen.store(true, Ordering::Relaxed);
-                    }
-                    if matches!(part.stop_reason, Some(BetaStopReason::Refusal)) {
-                        self.refusal_seen.store(true, Ordering::Relaxed);
+                    observe(call, part);
+                    if purpose == Purpose::Review {
+                        continue;
                     }
                     let reported = total(usage(part));
                     if reported > counted {
@@ -164,6 +193,7 @@ impl Claude {
         &self,
         task: &str,
         skill: Option<&str>,
+        calls: &mut Vec<ModelCall>,
         mut run: impl FnMut(&str) -> Result<String, String>,
     ) -> Result<Worked, String> {
         let tool = BetaTool::for_type::<Command>("run")
@@ -187,7 +217,8 @@ impl Claude {
                 out.stopped = Some("it used up its tokens".into());
                 return Ok(out);
             }
-            let mut reply = self.message(&params).await.map_err(|failure| failure.reason)?;
+            let mut reply =
+                self.message(&params, calls, Purpose::Comparison).await.map_err(|failure| failure.reason)?;
             let used = usage(&reply);
             sent = sent.saturating_add(used.0);
             written = written.saturating_add(used.1);
@@ -251,20 +282,21 @@ impl Claude {
     }
 
     /// `text`: the skill, without secrets. Also returns the tokens.
-    pub async fn propose(&self, text: &str) -> Result<(String, u64), String> {
-        let (proposal, tokens) = self.short::<Proposal>(PROPOSE, text).await?;
+    pub async fn propose(&self, text: &str, calls: &mut Vec<ModelCall>) -> Result<(String, u64), String> {
+        let (proposal, tokens) = self.short::<Proposal>(PROPOSE, text, calls).await?;
         Ok((proposal.task, tokens))
     }
 
     /// `text`: the task and both results.
-    pub async fn judge(&self, text: &str) -> Result<(Verdict, u64), String> {
-        self.short(JUDGE, text).await
+    pub async fn judge(&self, text: &str, calls: &mut Vec<ModelCall>) -> Result<(Verdict, u64), String> {
+        self.short(JUDGE, text, calls).await
     }
 
     async fn short<T: JsonSchema + for<'a> Deserialize<'a>>(
         &self,
         system: &str,
         text: &str,
+        calls: &mut Vec<ModelCall>,
     ) -> Result<(T, u64), String> {
         let config =
             BetaOutputConfig::new().effort(BetaEffortLevel::High).format(BetaJsonOutputFormat::for_type::<T>());
@@ -282,7 +314,7 @@ impl Claude {
             if sent.saturating_add(size) > MAX_SENT || written.saturating_add(SHORT) > MAX_WRITTEN {
                 return Err("the request exceeds the token budget".into());
             }
-            let message = self.message(&params).await.map_err(|failure| failure.reason)?;
+            let message = self.message(&params, calls, Purpose::Comparison).await.map_err(|failure| failure.reason)?;
             let used = usage(&message);
             sent = sent.saturating_add(used.0);
             written = written.saturating_add(used.1);

@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 500" width="640" height="500" fill="none">
+  <defs>
+    <linearGradient id="glass" x2=".28" y2="1">
+      <stop stop-color="#98c5ff" stop-opacity=".85"/>
+      <stop offset=".54" stop-color="#eefaff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#83b5ff" stop-opacity=".7"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#578ff4"/><stop offset=".04" stop-color="#c5e7ff"/>
+      <stop offset=".27" stop-color="#80b1ff"/><stop offset=".48" stop-color="#d1efff"/>
+      <stop offset=".51" stop-color="#699bf7"/><stop offset=".94" stop-color="#4484ed"/>
+      <stop offset="1" stop-color="#a0dcff"/>
+    </linearGradient>
+    <linearGradient id="blue" x1=".2" y1=".1" x2=".75" y2=".94">
+      <stop stop-color="#72c4ff"/><stop offset=".24" stop-color="#438aff"/>
+      <stop offset=".7" stop-color="#1650f6"/><stop offset="1" stop-color="#3374ff"/>
+    </linearGradient>
+    <linearGradient id="face">
+      <stop stop-color="#0e51df"/><stop offset=".03" stop-color="#448dff"/>
+      <stop offset=".14" stop-color="#226cfa"/><stop offset=".45" stop-color="#0f47df"/>
+      <stop offset=".485" stop-color="#195fff"/><stop offset=".5" stop-color="#0942df"/>
+      <stop offset=".54" stop-color="#0829ac"/><stop offset=".91" stop-color="#0b38ce"/>
+      <stop offset=".98" stop-color="#144beb"/><stop offset="1" stop-color="#438dff"/>
+    </linearGradient>
+    <linearGradient id="beam" x2="0" y2="1">
+      <stop stop-color="#80ecff" stop-opacity=".03"/><stop offset=".7" stop-color="#40eaff" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#53faff" stop-opacity=".85"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#c9e6ff"/><stop offset=".3" stop-color="#659cff"/>
+      <stop offset=".65" stop-color="#fff"/><stop offset="1" stop-color="#abdaff"/>
+    </linearGradient>
+    <filter id="shadow" x="-60%" y="-70%" width="220%" height="240%">
+      <feGaussianBlur stdDeviation="17"/>
+    </filter>
+    <filter id="light" x="-40%" y="-60%" width="180%" height="220%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <pattern id="grid" width="64" height="36" patternUnits="userSpaceOnUse">
+      <path d="M0 0 64 36M0 36 64 0" stroke="#90b4eb" stroke-width=".75"/>
+      <circle cx="32" cy="18" r="1.5" fill="#6996d9"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop offset=".3" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="ground"><ellipse cx="320" cy="278" rx="342" ry="230" fill="url(#fade)"/></mask>
+    <path id="plate" d="M119 0Q108-7 121-15L301-116Q320-126 339-116L519-15Q532-7 521 0L339 103Q320 113 301 103Z"/>
+    <path id="front" d="M115-7Q115-2 121 1L301 103Q320 113 339 103L519 1Q525-2 525-7V4Q525 9 519 12L339 114Q320 124 301 114L121 12Q115 9 115 4Z"/>
+    <g id="layer">
+      <use href="#front" fill="url(#rim)" stroke="#518bed"/>
+      <use href="#plate" fill="url(#glass)" stroke="#629dfc" stroke-width="1.4"/>
+      <use href="#plate" transform="translate(16) scale(.95)" stroke="#fff" stroke-width="1.4"/>
+      <path d="M126 5 301 104Q320 114 339 104L515 4" stroke="white" stroke-width="2"/>
+      <path d="m156 26 23 13m158 71 32-18m112-63 23-13" stroke="#fff" stroke-width="3"/>
+    </g>
+    <path id="lid" d="M172 4Q158-4 172-13L303-87Q320-96 337-87L468-13Q482-4 468 4L337 78Q320 87 303 78Z"/>
+    <path id="puzzle" d="M-50-42Q-50-50-42-50H-15C-10-50-10-53-12-58C-23-85 23-85 12-58C10-53 10-50 15-50H42Q50-50 50-42V-15C50-10 53-10 58-12C85-23 85 23 58 12C53 10 50 10 50 15V42Q50 50 42 50H15C10 50 10 47 12 42C23 15-23 15-12 42C-10 47-10 50-15 50H-42Q-50 50-50 42V15C-50 10-47 10-42 12C-15 23-15-23-42-12C-47-10-50-10-50-15Z"/>
+    <path id="cross" d="M-5 0H5M0-5V5"/>
+  </defs>
+
+  <rect width="640" height="500" fill="url(#grid)" opacity=".55" mask="url(#ground)"/>
+  <g stroke="#7096cf" stroke-width="1.4">
+    <use href="#cross" x="48" y="214"/><use href="#cross" x="128" y="403"/>
+    <use href="#cross" x="560" y="275"/><use href="#cross" x="448" y="41"/>
+    <use href="#cross" x="242" y="67"/><use href="#cross" x="480" y="435"/>
+  </g>
+
+  <!-- The glass layers share an isometric projection and registration marks. -->
+  <use href="#plate" y="373" fill="#2466ce" opacity=".27" filter="url(#shadow)"/>
+  <use href="#layer" y="346"/>
+  <use href="#lid" y="335" fill="#1e62e8" filter="url(#shadow)" opacity=".5"/>
+  <g stroke="#4d8bff" stroke-width="1.4" stroke-dasharray="4 5">
+    <path d="M115 188V340M525 188V340M320 304V459"/>
+    <path d="M165 178V338L320 425 475 338V178"/>
+  </g>
+  <use href="#layer" y="286"/>
+  <use href="#lid" y="294" fill="#1040c4" filter="url(#shadow)" opacity=".64"/>
+
+  <!-- Skill package -->
+  <g transform="translate(0 167)">
+    <path fill="url(#face)" stroke="#1454e7" d="M165-5V90Q165 96 172 100L303 174Q320 183 337 174L468 100Q475 96 475 90V-5Z"/>
+    <use href="#lid" fill="url(#blue)" stroke="url(#edge)" stroke-width="2"/>
+    <use href="#lid" transform="translate(16) scale(.95)" stroke="#bce2ff" opacity=".44"/>
+    <path d="M172 90 303 164Q320 173 337 164L468 90" stroke="#7ab8ff" opacity=".55"/>
+    <g transform="matrix(.95 .54 -.95 .54 310 0)">
+      <use href="#puzzle" y="7" fill="#002693" opacity=".7" filter="url(#light)"/>
+      <use href="#puzzle" fill="#a2c9ff"/>
+      <use href="#puzzle" transform="translate(-5 -5)" fill="#fff" stroke="#fff" stroke-width="2"/>
+    </g>
+    <g stroke="#bdeeff" stroke-linecap="round" stroke-width="4">
+      <path d="m186 65 4 2m6 3.5 4 2m6 3.5 4 2"/>
+      <path d="m407 100 44-25"/>
+    </g>
+    <path d="M320 83V171" stroke="#aaddff" opacity=".45"/>
+  </g>
+
+  <!-- Cross section and the illuminated front of the scan plane -->
+  <g class="scan">
+    <path d="M115 192 165 164V194L303 272Q320 281 337 272L475 194V164L525 192 339 297Q320 307 301 297Z" fill="#86ecff" fill-opacity=".4" stroke="#2689ff" stroke-width="1.6"/>
+    <path d="M165 155 303 233Q320 242 337 233L475 155V220L337 298Q320 307 303 298L165 220Z" fill="url(#beam)"/>
+    <path d="M115 192 303 298Q320 307 337 298L525 192" stroke="#51eaff" stroke-width="10" filter="url(#light)"/>
+    <path d="M115 192 303 298Q320 307 337 298L525 192" stroke="#eaffff" stroke-width="3"/>
+    <path d="m140 178-25 14 25 14M500 178l25 14-25 14m-205 88 8 4q17 9 34 0l8-4" stroke="#217aff" stroke-width="2.5"/>
+  </g>
+  <g stroke="#558df4" stroke-width="1.35">
+    <path d="M84 101V135L207 204M554 114V145L427 217M549 377H488L405 330"/>
+    <g fill="#fff" stroke="#1660f3" stroke-width="3">
+      <circle cx="207" cy="204" r="5"/><circle cx="427" cy="217" r="5"/><circle cx="405" cy="330" r="5"/>
+    </g>
+  </g>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .scan { animation: sweep 4.5s ease-in-out 1; }
+      @keyframes sweep { 35% { transform: translateY(28px); } 75% { transform: translateY(-18px); } }
+    }
+  </style>
+</svg>

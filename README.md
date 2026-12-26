@@ -189,8 +189,15 @@ skillscanner scan ~/Downloads/thing --osv --ai
 Both uses of Claude need your own account for the Claude API and cost money. A review takes at most ten items at once.
 Anthropic
 [keeps the data for 30 days](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention) for the model that it
-uses, Claude Opus 5.6. If this model refuses to read an item, another Claude model may take over. Otherwise the item is
-marked incomplete. Sign in first:
+uses, Claude Opus 5.6. If this model declines a request, another Claude model may take over. The report tells you
+which model answered and whether the review was complete.
+
+**In scripts, `install --ai --yes` stops with exit code 3 if it cannot confirm a complete AI review.** An existing
+block still takes priority. For a manual decision, run `install --ai` in a terminal without `--yes`.
+The [deep dive on Claude's cybersecurity safeguards](docs/claude-safeguards.md) explains how to read refusals,
+model changes and comparisons made with different models.
+
+Sign in before using either AI feature.
 
 ```bash
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart

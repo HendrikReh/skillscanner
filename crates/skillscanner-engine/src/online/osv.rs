@@ -146,7 +146,14 @@ impl Osv {
 
     pub async fn check(&self, needs: &Needs, cancel: &AtomicBool) -> (Lookup, Vec<Finding>) {
         let server = self.address.split("://").last().unwrap_or_default().to_owned();
-        let mut lookup = Lookup { check: OnlineCheck::Packages, server, sent: sent(needs), problem: None };
+        let mut lookup = Lookup {
+            check: OnlineCheck::Packages,
+            server,
+            sent: sent(needs),
+            model_calls: Vec::new(),
+            reused: false,
+            problem: None,
+        };
         let wanted: Vec<_> = needs.all.keys().collect();
         let mut answers = Answers::default();
         let stopped = unless_cancelled(cancel, (), async {

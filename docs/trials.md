@@ -155,7 +155,7 @@ A trial has at most 40 steps and takes at most 10 minutes. Its last step may sti
 
 The loop with the model runs in the engine, on the Mac. Claude has one tool: run a command in the VM. The key never enters the VM, and the VM has no way to reach Anthropic.
 
-1. The user gives tasks, or asks Claude to propose one from the description of the skill. A proposed task is shown before anything runs.
+1. The user gives tasks, or asks Claude to propose one from the skill's text files, starting with `SKILL.md`. A proposed task is shown before anything runs.
 2. Each task is done twice, in new VMs: once with the skill, once without. With the skill, Claude sees its name and description and can read it, as in Claude Code.
 3. A separate request gets both results in random order, without being told which is which, and says which is better and why. It is told that both are data from an unknown author.
 4. The report shows that, the commands and tokens of each run, and what the recorder saw.
@@ -172,6 +172,12 @@ identified a fallback attempt. `refusal` means a response ended with an explicit
 still lead to a successful answer. Both flags cover proposals, both runs and the judge. They record whether
 an event was seen, even if a connection later failed. They do not count attempts or identify a model.
 When neither signal was seen the field is omitted. Older reports also omit it.
+
+The optional `provider_models` field records the requests behind the proposal and each task's
+`with_skill`, `without_skill` and `judge` phases. It includes a phase that stopped partway through.
+If the workers used different models, the report warns that the difference could come from either
+the skill or the model. A change confined to the judge or proposal is shown separately.
+See [Claude Opus 5.6 and cybersecurity safeguards](claude-safeguards.md) for a worked example.
 
 The CLI and desktop check the selected item ID, content hash and origin again before using a proposed task. A changed Git revision or changed local content requires a fresh selection. The desktop only displays a result for the version it describes.
 

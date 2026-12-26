@@ -115,7 +115,22 @@ fn notifications(paths: &Paths, report: &Report) -> Vec<Value> {
             let text = format!("Not checked in {}: {}", visible(&item.item.name), visible(&gap.reason));
             out.push(note("not-checked", text, Some(paths.location(&item.item, &place))));
         }
-        if item.decision == Decision::Incomplete && item.coverage.gaps.is_empty() {
+        let mut missing = false;
+        for lookup in &item.lookups {
+            if let Some(problem) = &lookup.problem {
+                missing = true;
+                let text = format!(
+                    "{} incomplete for {}: {}",
+                    lookup.check.label(),
+                    visible(&item.item.name),
+                    visible(problem)
+                );
+                let mut warning = note("not-checked", text, None);
+                warning["properties"] = json!({"check": lookup.check, "modelCalls": lookup.model_calls});
+                out.push(warning);
+            }
+        }
+        if !missing && item.decision == Decision::Incomplete && item.coverage.gaps.is_empty() {
             out.push(note(
                 "not-checked",
                 format!("{} could not be checked completely", visible(&item.item.name)),
