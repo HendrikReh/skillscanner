@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.3.0](https://github.com/HendrikReh/skillscanner/releases/tag/v0.3.0) (2026-12-26)
+
+This release changes the license, adds an About dialog and puts the license texts of all
+libraries into the Mac app. The scanner finds the same things as in 0.2.0, and the interface is
+still [API v7](crates/skillscanner-api/schema/v7.json).
+
 ### Added
 
 - The desktop app has an About dialog with the version, copyright, licenses and technical
@@ -16,8 +22,8 @@
 ### Changed
 
 - Skillscanner is now under the [PolyForm Noncommercial License 1.0.0](LICENSE). You can still read,
-  use, change and share it, but not for commercial purposes. Everything published before this
-  change, including versions 0.1.0 and 0.2.0, stays under the MIT License.
+  use, change and share it, but not for commercial purposes. Versions 0.1.0 and 0.2.0, and
+  the source code up to commit `bef7fb1`, stay under the MIT License.
 
 ### Fixed
 

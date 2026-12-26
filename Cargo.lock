@@ -1878,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "skillscanner-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "schemars",
  "serde",
@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "skillscanner-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "skillscanner-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nix",
  "serde",
@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "skillscanner-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anthropic",
  "base64 0.22.1",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "skillscanner-vm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1958,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "skillscannerd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "ctrlc",

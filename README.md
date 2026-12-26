@@ -311,7 +311,7 @@ change and share Skillscanner for any noncommercial purpose. That includes perso
 charities and public institutions. Commercial use is not allowed. Because of that limit, this is not an open source
 license in the usual sense, but a source-available one.
 
-Everything published before this change, including versions 0.1.0 and 0.2.0, stays under the MIT License.
+Versions 0.1.0 and 0.2.0, and the source code up to commit `bef7fb1`, stay under the MIT License.
 
 The libraries that Skillscanner uses keep their own licenses, which are in
 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt). The website includes IBM Plex fonts under the

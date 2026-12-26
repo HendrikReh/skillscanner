@@ -7020,7 +7020,7 @@ checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
 
 [[package]]
 name = "skillscanner-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "schemars",
  "serde",
@@ -7028,7 +7028,7 @@ dependencies = [
 
 [[package]]
 name = "skillscanner-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gpui-kit",
  "skillscanner-api",
@@ -7040,7 +7040,7 @@ dependencies = [
 
 [[package]]
 name = "skillscanner-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nix",
  "serde",
@@ -7050,7 +7050,7 @@ dependencies = [
 
 [[package]]
 name = "skillscanner-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anthropic",
  "base64 0.22.1",
@@ -7084,7 +7084,7 @@ dependencies = [
 
 [[package]]
 name = "skillscannerd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "ctrlc",
