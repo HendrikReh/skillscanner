@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Local HTTP test servers now close their listeners and cancel unfinished
+  requests when tests finish, freeing ports and worker threads immediately.
 - Provider unit tests now use in-memory HTTP responses to avoid intermittent
   connection timeouts during parallel builds. The live VM comparison still
   exercises a local HTTP server.

@@ -35,8 +35,9 @@ const MAX_ID: usize = 100;
 /// How many weaknesses of a package a finding names.
 const SHOWN: usize = 3;
 
+/// The engine test owns the address. Do not reuse the port after its server closes.
 #[cfg(test)]
-pub(super) static OTHER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+pub(super) static OTHER: std::sync::OnceLock<std::sync::Weak<str>> = std::sync::OnceLock::new();
 
 pub(super) struct Osv {
     address: String,
@@ -125,8 +126,8 @@ impl Osv {
             return Self::at(address);
         }
         #[cfg(test)]
-        if let Some(address) = OTHER.get() {
-            return Self::at(address.clone());
+        if let Some(address) = OTHER.get().and_then(std::sync::Weak::upgrade) {
+            return Self::at(address.to_string());
         }
         Self::at(ADDRESS.into())
     }

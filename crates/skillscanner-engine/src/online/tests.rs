@@ -1,8 +1,6 @@
 //! In-memory provider responses and local HTTP servers. No test contacts a real service.
 
 use std::{
-    io::{BufRead as _, BufReader, Read as _, Write as _},
-    net::TcpListener,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -21,6 +19,11 @@ use skillscanner_api::{
     ActionRequest, Agent, Confidence, Coverage, Decision, Engine as _, EventKind, Finding, InventoryQuery, Item,
     ItemKind, ItemReport, ScanRequest, Severity, Source, Status,
 };
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    net::{TcpListener, TcpStream},
+    sync::oneshot,
+};
 
 use super::{Online, claude::Claude, osv::Osv, *};
 use crate::{
@@ -35,53 +38,104 @@ static GO: AtomicBool = AtomicBool::new(false);
 
 /// Answers every request with what `answer` makes of its path and body, and keeps the requests.
 struct Server {
-    address: String,
+    address: Arc<str>,
     asked: Arc<Mutex<Vec<(String, Value)>>>,
+    worker: Option<(oneshot::Sender<()>, thread::JoinHandle<()>)>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let Some((stop, worker)) = self.worker.take() else { return };
+        let _ = stop.send(());
+        // Dropping the worker's runtime also cancels incomplete reads and pending replies.
+        let result = worker.join();
+        if !thread::panicking() {
+            result.unwrap();
+        }
+    }
 }
 
 impl Server {
     fn new(answer: impl Fn(&str, &Value) -> (u16, String) + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
+        Self::responding(move |path, body| std::future::ready(answer(path, body)))
+    }
+
+    fn responding<F>(answer: impl Fn(&str, &Value) -> F + Send + Sync + 'static) -> Self
+    where
+        F: Future<Output = (u16, String)> + Send + 'static,
+    {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap()).into();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let known = asked.clone();
         let answer = Arc::new(answer);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
+        let (stop, mut shutdown) = oneshot::channel();
+        let serve = async move {
+            loop {
+                let (stream, _) = tokio::select! {
+                    biased;
+                    _ = &mut shutdown => break,
+                    connection = listener.accept() => connection.unwrap(),
+                };
                 let (known, answer) = (known.clone(), answer.clone());
-                thread::spawn(move || {
-                    let mut stream = stream.unwrap();
-                    let mut reader = BufReader::new(stream.try_clone().unwrap());
-                    let mut lines = Vec::new();
-                    loop {
-                        let mut line = String::new();
-                        if reader.read_line(&mut line).unwrap_or_default() < 3 {
-                            break;
-                        }
-                        lines.push(line.to_lowercase());
-                    }
-                    let Some(path) = lines.first().and_then(|line| line.split(' ').nth(1)) else { return };
-                    let size = lines.iter().find_map(|line| line.strip_prefix("content-length:"));
-                    let mut body = vec![0; size.map_or(0, |size| size.trim().parse().unwrap())];
-                    reader.read_exact(&mut body).unwrap();
-                    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-                    known.lock().unwrap().push((lines.concat(), body.clone()));
-                    let (status, text) = answer(path, &body);
-                    let kind = if text.starts_with("event:") { "text/event-stream" } else { "application/json" };
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nlocation: /elsewhere\r\nconnection: close\r\n\r\n{text}",
-                        text.len()
-                    );
-                });
+                tokio::spawn(async move { Self::respond(stream, &known, &*answer).await });
             }
-        });
-        Self { address, asked }
+        };
+        let worker = thread::spawn(move || runtime.block_on(serve));
+        Self { address, asked, worker: Some((stop, worker)) }
+    }
+
+    async fn respond<F>(stream: TcpStream, asked: &Mutex<Vec<(String, Value)>>, answer: impl FnOnce(&str, &Value) -> F)
+    where
+        F: Future<Output = (u16, String)>,
+    {
+        let mut reader = BufReader::new(stream);
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line).await {
+                Ok(0) | Err(_) => return,
+                Ok(1 | 2) => break,
+                Ok(_) => {}
+            }
+            lines.push(line.to_lowercase());
+        }
+        let Some(path) = lines.first().and_then(|line| line.split(' ').nth(1)) else { return };
+        let size = lines.iter().find_map(|line| line.strip_prefix("content-length:"));
+        let mut body = vec![0; size.map_or(0, |size| size.trim().parse().unwrap())];
+        if reader.read_exact(&mut body).await.is_err() {
+            return;
+        }
+        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        asked.lock().unwrap().push((lines.concat(), body.clone()));
+        let (status, text) = answer(path, &body).await;
+        let kind = if text.starts_with("event:") { "text/event-stream" } else { "application/json" };
+        let header = format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nlocation: /elsewhere\r\nconnection: close\r\n\r\n",
+            text.len()
+        );
+        let mut stream = reader.into_inner();
+        if stream.write_all(header.as_bytes()).await.is_ok() {
+            let _ = stream.write_all(text.as_bytes()).await;
+        }
     }
 
     fn asked(&self) -> Vec<(String, Value)> {
         self.asked.lock().unwrap().clone()
     }
+}
+
+#[test]
+fn dropping_a_server_releases_the_listener_and_its_requests() {
+    let server = osv(json!({}));
+    let requests = Arc::downgrade(&server.asked);
+    let address = server.address.trim_start_matches("http://").parse().unwrap();
+    // A client that hasn't finished sending its headers must not hold up shutdown.
+    let _client = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(5)).unwrap();
+    drop(server);
+    assert!(requests.upgrade().is_none());
+    assert!(std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err());
 }
 
 fn needs(all: &[(&'static str, &str, Option<&str>)]) -> Needs {
@@ -289,28 +343,35 @@ fn a_failed_lookup_never_looks_good() {
         |_, _| (302, String::new()),
         |_, _| (200, r#"{"results":[{"next_page_token":"again"}],"vulns":[],"next_page_token":"again"}"#.into()),
     ];
-    let mut addresses: Vec<_> = answers.into_iter().map(|answer| Server::new(answer).address).collect();
-    // Nobody listens there.
-    addresses.push("http://127.0.0.1:1".into());
-    for address in addresses {
+    let check = |address: &str| {
         let mut report = report(ItemKind::Skill);
-        online(&address, None).check(&mut report, &Tree::default(), &needs(&[("npm", "a", None)]), &GO);
+        online(address, None).check(&mut report, &Tree::default(), &needs(&[("npm", "a", None)]), &GO);
         assert!(report.lookups[0].problem.is_some(), "{address}");
         assert_eq!(decide(&report), Decision::Incomplete);
+    };
+    for answer in answers {
+        let server = Server::new(answer);
+        check(&server.address);
+        assert!(!server.asked().is_empty());
     }
+    check("http://127.0.0.1:1");
 }
 
 #[test]
 fn one_refused_question_hides_no_other() {
     let evil = json!([record("MAL-1", "evil", json!([{"introduced": "0"}]), json!({}))]);
     let good = osv(json!({ "evil": evil, "strange": [] }));
-    let good = good.address.clone();
-    let server = Server::new(move |path, body| {
-        if body.to_string().contains("strange") {
-            return (400, String::new());
+    let address = good.address.clone();
+    let server = Server::responding(move |path, body| {
+        let url = format!("{address}{path}");
+        let body = body.to_string();
+        async move {
+            if body.contains("strange") {
+                return (400, String::new());
+            }
+            let answer = reqwest::Client::new().post(url).body(body).send().await.unwrap();
+            (200, answer.text().await.unwrap())
         }
-        let answer = reqwest_blocking(&format!("{good}{path}"), body);
-        (200, answer)
     });
     let names: Vec<_> = (0..40).map(|index| format!("p{index}")).collect();
     let mut wanted: Vec<_> = names.iter().map(|name| ("npm", name.as_str(), None)).collect();
@@ -320,14 +381,6 @@ fn one_refused_question_hides_no_other() {
     assert_eq!(report.findings[0].title, "The package evil 1.0.0 is known malware");
     let problem = report.lookups[0].problem.as_deref();
     assert_eq!(problem, Some("1 package could not be looked up: the server answered 400 Bad Request"));
-}
-
-/// Asks another server of a test.
-fn reqwest_blocking(address: &str, body: &Value) -> String {
-    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(async {
-        reqwest::Client::new().post(address).body(body.to_string()).send().await.unwrap().text().await.unwrap()
-    })
 }
 
 #[test]
@@ -385,22 +438,20 @@ fn hostile_answers_are_refused() {
 
 #[test]
 fn a_lookup_can_be_stopped() {
-    let server = Server::new(|_, _| {
-        thread::sleep(Duration::from_secs(20));
-        (200, String::new())
+    let stop = Arc::new(AtomicBool::new(false));
+    let received = stop.clone();
+    let server = Server::responding(move |_, _| {
+        // Cancel only once the request has arrived. The server never answers.
+        received.store(true, Ordering::Relaxed);
+        std::future::pending()
     });
-    let start = Instant::now();
-    let stop = AtomicBool::new(false);
     let mut report = report(ItemKind::Skill);
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            thread::sleep(Duration::from_millis(200));
-            stop.store(true, Ordering::Relaxed);
-        });
-        online(&server.address, None).check(&mut report, &Tree::default(), &needs(&[("npm", "a", None)]), &stop);
-    });
+    let start = Instant::now();
+    online(&server.address, None).check(&mut report, &Tree::default(), &needs(&[("npm", "a", None)]), &stop);
+    assert_eq!(server.asked().len(), 1);
+    drop(server);
     assert!(start.elapsed() < Duration::from_secs(5));
-    assert!(report.lookups[0].problem.is_some());
+    assert_eq!(report.lookups[0].problem.as_deref(), Some("the packages could not be looked up: it was stopped"));
 }
 
 #[test]
@@ -467,7 +518,8 @@ fn an_answer_stays_as_long_as_the_content() {
 fn what_is_found_online_also_stops_an_installation() {
     let malware = |id: &str| record(id, "bad", json!([{"introduced": "0"}]), json!({}));
     let records = Arc::new(Mutex::new(json!({"bad": [malware("MAL-1")]})));
-    super::osv::OTHER.set(growing_osv(&records).address).unwrap();
+    let server = growing_osv(&records);
+    super::osv::OTHER.set(Arc::downgrade(&server.address)).unwrap();
     let root = tempfile::tempdir().unwrap();
     let write = |path: &str, package: &str| {
         let folder = root.path().join(path);
@@ -1044,7 +1096,7 @@ fn comparison_with_real_recorders_and_a_local_provider() {
         (200, reply)
     });
     // Keep the live comparison on the HTTP transport used by the app.
-    let builder = ClientBuilder::new().api_key("made-up").base_url(&server.address).max_retries(0);
+    let builder = ClientBuilder::new().api_key("made-up").base_url(server.address.as_ref()).max_retries(0);
     let online = online("http://127.0.0.1:9", Some(Claude::with(builder.build().unwrap())));
     let result = compare_runs(&host, &online, &skill, "Print hello.", |_| {}).unwrap();
     assert_eq!(result.better, skillscanner_api::Better::Neither);

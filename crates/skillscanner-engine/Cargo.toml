@@ -44,6 +44,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+tokio = { version = "1.55.0", features = ["io-util", "net"] }
 
 [lints]
 workspace = true
