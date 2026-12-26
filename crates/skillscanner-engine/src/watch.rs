@@ -22,7 +22,8 @@ use skillscanner_api::{Decision, Error, EventKind, InventoryQuery, Item, ItemCha
 
 use crate::{
     agents::{Content, Discovery, Found, Locations, discover},
-    engine::{Files, Job},
+    engine::{Files, jobs::Job},
+    policy::Policy,
     scan::called_scripts,
     store::Store,
     tree::{MAX_ENTRIES, hex},
@@ -87,7 +88,11 @@ enum Due {
     Paths(BTreeSet<PathBuf>),
 }
 
-pub(crate) fn watch(job: &Job, files: &Files) -> Result<(), Error> {
+pub(crate) fn watch(
+    job: &Job,
+    files: &Files,
+    scan: impl Fn(Vec<Found>, &Policy) -> Vec<ItemReport>,
+) -> Result<(), Error> {
     let (send, receive) = channel();
     let mut eyes = Eyes { watcher: notify::recommended_watcher(send).ok(), roots: BTreeSet::new(), is_blind: false };
     let mut state = State { known: None, missing: BTreeSet::new(), unsaved: None };
@@ -114,7 +119,7 @@ pub(crate) fn watch(job: &Job, files: &Files) -> Result<(), Error> {
         eyes.watch(&locations, &found);
         let loose = eyes.loose_files(&locations, &found, editor_files);
         let items: Vec<PathBuf> = found.iter().filter_map(real).collect();
-        state.look(job, found, &due, |found| job.scan_all(found, &policy));
+        state.look(job, found, &due, |found| scan(found, &policy));
         if job.is_cancelled() {
             return Ok(());
         }

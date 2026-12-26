@@ -25,6 +25,12 @@
   tool and service stay offline. Running these tests on Debian or Ubuntu requires
   `python3-seccomp`.
 
+### Changed
+
+- The engine now manages job limits, cancellation and progress separately
+  from scans, actions, comparisons, evaluations and VM trials. The app,
+  command-line tool and service continue to use API v7.
+
 ### Fixed
 
 - Undo and automatic rollback now check that an installed folder still matches
