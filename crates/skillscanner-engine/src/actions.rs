@@ -231,7 +231,13 @@ pub(crate) fn install(
         }
         _ => tree.check().err().map(|why| format!("It is not installed: {why}")),
     };
-    steps.push(Step::Place { path, new: Path::new(NEW).join(name), inode: None, what: install::describe(&tree) });
+    steps.push(Step::Place {
+        path,
+        new: Path::new(NEW).join(name),
+        inode: None,
+        installed: None,
+        what: install::describe(&tree),
+    });
     let record = Record {
         name: name.to_owned(),
         agents: vec![agent],

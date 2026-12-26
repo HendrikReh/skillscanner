@@ -15,6 +15,11 @@
 
 ### Fixed
 
+- Undo and automatic rollback now check that an installed folder still matches
+  what Skillscanner wrote. This protects edits and replacement folders even
+  when the filesystem reuses a folder's inode number. For older installation
+  records, move the current folder aside before undoing the installation.
+
 - On older Git versions, a repository scan could stop at the first file omitted
   by the download size limit. The scanner now reports that gap and continues
   checking the remaining files without fetching the omitted file.

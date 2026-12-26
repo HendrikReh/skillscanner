@@ -28,7 +28,7 @@ use crate::{
     compare::lines,
     edit::{Change, Undo, edit, take_back},
     policy::Accepted,
-    tree::{Tree, hex, read_file},
+    tree::{Tree, WrittenTree, hex, read_file},
 };
 
 const RECORD: &str = "action.json";
@@ -78,6 +78,9 @@ pub(crate) enum Step {
         path: PathBuf,
         new: PathBuf,
         inode: Option<u64>,
+        /// Earlier records have only the inode, which the filesystem can reuse.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        installed: Option<Installed>,
         what: String,
     },
     Edit {
@@ -96,6 +99,13 @@ pub(crate) enum Step {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         severity: Option<Severity>,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Installed {
+    /// Some filesystems do not report a creation time.
+    created: Option<SystemTime>,
+    tree: WrittenTree,
 }
 
 /// How to get the old text back.
@@ -243,7 +253,7 @@ impl Store {
         });
         let Err(error) = result else { return Ok(record) };
         record.state = ActionState::Unfinished;
-        Err(match self.undo_steps(&record) {
+        Err(match self.undo_steps(&mut record) {
             Ok(()) => {
                 forget(&folder);
                 format!("{error} Nothing was changed.")
@@ -273,10 +283,12 @@ impl Store {
         let folder = self.folder_of(record.id);
         let mut text = None;
         match &mut record.steps[index] {
-            Step::Place { new: name, inode, .. } => {
+            Step::Place { new: name, inode, installed, .. } => {
                 let target = folder.join(name);
-                new.ok_or("there is nothing to install")?.write(&target)?;
-                *inode = Some(self::inode(&target).map_err(|error| error.to_string())?);
+                let tree = new.ok_or("there is nothing to install")?.write(&target)?;
+                let found = fs::symlink_metadata(&target).map_err(|error| in_file(&target, &error))?;
+                *inode = Some(found.ino());
+                *installed = Some(Installed { created: found.created().ok(), tree });
             }
             Step::Edit { file, changes, done, .. } => {
                 let (new, how) = changed(file, changes)?;
@@ -302,11 +314,7 @@ impl Store {
     pub fn undo(&self, id: u64) -> Result<Record, String> {
         let _lock = self.lock()?;
         let mut record = self.record(id)?.ok_or_else(|| format!("There is no action {id}."))?;
-        self.check_undo(&record)?;
-        // If this is interrupted, it is not known how far it came.
-        record.state = ActionState::Unfinished;
-        self.save(&record)?;
-        self.undo_steps(&record)?;
+        self.undo_steps(&mut record)?;
         record.state = ActionState::Undone;
         self.save(&record)?;
         Ok(record)
@@ -321,16 +329,16 @@ impl Store {
         let mut free = HashSet::new();
         for step in record.begun() {
             match step {
-                Step::Place { path, new, inode, .. } => {
-                    if is_there(&folder.join(new)) {
+                Step::Place { path, new, inode, installed, .. } => {
+                    if is_there(&folder.join(new))? {
                         continue;
                     }
-                    if is_there(path) && self::inode(path).ok() != *inode {
-                        return Err(format!("There is something else at {} now. Move it away first.", path.display()));
+                    if is_there(path)? {
+                        check_installed(path, *inode, installed.as_ref())?;
                     }
                     free.insert(path);
                 }
-                Step::TakeAway { path, held, .. } => match (is_there(&folder.join(held)), is_there(path)) {
+                Step::TakeAway { path, held, .. } => match (is_there(&folder.join(held))?, is_there(path)?) {
                     (true, true) if !free.contains(path) => {
                         return Err(format!("There is something new at {}. Move it away first.", path.display()));
                     }
@@ -347,20 +355,33 @@ impl Store {
     }
 
     /// Can be repeated if it was interrupted.
-    fn undo_steps(&self, record: &Record) -> Result<(), String> {
+    fn undo_steps(&self, record: &mut Record) -> Result<(), String> {
         self.check_undo(record)?;
+        if record.state == ActionState::Done {
+            // Validate before marking an explicit undo in progress. A rejected undo changes nothing.
+            record.state = ActionState::Unfinished;
+            self.save(record)?;
+        }
         let folder = self.folder_of(record.id);
-        for step in record.begun() {
+        for (index, step) in record.steps.iter().enumerate().take(record.begun).rev() {
             match step {
-                Step::Place { path, new, .. } => {
+                Step::Place { path, new, inode, installed, .. } => {
                     let new = folder.join(new);
-                    if !is_there(&new) && is_there(path) {
-                        rename(path, &new)?;
+                    if is_there(&new)? {
+                        continue;
+                    }
+                    if is_there(path)? {
+                        take_back_install(path, &new, *inode, installed.as_ref())?;
+                    } else {
+                        // The user moved it aside. There is no staged copy to tell a retry
+                        // that Place is undone, so record that before restoring a backup.
+                        record.begun = index;
+                        self.save(record)?;
                     }
                 }
                 Step::TakeAway { path, held, .. } => {
                     let held = folder.join(held);
-                    if is_there(&held) {
+                    if is_there(&held)? {
                         rename(&held, path)?;
                     }
                 }
@@ -410,9 +431,9 @@ impl Store {
         let mut out = Vec::new();
         for (step, mut shown) in record.begun().zip(Self::shown(record).into_iter().take(record.begun).rev()) {
             shown.kind = match step {
-                Step::TakeAway { held, .. } if !is_there(&folder.join(held)) => continue,
+                Step::TakeAway { held, .. } if !is_there(&folder.join(held))? => continue,
                 Step::TakeAway { .. } => StepKind::PutBack,
-                Step::Place { path, new, .. } if is_there(&folder.join(new)) || !is_there(path) => continue,
+                Step::Place { path, new, .. } if is_there(&folder.join(new))? || !is_there(path)? => continue,
                 Step::Place { .. } => StepKind::TakeAway,
                 Step::Edit { .. } => StepKind::Edit,
                 Step::Accept { .. } => StepKind::Withdraw,
@@ -512,11 +533,39 @@ fn check(steps: &[Step]) -> Result<(), String> {
                 }
                 free.insert(path);
             }
-            Step::Place { path, .. } if is_there(path) && !free.contains(path) => {
+            Step::Place { path, .. } if is_there(path)? && !free.contains(path) => {
                 return Err(format!("There is something at {} in the meantime. Try again.", path.display()));
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+/// Only an intact installation may be moved back and discarded. A missing path is
+/// handled by the caller so the user can always move an unverified folder aside.
+fn check_installed(path: &Path, inode: Option<u64>, installed: Option<&Installed>) -> Result<(), String> {
+    let Some(installed) = installed else {
+        return Err(format!("This older record cannot verify {}. Move it away first.", path.display()));
+    };
+    let found = fs::symlink_metadata(path).map_err(|error| in_file(path, &error))?;
+    if !found.is_dir()
+        || Some(found.ino()) != inode
+        || found.created().ok() != installed.created
+        || Tree::written(path) != installed.tree
+    {
+        return Err(format!("There is something else at {} now. Move it away first.", path.display()));
+    }
+    Ok(())
+}
+
+/// Another program can change the path after check_undo. Verify what actually moved
+/// before allowing forget to remove it. Never overwrite a new arrival when returning it.
+fn take_back_install(path: &Path, new: &Path, inode: Option<u64>, installed: Option<&Installed>) -> Result<(), String> {
+    rename(path, new)?;
+    if check_installed(new, inode, installed).is_err() {
+        rename(new, path).map_err(|error| format!("{error} The folder was kept at {}.", new.display()))?;
+        return Err(format!("{} changed during undo. Move it away first.", path.display()));
     }
     Ok(())
 }
@@ -578,8 +627,14 @@ const fn may_fail() -> Result<(), String> {
 #[cfg(test)]
 use tests::may_fail;
 
-fn is_there(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
+/// Only a missing entry means a step can be skipped. In particular, a permissions
+/// error must not be recorded as if the user moved an installation aside.
+fn is_there(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(in_file(path, &error)),
+    }
 }
 
 fn inode(path: &Path) -> io::Result<u64> {
@@ -776,7 +831,13 @@ mod tests {
                 Step::edit(&root.join("s.json"), vec![set("a"), hook]).unwrap(),
                 Step::take_away(&root.join("other"), 0).unwrap(),
                 Step::take_away(&root.join("old"), 1).unwrap(),
-                Step::Place { path: root.join("old"), new: "new/old".into(), inode: None, what: String::new() },
+                Step::Place {
+                    path: root.join("old"),
+                    new: "new/old".into(),
+                    inode: None,
+                    installed: None,
+                    what: String::new(),
+                },
                 Step::edit(&root.join("created.json"), vec![set("b")]).unwrap(),
             ];
             let store = Store::at(&folder.path().join("data"));
@@ -784,6 +845,10 @@ mod tests {
         }
 
         fn run(&self) -> Result<Record, String> {
+            self.run_with(|| Ok(()))
+        }
+
+        fn run_with(&self, verify: impl Fn() -> Result<(), String>) -> Result<Record, String> {
             let mut new = Tree::default();
             new.push("SKILL.md".into(), b"new".to_vec(), false);
             let record = Record {
@@ -798,7 +863,7 @@ mod tests {
                 steps: self.steps.clone(),
                 begun: 0,
             };
-            self.store.run(record, Some(&new), || Ok(()))
+            self.store.run(record, Some(&new), verify)
         }
 
         /// Spaces next to an entry that was put back may differ.
@@ -891,11 +956,122 @@ mod tests {
         fs::create_dir(&path).unwrap();
         fs::write(path.join("SKILL.md"), "newer").unwrap();
         record.state = ActionState::Unfinished;
-        let error = home.store.undo_steps(&record).unwrap_err();
+        let error = home.store.undo_steps(&mut record).unwrap_err();
         assert!(error.contains("something else at"), "{error}");
         assert_eq!(fs::read_to_string(path.join("SKILL.md")).unwrap(), "newer");
         forget(&home.store.folder_of(1));
         assert!(home.store.folder_of(1).join("held/1/old/SKILL.md").exists());
+    }
+
+    #[test]
+    fn undo_refuses_a_replacement_even_when_the_inode_is_reused() {
+        let home = Home::new();
+        let mut record = home.run().unwrap();
+        let path = home.folder.path().join("agent/old");
+        fs::remove_dir_all(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("SKILL.md"), "replacement").unwrap();
+        // Force the collision independently of how this filesystem allocates inodes.
+        let Step::Place { inode: saved, .. } = &mut record.steps[3] else { panic!() };
+        *saved = Some(inode(&path).unwrap());
+        home.store.save(&record).unwrap();
+        let before = home.now();
+        assert!(home.store.undo(1).unwrap_err().contains("something else at"));
+        assert_eq!(home.now(), before);
+        assert_eq!(home.store.record(1).unwrap().unwrap().state, ActionState::Done);
+        fs::rename(&path, home.folder.path().join("kept")).unwrap();
+        home.store.undo(1).unwrap();
+        assert_eq!(home.now(), home.before);
+    }
+
+    #[test]
+    fn rollback_keeps_edits_and_the_backup_until_the_user_moves_the_folder() {
+        let home = Home::new();
+        let path = home.folder.path().join("agent/old");
+        let error = home
+            .run_with(|| {
+                fs::write(path.join("SKILL.md"), "edited").unwrap();
+                Err("Verification failed.".into())
+            })
+            .unwrap_err();
+        assert!(error.contains("unfinished"), "{error}");
+        assert_eq!(fs::read_to_string(path.join("SKILL.md")).unwrap(), "edited");
+        assert_eq!(fs::read_to_string(home.store.folder_of(1).join("held/1/old/SKILL.md")).unwrap(), "old");
+        assert_eq!(home.store.record(1).unwrap().unwrap().state, ActionState::Unfinished);
+        fs::rename(path, home.folder.path().join("kept")).unwrap();
+        home.store.undo(1).unwrap();
+        assert_eq!(home.now(), home.before);
+    }
+
+    #[test]
+    fn undo_keeps_new_empty_directories() {
+        let home = Home::new();
+        home.run().unwrap();
+        let added = home.folder.path().join("agent/old/empty");
+        fs::create_dir(&added).unwrap();
+        assert!(home.store.undo(1).is_err());
+        assert!(added.is_dir());
+        fs::remove_dir(added).unwrap();
+        home.store.undo(1).unwrap();
+        assert_eq!(home.now(), home.before);
+    }
+
+    #[test]
+    fn a_swap_after_the_undo_check_is_returned_to_the_user() {
+        let home = Home::new();
+        let record = home.run().unwrap();
+        home.store.check_undo(&record).unwrap();
+        let Step::Place { path, new, inode, installed, .. } = &record.steps[3] else { panic!() };
+        let staged = home.store.folder_of(1).join(new);
+        let moved = home.folder.path().join("moved");
+        fs::rename(path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, path).unwrap();
+        assert!(take_back_install(path, &staged, *inode, installed.as_ref()).is_err());
+        assert_eq!(fs::read_link(path).unwrap(), moved);
+        assert!(!is_there(&staged).unwrap());
+        assert!(home.store.folder_of(1).join("held/1/old/SKILL.md").exists());
+    }
+
+    #[test]
+    fn older_installations_can_be_recovered_after_moving_the_folder_aside() {
+        for after in 0.. {
+            let home = Home::new();
+            let mut record = home.run().unwrap();
+            let Step::Place { installed, .. } = &mut record.steps[3] else { panic!() };
+            // Serialize exactly the old form, with no installation evidence.
+            *installed = None;
+            home.store.save(&record).unwrap();
+            let before = home.now();
+            assert!(home.store.undo(1).unwrap_err().contains("Move it away first"));
+            assert_eq!(home.now(), before);
+            let kept = home.folder.path().join("kept");
+            fs::rename(home.folder.path().join("agent/old"), &kept).unwrap();
+            let (result, crashed) = with(Trouble::Crash, after, || home.store.undo(1));
+            if crashed {
+                home.store.undo(1).unwrap();
+            } else {
+                result.unwrap().unwrap();
+            }
+            assert_eq!(home.now(), home.before, "after {after} changes");
+            assert_eq!(fs::read_to_string(kept.join("SKILL.md")).unwrap(), "new");
+            if !crashed {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn an_inaccessible_install_path_is_not_treated_as_missing() {
+        let home = Home::new();
+        let mut record = home.run().unwrap();
+        let Step::Place { path, .. } = &mut record.steps[3] else { panic!() };
+        // A regular file in place of a parent yields NotADirectory, even as root.
+        *path = home.folder.path().join("agent/old/SKILL.md/child");
+        home.store.save(&record).unwrap();
+        let before = home.now();
+        assert!(home.store.undo(1).unwrap_err().contains("SKILL.md/child"));
+        assert_eq!(home.now(), before);
+        assert_eq!(home.store.record(1).unwrap().unwrap().state, ActionState::Done);
     }
 
     #[test]

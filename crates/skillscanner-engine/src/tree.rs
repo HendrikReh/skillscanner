@@ -15,6 +15,7 @@ use std::{
     },
 };
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use skillscanner_api::Gap;
 
@@ -22,6 +23,14 @@ pub(crate) const MAX_FILE_BYTES: u64 = 8 << 20;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 256 << 20;
 pub(crate) const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 32;
+
+/// Evidence from the verification read of a staged installation. The regular scan hash
+/// covers files and links. Counting directory entries also detects new empty folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WrittenTree {
+    hash: String,
+    entries: usize,
+}
 
 #[derive(Default)]
 pub(crate) struct Tree {
@@ -292,7 +301,7 @@ impl Tree {
     }
 
     /// Writes everything into a new folder, and reads it again to be sure.
-    pub fn write(&self, root: &Path) -> Result<(), String> {
+    pub fn write(&self, root: &Path) -> Result<WrittenTree, String> {
         self.check()?;
         fs::create_dir_all(root).map_err(|error| format!("{}: {error}.", root.display()))?;
         // An archive can hold a link and also files behind it.
@@ -319,10 +328,16 @@ impl Tree {
             let link = || std::os::unix::fs::symlink(target, place(path)?);
             link().map_err(|error| format!("{path} could not be written: {error}."))?;
         }
-        if Self::from_dir(root, &AtomicBool::new(false)).hash() != self.hash() {
+        let written = Self::written(root);
+        if written.hash != self.hash() {
             return Err("What was written is not what was checked.".into());
         }
-        Ok(())
+        Ok(written)
+    }
+
+    pub fn written(root: &Path) -> WrittenTree {
+        let tree = Self::from_dir(root, &AtomicBool::new(false));
+        WrittenTree { hash: tree.hash(), entries: tree.entries }
     }
 
     pub fn hash(&self) -> String {
