@@ -180,6 +180,29 @@ fn filters_and_search_narrow_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_component_map_is_only_in_plugin_reports(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::with_home(cx, home.path());
+    select(&mut test, View::Installed, "notes");
+    test.act(|window, _| assert!(window.try_find("parts-Script").is_none()));
+
+    let picked = home.path().join("picked");
+    test.act(|window, cx| window.press("cmd-o", cx));
+    test.act(|window, cx| window.click("choose", cx));
+    put(
+        &picked,
+        &[("tool/go.sh", "echo hi"), ("tool/a.sh", "echo a"), ("tool/b.sh", "echo b"), ("tool/c.sh", "echo c")],
+    );
+    test.cx.simulate_path_prompt_response(|_| Some(vec![picked]));
+    test.wait();
+    test.act(|window, cx| window.click("scan-folders", cx));
+    test.act(|window, cx| window.click(("row", 0usize), cx));
+    let report = test.report(View::Folders);
+    assert_eq!(report.items[0].plugin_map.as_ref().unwrap().parts.len(), 5);
+    test.act(|window, _| assert!(window.try_find("parts-Script").is_some()));
+}
+
+#[gpui_kit::test]
 fn picked_folders_are_scanned_and_can_be_kept(cx: &mut TestAppContext) {
     let home = home();
     let picked = home.path().join("picked");

@@ -283,6 +283,91 @@ fn installed_items_and_jobs() {
 
 /// A marketplace can add hooks to a plugin whose own folder looks harmless.
 #[test]
+fn plugin_map_links_starts_to_local_code_without_copying_commands() {
+    use skillscanner_api::PluginPartKind::*;
+
+    let plugin = folder(&[
+        (".claude-plugin/plugin.json", br#"{"name":"tool","commands":"./tasks","agents":["./custom/helper.md"]}"#),
+        ("skills/notes/SKILL.md", SKILL.as_bytes()),
+        ("tasks/note.md", b"Make notes."),
+        ("custom/helper.md", b"Help."),
+        ("hooks/hooks.json", br#"{"hooks":{"Stop":[{"hooks":[{"command":"sh scripts/start.sh"}]}]}}"#),
+        (
+            ".mcp.json",
+            br#"{"mcpServers":{
+            "test\u202edb":{"command":"node","args":["server.js","private-value"],"disabled":true,
+                "env":{"TOKEN":"private-token"}},
+            "service":{"url":"https://host.example/private-address"}
+        }}"#,
+        ),
+        ("scripts/start.sh", b"python scripts/notes.py\n"),
+        ("scripts/notes.py", b"print('hello')\n"),
+        ("server.js", b"console.log('ok')\n"),
+        ("bin/helper", b"\x7fELF\x00\x01"),
+        ("requirements.txt", b"example==1.0\n"),
+        ("README.md", b"About this plugin."),
+    ]);
+    let item = scan(plugin.path());
+    let map = item.plugin_map.as_ref().unwrap();
+    assert!(!map.limited);
+    let get = |kind| map.parts.iter().find(|p| p.kind == kind).unwrap();
+    assert_eq!(get(Skill).location.path, "skills/notes/SKILL.md");
+    assert_eq!(get(Command).location.path, "tasks/note.md");
+    assert_eq!(get(Subagent).location.path, "custom/helper.md");
+    assert_eq!(get(Hook).name.as_deref(), Some("Stop"));
+    assert_eq!(get(Hook).enabled, Some(true));
+    assert_eq!(get(Hook).references, ["scripts/start.sh"]);
+    let script = map.parts.iter().find(|p| p.location.path == "scripts/start.sh").unwrap();
+    assert_eq!(script.references, ["scripts/notes.py"]);
+    assert_eq!(get(McpServer).name.as_deref(), Some("test[U+202E]db"));
+    assert_eq!(get(McpServer).enabled, Some(false));
+    assert_eq!(get(McpServer).references, ["server.js"]);
+    assert_eq!(get(RemoteMcpServer).name.as_deref(), Some("service"));
+    assert_eq!(get(Binary).location.path, "bin/helper");
+    assert_eq!(get(DependencyFile).location.path, "requirements.txt");
+    assert_eq!(map.parts.len(), 11);
+    assert!(!serde_json::to_string(map).unwrap().contains("private-"));
+    let mut json = serde_json::to_value(&item).unwrap();
+    assert_eq!(serde_json::from_value::<ItemReport>(json.clone()).unwrap(), item);
+    json.as_object_mut().unwrap().remove("plugin_map");
+    let old: ItemReport = serde_json::from_value(json.clone()).unwrap();
+    assert!(old.plugin_map.is_none());
+    assert_eq!(serde_json::to_value(old).unwrap(), json);
+    assert!(scan(folder(&[("SKILL.md", SKILL.as_bytes())]).path()).plugin_map.is_none());
+}
+
+#[test]
+fn plugin_map_only_marks_references_limited_when_one_was_omitted() {
+    let dir = folder(&[(".claude-plugin/plugin.json", b"{}")]);
+    let mut script = String::new();
+    for i in 0..6 {
+        fs::write(dir.path().join(format!("{i}.py")), "pass\n").unwrap();
+        script.push_str(&format!("python {i}.py\n"));
+        if i >= 4 {
+            fs::write(dir.path().join("start.sh"), &script).unwrap();
+            let map = scan(dir.path()).plugin_map.unwrap();
+            let start = map.parts.iter().find(|p| p.location.path == "start.sh").unwrap();
+            assert_eq!(start.references, ["0.py", "1.py", "2.py", "3.py", "4.py"]);
+            assert_eq!(map.limited, i == 5);
+        }
+    }
+}
+
+#[test]
+fn plugin_map_limits_do_not_reduce_coverage() {
+    let dir = folder(&[(".claude-plugin/plugin.json", b"{}")]);
+    for i in 0..301 {
+        fs::write(dir.path().join(format!("part{i}.py")), "pass\n").unwrap();
+    }
+    let item = scan(dir.path());
+    let map = item.plugin_map.unwrap();
+    assert!(map.limited);
+    assert_eq!(map.parts.len(), 300);
+    assert_eq!(item.coverage.analysed, 302);
+    assert!(item.coverage.is_complete());
+}
+
+#[test]
 fn hooks_from_the_marketplace_count_for_the_plugin() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join(".claude/plugins");

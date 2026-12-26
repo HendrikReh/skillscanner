@@ -53,7 +53,7 @@ fn file(path: &str, data: &[u8]) -> TestCaseResult {
     let mut tree = Tree::default();
     tree.push(path.into(), data.to_vec(), false);
     let components = Components::of_tree(&tree, true, &[]);
-    let report = analyse::analyse(&tree, components, false, &AtomicBool::new(false));
+    let report = analyse::analyse(&tree, components, false, true, &AtomicBool::new(false));
     prop_assert!(report.coverage.files >= 1, "input missing from coverage");
     if let Ok(text) = std::str::from_utf8(data) {
         if path == "SKILL.md" {

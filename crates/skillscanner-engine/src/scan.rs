@@ -120,11 +120,12 @@ pub(crate) fn report(
     let files = tree.hash();
     hash.update(&files);
     components.hash(&mut hash);
-    let analysis = analyse::analyse(tree, components, referenced, cancel);
+    let analysis = analyse::analyse(tree, components, referenced, item.kind == ItemKind::Plugin, cancel);
     let mut report = ItemReport {
         decision: Decision::Incomplete,
         item,
         abilities: analysis.abilities,
+        plugin_map: analysis.plugin_map,
         findings: analysis.findings,
         coverage: analysis.coverage,
         lookups: Vec::new(),

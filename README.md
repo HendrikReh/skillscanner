@@ -226,6 +226,15 @@ quarantine, switch off or approve an item, show how good it is, check it online,
 (for a source install, build the [helper](#try-it-in-a-virtual-machine) first). While the app is open, it tells you
 when an installed item changes.
 
+**Plugin components** groups the parts the scanner recognized, including skills, commands, subagents,
+hooks, servers, scripts, compiled programs and dependency files. A path under a hook shows where it is
+defined. An indented arrow points to a local file the scanner could trace directly from that component.
+For example, a hook in `hooks/hooks.json` can point to `scripts/start.sh`. Expand a group to see more entries.
+
+The map shows up to 300 parts and five direct references per part. A note tells you when it reaches a limit.
+These display limits do not change the scan. Check the coverage section for files the scanner could not
+analyze. The same map is available as `plugin_map` in JSON plugin reports. Older reports can omit it.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/assets/screens/quarantine-dark.png">
   <img alt="A dialog named Quarantine release-notes. It shows the line that it adds to the settings and the folder that it takes away, with the buttons Cancel and Quarantine." src="site/assets/screens/quarantine-light.png">

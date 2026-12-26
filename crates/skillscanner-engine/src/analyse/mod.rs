@@ -6,6 +6,7 @@ mod code;
 mod hidden;
 mod instructions;
 mod needs;
+mod plugin;
 mod structure;
 mod supply;
 mod units;
@@ -22,7 +23,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use skillscanner_api::{Ability, Check, Coverage, Finding, Gap, Severity};
+use skillscanner_api::{Ability, Check, Coverage, Finding, Gap, PluginMap, Severity};
 
 use crate::{
     components::Components,
@@ -41,12 +42,20 @@ pub(crate) struct Analysis {
     pub abilities: Vec<Ability>,
     pub coverage: Coverage,
     pub needs: Needs,
+    pub plugin_map: Option<PluginMap>,
 }
 
 /// `referenced`: the files are scripts that a settings entry calls, not files of the item itself.
-pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool, cancel: &AtomicBool) -> Analysis {
+pub(crate) fn analyse(
+    tree: &Tree,
+    components: Components,
+    referenced: bool,
+    is_plugin: bool,
+    cancel: &AtomicBool,
+) -> Analysis {
     let mut findings = components.findings;
     let mut about_files = Vec::new();
+    let mut parts = Vec::new();
     let gaps = tree.gaps.iter().chain(&tree.stopped).chain(&components.gaps).cloned().collect();
     let mut coverage = Coverage { gaps, ..Coverage::default() };
     let mut texts = Vec::new();
@@ -55,6 +64,9 @@ pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool, can
     for file in &tree.files {
         about_files.extend(hidden::path(&file.path));
         let kind = structure::classify(file);
+        if is_plugin && let Some(part) = plugin::file(file, &kind, &components.pages) {
+            parts.push((part, file.path.as_str()));
+        }
         if !referenced {
             about_files.extend(structure::disguise(file, &kind));
         }
@@ -77,6 +89,7 @@ pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool, can
     }
     findings.extend(grouped(about_files));
     let followed = behaviour::follow(tree, &texts, &components.starts, cancel);
+    let plugin_map = is_plugin.then(|| plugin::build(&components.starts, parts, &followed));
     let mut about_text = Vec::new();
     for (file, text) in &texts {
         let role = units::role(&file.path, texts.len() == 1);
@@ -120,7 +133,7 @@ pub(crate) fn analyse(tree: &Tree, components: Components, referenced: bool, can
 
     coverage.files = coverage.analysed + coverage.identified + coverage.gaps.iter().map(|gap| gap.files).sum::<usize>();
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.confidence.cmp(&a.confidence)));
-    Analysis { findings, abilities, coverage, needs: supply.needs }
+    Analysis { findings, abilities, coverage, needs: supply.needs, plugin_map }
 }
 
 /// Checks a text that agents read, but that is in no file, such as the description of a tool.

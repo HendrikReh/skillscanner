@@ -4,6 +4,11 @@
 
 ### Added
 
+- Plugin reports in the desktop app group recognized components by type and
+  show where each is defined. Hooks and servers show their enabled state.
+  Indented paths link components to local files they reference. JSON reports
+  include the same information in the optional `plugin_map` field.
+
 - Linux CI now runs the workspace tests, including checks that the command-line
   tool and service stay offline. Running these tests on Debian or Ubuntu requires
   `python3-seccomp`.

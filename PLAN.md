@@ -342,7 +342,7 @@ The CLI covers installed items since M1 and remote repositories since M2.
 
 **What it can and cannot say after M3.** It reads instructions, code in shell, Python and JavaScript or TypeScript, and lists of packages, next to everything from M1. It does not read other languages in depth, compiled programs, the packages themselves, or an editor extension's own code; an item with such parts is `incomplete`, never `pass`. Signatures of known malware were moved out of M3.
 
-**What the app can do after M4.** Installed, Remote, Folders (with the scan dialog) and Compare; the report opens beside each list. Since M5, the report has buttons that install, quarantine, switch off and approve, and Activity shows what happened. Still missing: a map of a plugin's parts in the report, and a signed app bundle.
+**What the app can do after M4.** Installed, Remote, Folders (with the scan dialog) and Compare; the report opens beside each list. Since M5, the report has buttons that install, quarantine, switch off and approve, and Activity shows what happened. The app is now signed and notarized. Plugin reports also show recognized components and direct references to local files.
 
 **The service.** The app starts it, and it ends one minute after the last client has left. Whoever calls must be the same user. After an update it makes room for the new version, and also when someone deleted its socket. A service that the app starts does not see variables that only a terminal sets, such as `CODEX_HOME`; `locations` in the config file does the same for every client.
 

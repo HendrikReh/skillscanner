@@ -1367,6 +1367,17 @@
             "$ref": "#/$defs/Ability"
           }
         },
+        "plugin_map": {
+          "description": "Recognised plugin parts. Older reports and other kinds of items omit this field.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginMap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "findings": {
           "type": "array",
           "items": {
@@ -1483,6 +1494,83 @@
       },
       "required": [
         "path"
+      ]
+    },
+    "PluginMap": {
+      "type": "object",
+      "properties": {
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginPart"
+          }
+        },
+        "limited": {
+          "description": "The display limit omitted some parts or references. Scan coverage is separate.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "parts",
+        "limited"
+      ]
+    },
+    "PluginPart": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PluginPartKind"
+        },
+        "location": {
+          "$ref": "#/$defs/Location"
+        },
+        "name": {
+          "description": "Event or service name, never the command or its environment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether a start is enabled. Files have no switch.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "references": {
+          "description": "Local files directly referenced by this part, as resolved during analysis.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "location",
+        "references"
+      ]
+    },
+    "PluginPartKind": {
+      "type": "string",
+      "enum": [
+        "hook",
+        "mcp_server",
+        "remote_mcp_server",
+        "mcp_bundle",
+        "language_server",
+        "monitor",
+        "background",
+        "helper",
+        "module",
+        "inline_command",
+        "skill",
+        "command",
+        "subagent",
+        "script",
+        "binary",
+        "dependency_file"
       ]
     },
     "Finding": {

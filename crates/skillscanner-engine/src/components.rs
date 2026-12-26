@@ -5,7 +5,7 @@
 
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     sync::LazyLock,
 };
@@ -13,7 +13,7 @@ use std::{
 use regex::Regex;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
-use skillscanner_api::{Ability, AbilityKind, Confidence, Finding, Gap, Location, Severity};
+use skillscanner_api::{Ability, AbilityKind, Confidence, Finding, Gap, Location, PluginPartKind, Severity};
 
 use crate::{
     edit::Key,
@@ -26,6 +26,8 @@ use crate::{
 #[derive(Clone, Default)]
 pub(crate) struct Components {
     pub starts: Vec<Start>,
+    /// Instruction files recognised by the parser, including custom manifest paths.
+    pub pages: HashMap<String, PluginPartKind>,
     pub grants: Vec<Grant>,
     pub findings: Vec<Finding>,
     pub gaps: Vec<Gap>,
@@ -204,15 +206,29 @@ impl Components {
         for file in &tree.files {
             let (folder, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
             let in_folder = |wanted| folder.split('/').any(|part| part == wanted);
-            let is_declared = file.path.match_indices('/').any(|(end, _)| parser.commands.contains(&file.path[..end]))
-                || parser.commands.contains(&file.path);
+            let declared = parser
+                .declared_pages
+                .get(&file.path)
+                .or_else(|| {
+                    file.path.rmatch_indices('/').find_map(|(end, _)| parser.declared_pages.get(&file.path[..end]))
+                })
+                .copied();
             parser.git(file, folder, name);
             let is_skill = name.eq_ignore_ascii_case("SKILL.md");
-            let is_command = name.ends_with(".md") && (is_declared || in_folder("commands") || in_folder("prompts"));
+            let is_command =
+                name.ends_with(".md") && (declared.is_some() || in_folder("commands") || in_folder("prompts"));
             let is_agent = name.ends_with(".md") && in_folder("agents");
             if let Ok(text) = std::str::from_utf8(&file.data)
                 && (is_skill || is_command || is_agent || (tree.files.len() == 1 && name.ends_with(".md")))
             {
+                let kind = if is_skill {
+                    PluginPartKind::Skill
+                } else if is_agent {
+                    PluginPartKind::Subagent
+                } else {
+                    declared.unwrap_or(PluginPartKind::Command)
+                };
+                parser.out.pages.insert(file.path.clone(), kind);
                 parser.instructions(&file.path, text, !is_agent);
             }
         }
@@ -235,6 +251,7 @@ impl Components {
 
     pub fn merge(&mut self, other: Self) {
         self.starts.extend(other.starts);
+        self.pages.extend(other.pages);
         self.grants.extend(other.grants);
         self.findings.extend(other.findings);
         self.gaps.extend(other.gaps);
@@ -397,8 +414,8 @@ fn strings<'v>(value: &'v Value, depth: usize, found: &mut impl FnMut(&'v str)) 
 struct Parser<'a> {
     tree: &'a Tree,
     read: HashSet<String>,
-    /// Files and folders that a manifest declares as commands.
-    commands: HashSet<String>,
+    /// Files and folders that a manifest declares as commands or agents.
+    declared_pages: HashMap<String, PluginPartKind>,
     is_full: bool,
     searches: Cell<usize>,
     out: Components,
@@ -409,7 +426,7 @@ impl<'a> Parser<'a> {
         Self {
             tree,
             read: HashSet::new(),
-            commands: HashSet::new(),
+            declared_pages: HashMap::new(),
             is_full: false,
             searches: Cell::new(0),
             out: Components::default(),
@@ -479,12 +496,13 @@ impl<'a> Parser<'a> {
         self.declared(root, path, text, &value["lspServers"], Self::language_servers);
         self.declared(root, path, text, &value["monitors"], Self::monitors);
         self.declared(root, path, text, &experimental["monitors"], Self::monitors);
-        for key in ["commands", "agents"] {
+        for (key, kind) in [("commands", PluginPartKind::Command), ("agents", PluginPartKind::Subagent)] {
             let one = value[key].as_str();
             let list = value[key].as_array().into_iter().flatten().filter_map(Value::as_str);
             let named = value[key].as_object().into_iter().flat_map(Map::values).filter_map(|c| c["source"].as_str());
             for target in one.into_iter().chain(list).chain(named) {
-                self.commands.insert(format!("{root}{}", target.trim_start_matches("./").trim_end_matches('/')));
+                let path = format!("{root}{}", target.trim_start_matches("./").trim_end_matches('/'));
+                self.declared_pages.insert(path, kind);
             }
         }
         for command in value["commands"].as_object().into_iter().flat_map(Map::values) {

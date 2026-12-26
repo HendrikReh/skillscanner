@@ -34,7 +34,7 @@ pub(super) struct Unit<'a> {
     pub started_by: Option<usize>,
     pub out: Behaviour,
     /// Other units that this one runs or loads.
-    leads_to: Vec<usize>,
+    pub(super) leads_to: Vec<usize>,
     /// Files that it runs but that are not part of the item.
     missing: Vec<Use>,
 }

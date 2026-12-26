@@ -1,6 +1,11 @@
 //! Everything the scanner found out about one item.
 
-use std::{collections::HashSet, path::Path, rc::Rc, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui_kit::{
     component::{
@@ -15,8 +20,8 @@ use gpui_kit::{
     *,
 };
 use skillscanner_api::{
-    ActionKind, Benefit, Decision, Evaluation, EvaluationRequest, Finding, Item, ItemKind, ItemReport, Lookup, Report,
-    Rule, ScanRequest, Severity, Source, Trial, TrialRequest, visible,
+    ActionKind, Benefit, Decision, Evaluation, EvaluationRequest, Finding, Item, ItemKind, ItemReport, Lookup,
+    PluginMap, PluginPartKind, Report, Rule, ScanRequest, Severity, Source, Trial, TrialRequest, visible,
 };
 
 use crate::{
@@ -222,6 +227,46 @@ impl ReportPane {
         out
     }
 
+    fn plugin_map(&self, map: &PluginMap, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut groups = BTreeMap::new();
+        for part in &map.parts {
+            groups.entry(part.kind).or_insert_with(Vec::new).push(part);
+        }
+        let mut panel = ui::panel(cx).child(ui::section("Plugin components"));
+        if map.parts.is_empty() {
+            panel = panel.child(ui::note("No plugin components were identified.", cx));
+        }
+        for (kind, parts) in groups {
+            let key = format!("parts-{kind:?}");
+            let heading = count(parts.len(), part_label(kind));
+            let rows = self.folded(&key, &parts, 3, cx, |part, cx| {
+                let mut row = v_flex().min_w_0();
+                let mut label = part.name.as_deref().map(visible).unwrap_or_default();
+                if let Some(enabled) = part.enabled {
+                    if !label.is_empty() {
+                        label.push_str(" · ");
+                    }
+                    label.push_str(if enabled { "Enabled" } else { "Disabled" });
+                }
+                if !label.is_empty() {
+                    row = row.child(div().text_sm().child(label));
+                }
+                row.child(ui::note(self.paths.location(&part.location), cx).text_xs()).children(
+                    part.references
+                        .iter()
+                        .map(|path| ui::note(format!("↳ {}", self.paths.short(path)), cx).text_xs().pl_3()),
+                )
+            });
+            panel = panel.child(
+                v_flex().gap_1().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(heading)).child(rows),
+            );
+        }
+        if map.limited {
+            panel = panel.child(ui::note("Some components or references were left out of this view.", cx));
+        }
+        panel.id("plugin-map")
+    }
+
     fn finding(&self, index: usize, finding: &Finding, cx: &mut Context<Self>) -> Div {
         let key = SharedString::from(format!("rule-{index}-{}", finding.rule));
         let rule = self.rules.iter().find(|rule| rule.id == finding.rule).filter(|_| self.open.contains(&key));
@@ -400,7 +445,30 @@ impl Render for ReportPane {
                     |(index, finding), cx| self.finding(*index, finding, cx),
                 ))
             })
+            .children(report.plugin_map.as_ref().map(|map| self.plugin_map(map, cx)))
             .child(self.coverage(report, cx))
+    }
+}
+
+fn part_label(kind: PluginPartKind) -> &'static str {
+    use PluginPartKind::*;
+    match kind {
+        Hook => "hook",
+        McpServer => "MCP server",
+        RemoteMcpServer => "remote MCP server",
+        McpBundle => "MCP bundle",
+        LanguageServer => "language server",
+        Monitor => "monitor",
+        Background => "background program",
+        Helper => "helper",
+        Module => "module",
+        InlineCommand => "inline command",
+        Skill => "skill",
+        Command => "command",
+        Subagent => "subagent",
+        Script => "script",
+        Binary => "compiled program",
+        DependencyFile => "dependency file",
     }
 }
 

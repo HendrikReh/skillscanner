@@ -655,6 +655,9 @@ pub struct ItemReport {
     pub decision: Decision,
     /// What the item can do, whether or not that is a concern.
     pub abilities: Vec<Ability>,
+    /// Recognised plugin parts. Older reports and other kinds of items omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_map: Option<PluginMap>,
     pub findings: Vec<Finding>,
     pub coverage: Coverage,
     /// The online checks that were asked for. The other checks never leave the computer.
@@ -663,6 +666,46 @@ pub struct ItemReport {
     pub content_hash: String,
     /// The user accepted findings of this item, but its content has changed since.
     pub acceptance_expired: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginMap {
+    pub parts: Vec<PluginPart>,
+    /// The display limit omitted some parts or references. Scan coverage is separate.
+    pub limited: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginPart {
+    pub kind: PluginPartKind,
+    pub location: Location,
+    /// Event or service name, never the command or its environment.
+    pub name: Option<String>,
+    /// Whether a start is enabled. Files have no switch.
+    pub enabled: Option<bool>,
+    /// Local files directly referenced by this part, as resolved during analysis.
+    pub references: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginPartKind {
+    Hook,
+    McpServer,
+    RemoteMcpServer,
+    McpBundle,
+    LanguageServer,
+    Monitor,
+    Background,
+    Helper,
+    Module,
+    InlineCommand,
+    Skill,
+    Command,
+    Subagent,
+    Script,
+    Binary,
+    DependencyFile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

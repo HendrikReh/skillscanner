@@ -341,6 +341,7 @@ mod tests {
         let items = items.into_iter().map(|(item, hash)| ItemReport {
             item,
             decision: Decision::Pass,
+            plugin_map: None,
             abilities: Vec::new(),
             findings: Vec::new(),
             content_hash: hash.into(),

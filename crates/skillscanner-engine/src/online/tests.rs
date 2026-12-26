@@ -173,6 +173,7 @@ fn report(kind: ItemKind) -> ItemReport {
     ItemReport {
         item,
         decision: Decision::Pass,
+        plugin_map: None,
         abilities: Vec::new(),
         findings: Vec::new(),
         coverage: Coverage::default(),
