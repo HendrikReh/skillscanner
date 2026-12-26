@@ -1,6 +1,8 @@
-//! Proves that the program leaves the network alone. macOS kills it at the first attempt to use it, so
-//! even an attempt whose failure is hidden would be seen.
-#![cfg(target_os = "macos")]
+//! Exercise the offline guarantee for the command-line client and its child processes.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+
+#[path = "../../../tools/test_support/sandbox.rs"]
+mod sandbox;
 
 use std::{
     fs,
@@ -10,13 +12,9 @@ use std::{
     process::{Child, Command, Output, Stdio},
 };
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use skillscanner_api::data_folder;
 use tempfile::TempDir;
-
-/// Also counts for all programs that it starts, such as git.
-const NO_NETWORK: &str = "(version 1)(allow default)(deny network* (with send-signal SIGKILL))";
-const KILLED: Option<i32> = Some(9);
 
 fn home() -> TempDir {
     let home = tempfile::tempdir_in("/tmp").unwrap();
@@ -41,17 +39,15 @@ fn home() -> TempDir {
     home
 }
 
-fn command(program: &str, home: &Path, rules: &str) -> Command {
-    let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args(["-p", rules, program]).current_dir(home).env_clear().env("HOME", home).env("PATH", "/usr/bin:/bin");
-    // Otherwise the review would stop before it needs the network.
-    command.env("ANTHROPIC_API_KEY", "made-up");
+fn command(program: &str, home: &Path) -> Command {
+    let mut command = sandbox::command(program, home, None);
+    command.current_dir(home);
     command
 }
 
 /// The exit code or the signal that ended it, and everything it wrote.
 fn run(home: &TempDir, args: &[&str], input: &str) -> (Option<i32>, Option<i32>, String) {
-    let mut command = command(env!("CARGO_BIN_EXE_skillscanner"), home.path(), NO_NETWORK);
+    let mut command = command(env!("CARGO_BIN_EXE_skillscanner"), home.path());
     let command = command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
     child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
@@ -130,7 +126,7 @@ fn local_work_makes_no_network_calls() {
 #[test]
 fn a_watch_makes_no_network_calls() {
     let home = home();
-    let mut command = command(env!("CARGO_BIN_EXE_skillscanner"), home.path(), NO_NETWORK);
+    let mut command = command(env!("CARGO_BIN_EXE_skillscanner"), home.path());
     let mut child = command.args(["watch"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     first_line(&mut child, "Watching");
     fs::create_dir_all(home.path().join(".claude/skills/late")).unwrap();
@@ -143,7 +139,7 @@ fn a_watch_makes_no_network_calls() {
 }
 
 /// This computer seems to be ready for trials, because the files for it are there.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn a_comparison_and_a_download_need_the_network() {
     let home = home();
@@ -153,7 +149,7 @@ fn a_comparison_and_a_download_need_the_network() {
     fs::write(home.path().join("bin/skillscanner-vm"), "").unwrap();
     let program = program.to_str().unwrap();
     let run = |args: &[&str]| {
-        let Output { status, stdout, stderr } = command(program, home.path(), NO_NETWORK).args(args).output().unwrap();
+        let Output { status, stdout, stderr } = command(program, home.path()).args(args).output().unwrap();
         (status.code(), status.signal(), String::from_utf8([stdout, stderr].concat()).unwrap())
     };
     let check = |args: &[&str]| {
@@ -161,7 +157,7 @@ fn a_comparison_and_a_download_need_the_network() {
         assert_eq!((code, signal), (Some(2), None), "{args:?}: {text}");
         assert!(text.contains("offline"), "{args:?}: {text}");
         // Shows that this test would notice something.
-        assert_eq!(run(args).1, KILLED, "{args:?}");
+        assert_eq!(run(args).1, Some(sandbox::SIGNAL), "{args:?}");
     };
     check(&["vm", "prepare", "--yes"]);
     let folder = data_folder(home.path()).join("vm");
@@ -200,7 +196,10 @@ fn the_proof_can_fail() {
     for args in REMOTE {
         let (_, signal, text) = run(&home, args, "");
         // Git runs on its own, so it dies alone.
-        assert!(signal == KILLED || text.contains("died of signal 9"), "{args:?}: {signal:?} {text}");
+        assert!(
+            signal == Some(sandbox::SIGNAL) || text.contains(&format!("died of signal {}", sandbox::SIGNAL)),
+            "{args:?}: {signal:?} {text}"
+        );
     }
 }
 

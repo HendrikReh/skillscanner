@@ -167,8 +167,9 @@ marked incomplete. Sign in first:
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
-[A test](crates/skillscanner-cli/tests/offline.rs) runs every command in a sandbox that kills the program at its first
-attempt to use the network.
+The [CLI](crates/skillscanner-cli/tests/offline.rs) and [service](crates/skillscannerd/tests/offline.rs)
+tests run local operations under a network restriction. They also request online checks to verify that the
+restriction catches network attempts, including those made by Git.
 
 ### Your own folders and rules
 
@@ -237,14 +238,19 @@ of your own user, and ends a minute after you close the app.
 
 ## Use it on another system
 
-Skillscanner was written and tested on one kind of system, a Mac with Apple silicon, for the agents Claude Code, Codex,
-Gemini CLI, Antigravity and Hermes. Nothing in it belongs to one person's computer. All paths start at your home folder.
+Skillscanner was developed on a Mac with Apple silicon for Claude Code, Codex, Gemini CLI, Antigravity and Hermes.
+All paths start at your home folder.
 
 **Another Mac, or folders in other places.** Change no code. Name your folders in
 [`config.yaml`](#your-own-folders-and-rules).
 
-**Linux.** The compiler accepts the engine, the command-line tool, the service and the app for Linux (x86-64), but nobody
-has built or run them there yet. These parts are made for macOS:
+**Linux.** The engine, command-line tool and service have been tested on Debian 12 (arm64).
+The [CI workflow](.github/workflows/ci.yml) also runs the root workspace tests on Ubuntu (x86-64).
+The desktop app has its own workspace and remains untested on Linux. VM trials require an Apple silicon Mac.
+
+To run the tests on Debian or Ubuntu with stable Rust, Git and a C build toolchain installed,
+install `python3-seccomp` for `/usr/bin/python3` and run `cargo test --locked --workspace` as a regular user.
+Only the tests need the Python package. On machines with limited memory, add `-j 2` to limit parallel builds.
 
 | Part | On a Mac | On Linux |
 | --- | --- | --- |
@@ -256,9 +262,9 @@ has built or run them there yet. These parts are made for macOS:
 | Rules for saved logins | Keychain, browsers in `Application Support`, Chrome and Firefox on Linux | Add GNOME Keyring, KWallet and other browsers to [`analyse/code/secrets.rs`](crates/skillscanner-engine/src/analyse/code/secrets.rs) |
 | App | ⌘ shortcuts, "Show in Finder", the font Menlo | Change them in [`window.rs`](app/src/window.rs), [`report.rs`](app/src/report.rs) and [`ui.rs`](app/src/ui.rs) |
 | Trials in a virtual machine | Apple's Virtualization framework, Apple silicon only | Write another `main` for [`skillscanner-vm`](crates/skillscanner-vm), for example with KVM, that gives up its rights in its own way. On other processors, pin packages for them with [`pin.py`](crates/skillscanner-engine/guest/pin.py). Until then, `try` says that it is not possible |
-| Proof of offline mode | `sandbox-exec` | The [two](crates/skillscanner-cli/tests/offline.rs) [tests](crates/skillscannerd/tests/offline.rs) are skipped. They need another sandbox. |
+| Offline tests | `sandbox-exec` | [Seccomp](tools/test_support/no_network.py) stops processes that try to open a non-Unix socket. Local Unix sockets remain available for the service. |
 
-Without the changes to the rules, Skillscanner should work but would miss these places. Start with `cargo test --workspace`.
+The scanner can miss Linux-specific startup entries and saved logins in the locations listed above.
 
 **Windows.** It does not compile there. Reading and writing files, quarantine and the service rely on Unix permissions,
 owners, links, process groups and sockets. That concerns `tree.rs`, `store.rs`, `git.rs`, `watch.rs` and

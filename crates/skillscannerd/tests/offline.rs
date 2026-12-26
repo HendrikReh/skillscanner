@@ -1,13 +1,15 @@
-//! Proves that the service leaves the network alone. macOS kills it at the first attempt to use
-//! anything but its own socket.
-#![cfg(target_os = "macos")]
+//! Exercise the offline guarantee for the local service and its child processes.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+
+#[path = "../../../tools/test_support/sandbox.rs"]
+mod sandbox;
 
 use std::{
     fs,
     io::{BufRead as _, BufReader},
     os::unix::{fs::DirBuilderExt as _, process::ExitStatusExt as _},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     time::Duration,
 };
 
@@ -28,15 +30,8 @@ impl Drop for Running {
 }
 
 fn start(home: &Path, socket: &Path, arguments: &[&str]) -> (Running, Service) {
-    // The system looks up names with a socket of its own, which is not in the list.
-    let rules = format!(
-        "(version 1)(allow default)(deny network* (with send-signal SIGKILL))\
-         (allow network* (literal \"{}\"))",
-        socket.display()
-    );
-    let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args(["-p", &rules, env!("CARGO_BIN_EXE_skillscannerd"), "--socket"]).arg(socket).args(arguments);
-    command.env_clear().env("HOME", home).env("PATH", "/usr/bin:/bin").env("ANTHROPIC_API_KEY", "made-up");
+    let mut command = sandbox::command(env!("CARGO_BIN_EXE_skillscannerd"), home, Some(socket));
+    command.arg("--socket").arg(socket).args(arguments);
     let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stderr.as_mut().unwrap()).read_line(&mut line).unwrap();
@@ -120,7 +115,7 @@ fn the_service_makes_no_network_calls() {
             // Shows that this test would notice something.
             let end = finish(&service, service.start_scan(online(&local, OnlineCheck::Packages)));
             assert!(matches!(end, Err(Error::Service(_))), "{end:?}");
-            assert_eq!(running.0.wait().unwrap().signal(), Some(9));
+            assert_eq!(running.0.wait().unwrap().signal(), Some(sandbox::SIGNAL));
         }
     }
 }

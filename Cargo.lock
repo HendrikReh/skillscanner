@@ -1891,6 +1891,7 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "rustix",
  "serde",
  "serde_json",
  "skillscanner-api",

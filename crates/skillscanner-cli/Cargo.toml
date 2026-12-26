@@ -24,5 +24,8 @@ skillscanner-engine.workspace = true
 skillscannerd = { path = "../skillscannerd" }
 tempfile.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [lints]
 workspace = true

@@ -193,7 +193,10 @@ fn everything_that_is_not_read_is_listed() {
 
     for filter in ["false", "true"] {
         origin.git(&["config", "uploadpack.allowFilter", filter], "");
-        let tree = origin.tree();
+        let repository = Repository::fetch(&online(), &origin.at(""), &GO).unwrap();
+        let remotes = repository.git.run(&["remote"], &GO, read_all);
+        assert!(matches!(remotes, Ok(names) if names.is_empty()), "reading should have no remote to fetch from");
+        let tree = repository.tree(&[], &GO);
         assert_eq!(paths(&tree), ["plain.txt", "tool.sh"]);
         assert_eq!(tree.files.iter().map(|file| file.executable).collect::<Vec<_>>(), [false, true]);
         assert_eq!((tree.links[0].path.as_str(), tree.links[0].outside.is_some()), ("link", true));

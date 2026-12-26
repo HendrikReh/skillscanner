@@ -98,6 +98,13 @@ impl Repository {
         let explain = |stop| explain(stop, &source);
         git.run(&["init", "--quiet", "--bare", "--template=", "--object-format", format, "."], cancel, read_all)
             .map_err(explain)?;
+        // A filtered fetch records a promisor remote even when given a URL. With lazy
+        // fetching disabled, older Git aborts cat-file at the first missing blob.
+        // Restore the bare repository's initial config (including its object format)
+        // so missing blobs are reported individually and reads stay local.
+        let config = git.dir.path().join("repository/config");
+        let config_error = |error| Error::Internal(format!("temporary git configuration: {error}"));
+        let initial = fs::read(&config).map_err(config_error)?;
         let filter = format!("--filter=blob:limit={}", MAX_FILE_BYTES + 1);
         #[rustfmt::skip]
         let fetch = [
@@ -105,6 +112,7 @@ impl Repository {
             "--no-auto-maintenance", &filter, &source.url, &source.commit,
         ];
         git.run(&fetch, cancel, read_all).map_err(explain)?;
+        fs::write(config, initial).map_err(config_error)?;
         let kind = git.run(&["cat-file", "-t", &source.commit], cancel, read_all).map_err(explain)?;
         if kind.trim_ascii() != b"commit" {
             return Err(Error::InvalidRequest(format!("{} is not a commit.", source.commit)));

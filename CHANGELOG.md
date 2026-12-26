@@ -2,7 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- Linux CI now runs the workspace tests, including checks that the command-line
+  tool and service stay offline. Running these tests on Debian or Ubuntu requires
+  `python3-seccomp`.
+
 ### Fixed
+
+- On older Git versions, a repository scan could stop at the first file omitted
+  by the download size limit. The scanner now reports that gap and continues
+  checking the remaining files without fetching the omitted file.
 
 - Repeatedly rebuilding a Python list with `+` or `[*items]` could exhaust
   memory during an offline scan. The scanner now tracks the first 400 positions
