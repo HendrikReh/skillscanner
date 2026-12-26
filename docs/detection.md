@@ -211,6 +211,31 @@ packages. The same packages raised alerts, with 96.3% precision. The scanner sti
 redaction, local listings and routine authentication. Static analysis cannot resolve every
 runtime filter or transformation. All 115 reserved cases remain unscored.
 
+## Offline malware signatures
+
+We deferred [YARA-X](https://virustotal.github.io/yara-x/docs/intro/getting-started/).
+It matches files against rules. We have no maintained collection of rules for skill files
+with examples we can use to measure new detections and false alarms. The existing opt-in
+OSV check looks up package names and versions. It cannot identify malware from file bytes.
+
+We measured the cost in dependencies on a copy of commit `0313ed9` with Cargo 1.101.0.
+The Apple silicon engine dependency tree contained 197 distinct package names including
+the engine. Adding `yara-x` 1.25.0 with default features disabled brought that to 286.
+With defaults it reached 347. These counts measure the dependency graph only.
+
+To repeat the comparison, run the following in a disposable copy before and after adding
+the pinned crate to the engine manifest, first with default features disabled and then enabled.
+
+~~~sh
+cargo tree -p skillscanner-engine --target aarch64-apple-darwin --edges normal,build --prefix none --format '{p}' |
+  awk '{print $1}' | sort -u | wc -l
+~~~
+
+Revisit this decision when a maintained set of rules can be redistributed with the scanner.
+Compare its additional detections and false alarms against the same scanner without the rules,
+using known examples, benign lookalikes and the development split. Measure scan time and peak
+memory too. Keep the 115 reserved cases out of rule selection.
+
 ## What gets past it
 
 - **New wording.** Rules for instructions look for English phrases. Another language or an unusual sentence is not found.

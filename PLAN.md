@@ -195,7 +195,7 @@ One adapter per agent knows its folders, settings and project-level locations:
 | Code | Downloads that execute, credential reads, persistence, obfuscation, outgoing data | `tree-sitter` for shell, Python and JS/TS, with simple data-flow |
 | Auto-run | Everything that starts without a decision by you or the model | Hook, MCP and LSP parsers |
 | Supply chain | Unpinned packages, typosquats, install scripts, unusual sources. Opt-in: known malware and weaknesses | Manifest parsers, OSV |
-| Known malware (not built yet) | Signatures | `yara-x` |
+| Offline malware signatures (deferred) | Known file patterns | [Decision on YARA-X](docs/detection.md#offline-malware-signatures) |
 | Agent settings | Settings that skip approval prompts or trust hooks automatically | Config parsers |
 | Mismatch | Description says one thing, code does another. By rules only "works offline", more with the LLM | Capabilities against description; optional LLM |
 
