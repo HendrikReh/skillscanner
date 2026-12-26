@@ -7,7 +7,7 @@ use std::{
 
 use skillscanner_api::{
     AbilityKind, Agent, Decision, Item, ItemChange, ItemReport, Location, RemoteSource, Report, ResolvedSource,
-    ScanRequest, Source, visible,
+    ScanRequest, Source, data_folder, visible,
 };
 
 /// One line of a list. The same item in several agents is one line.
@@ -209,6 +209,11 @@ impl Paths {
     pub fn new(home: PathBuf) -> Self {
         let real = home.canonicalize().ok().filter(|real| *real != home);
         Self { homes: [Some(home), real].into_iter().flatten().collect() }
+    }
+
+    /// Where Skillscanner keeps its own files.
+    pub fn data_folder(&self) -> String {
+        self.short(&data_folder(&self.homes[0]).to_string_lossy())
     }
 
     fn in_home<'a>(&self, path: &'a str) -> Option<&'a str> {

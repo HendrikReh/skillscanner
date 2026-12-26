@@ -556,3 +556,51 @@ fn errors_are_shown_and_can_be_retried(cx: &mut TestAppContext) {
     test.act(|window, cx| window.click("scan-remote", cx));
     test.act(|window, _| assert!(window.find("again").visible()));
 }
+
+#[gpui_kit::test]
+fn the_about_dialog_says_what_this_is(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::with_home(cx, home.path());
+    test.act(|window, cx| window.click("about", cx));
+    test.act(|window, cx| window.click("copy-about", cx));
+    let copied = test.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    let capabilities = engine(home.path()).capabilities();
+    for line in [
+        format!("Skillscanner {}", env!("CARGO_PKG_VERSION")),
+        format!("Engine: {}, API version {}", capabilities.engine_version, capabilities.api_version),
+        format!("Detection rules: {}", capabilities.rules.len()),
+    ] {
+        assert!(copied.lines().any(|copied| copied == line), "{line} is not in {copied}");
+    }
+    for name in ["System", "Graphics", "Agents", "Script analysis", "Built with"] {
+        assert!(copied.lines().any(|line| line.starts_with(&format!("{name}: "))), "{name} is not in {copied}");
+    }
+    // People paste this into public reports.
+    assert!(copied.contains("Data folder: ~/") && !copied.contains(&*home.path().to_string_lossy()), "{copied}");
+
+    for (link, address) in
+        [("website", "github.io/skillscanner/"), ("source", "/skillscanner"), ("license", "/LICENSE")]
+    {
+        test.act(|window, cx| window.click(link, cx));
+        assert!(test.cx.opened_url().unwrap().ends_with(address), "{link}");
+    }
+    test.act(|window, cx| window.click("close-about", cx));
+    assert!(!is_there(&mut test, "copy-about"));
+}
+
+#[gpui_kit::test]
+fn the_about_dialog_needs_no_engine(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::new(cx, home.path(), || Err(Error::Service("no".into())));
+    // As the menu does it.
+    test.cx.update(|cx| cx.dispatch_action(&super::About));
+    test.wait();
+    test.act(|window, cx| window.click("copy-about", cx));
+    let copied = test.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    assert!(copied.contains("Engine: Not connected"), "{copied}");
+    // A second one does not open on top of it.
+    test.cx.update(|cx| cx.dispatch_action(&super::About));
+    test.wait();
+    test.act(|window, cx| window.press("escape", cx));
+    assert!(!is_there(&mut test, "copy-about"));
+}

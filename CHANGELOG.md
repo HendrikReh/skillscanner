@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- The desktop app has an About dialog with the version, copyright, licenses and technical
+  details: system, graphics, engine, detection rules, agents and what it is built with.
+  Open it with **About Skillscanner** in the app menu or with the version in the sidebar.
+  **Copy details** copies the technical details for a problem report.
+
 ### Fixed
 
 - Local HTTP test servers now close their listeners and cancel unfinished

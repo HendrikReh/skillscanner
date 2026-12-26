@@ -4,6 +4,7 @@
 //! It can also answer Claude Code, with `hook claude`; see `Activity`. Any other arguments are folders
 //! or files that the user wants to scan.
 
+mod about;
 mod actions;
 mod activity;
 mod compare;

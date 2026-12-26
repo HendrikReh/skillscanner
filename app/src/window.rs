@@ -15,6 +15,7 @@ use gpui_kit::{
 use skillscanner_api::{Error, visible};
 
 use crate::{
+    about,
     actions::{ActionDialog, Done, Start},
     activity::{Activity, Ask, CheckInstalled, Noticed},
     compare::{Compare, PickItem},
@@ -38,6 +39,7 @@ const ICON: &[u8] = include_bytes!("../../branding/skillscanner-app-icon.svg");
 actions!(
     skillscanner,
     [
+        About,
         Quit,
         CloseWindow,
         CheckAgain,
@@ -66,7 +68,11 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus([
-        Menu::new("Skillscanner").items([MenuItem::action("Quit Skillscanner", Quit)]),
+        Menu::new("Skillscanner").items([
+            MenuItem::action("About Skillscanner", About),
+            MenuItem::separator(),
+            MenuItem::action("Quit Skillscanner", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Check Installed Items Again", CheckAgain),
             MenuItem::action("Scan Folders…", OpenFolders),
@@ -125,7 +131,8 @@ enum State {
 }
 
 struct Views {
-    version: SharedString,
+    /// What the engine says about itself.
+    about: Vec<about::Row>,
     installed: Entity<Installed>,
     remote: Entity<Remote>,
     folders: Entity<Folders>,
@@ -177,6 +184,7 @@ impl MainWindow {
         };
         this.start(window, cx);
         // Not in `render`, because they would only work while something in the window has the focus.
+        on(window, cx, |this, _: &About, window, cx| this.about(window, cx));
         on(window, cx, |_, _: &CloseWindow, window, _| window.remove_window());
         on(window, cx, |this, _: &CheckAgain, _, cx| this.check_again(cx));
         on(window, cx, |this, _: &OpenFolders, window, cx| this.pick_folders(window, cx));
@@ -248,6 +256,11 @@ impl MainWindow {
         }
     }
 
+    /// Also without an engine.
+    fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        about::open(&self.icon, self.views().map(|views| views.about.clone()), &self.paths, window, cx);
+    }
+
     fn pick_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt as _;
         if let Some(views) = self.views()
@@ -308,7 +321,15 @@ impl MainWindow {
                     .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
             }))
             .child(div().flex_1())
-            .children(self.views().map(|views| ui::note(views.version.clone(), cx).px_3().text_xs()))
+            .child(
+                Button::new("about")
+                    .ghost()
+                    .w_full()
+                    .accessibility_label("About Skillscanner")
+                    .tooltip("About Skillscanner")
+                    .child(ui::note(format!("Version {}", about::VERSION), cx).w_full().text_xs())
+                    .on_click(cx.listener(|this, _, window, cx| this.about(window, cx))),
+            )
             .child(entry("theme".into(), "Switch theme".into()).on_click(|_, window, cx| {
                 let next = if cx.theme().is_dark() { ThemeMode::Light } else { ThemeMode::Dark };
                 Theme::change(next, Some(window), cx);
@@ -319,6 +340,7 @@ impl MainWindow {
 impl Views {
     fn new(engine: &Shared, paths: &Paths, window: &mut Window, cx: &mut Context<MainWindow>) -> Self {
         let capabilities = engine.capabilities();
+        let about = about::of_engine(&capabilities);
         let rules = Rc::new(capabilities.rules);
         let (e, r, p) = (|| engine.clone(), || rules.clone(), || paths.clone());
         let installed = cx.new(|cx| Installed::new(e(), r(), p(), window, cx));
@@ -400,8 +422,7 @@ impl Views {
                 }
             }));
         }
-        let version = format!("Version {}", visible(&capabilities.engine_version)).into();
-        Self { version, installed, remote, folders, compare, activity, dialog, actions, online, trial, _events: events }
+        Self { about, installed, remote, folders, compare, activity, dialog, actions, online, trial, _events: events }
     }
 
     fn scan(&self, view: View, cx: &App) -> Option<Entity<Scan>> {
