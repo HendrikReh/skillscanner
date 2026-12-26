@@ -4,6 +4,10 @@
 
 ### Added
 
+- Claude comparison reports in the app and CLI now show when the provider
+  reports a fallback or a final refusal. This includes task proposals. JSON
+  reports include the optional `provider_events` field when either occurs.
+
 - In **Activity**, choose **Delete permanently…** on a completed quarantine,
   or run `skillscanner purge NUMBER` with the number from `skillscanner history`.
   Review the saved items and confirm to delete the entire quarantine and its

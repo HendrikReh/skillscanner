@@ -16,8 +16,8 @@ use anthropic::{
 };
 use serde_json::{Value, json};
 use skillscanner_api::{
-    ActionRequest, Agent, Confidence, Coverage, Decision, Engine as _, EventKind, Finding, InventoryQuery, Item,
-    ItemKind, ItemReport, ScanRequest, Severity, Source, Status,
+    ActionRequest, Agent, Benefit, ComparisonEvents, Confidence, Coverage, Decision, Engine as _, EventKind, Finding,
+    InventoryQuery, Item, ItemKind, ItemReport, ScanRequest, Severity, Source, Status,
 };
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
@@ -958,13 +958,15 @@ fn fallback_never_runs_or_replays_a_declined_command() {
             (200, message("Done.", "end_turn"))
         }
     });
-    let worked = working(&server)
+    let online = working(&server);
+    let worked = online
         .work("Go on.", None, &GO, |line| {
             assert_eq!(line, "echo accepted");
             Ok("accepted".into())
         })
         .unwrap();
     assert_eq!(worked.commands, 1);
+    assert_eq!(online.comparison_events(), ComparisonEvents { fallback: true, refusal: false });
     let requests = server.asked();
     assert_eq!(requests.len(), 2);
     let messages = &requests[1].1["messages"];
@@ -982,12 +984,14 @@ fn refusal_ends_the_comparison_but_keeps_reported_usage() {
     let online = working(&server);
     assert!(online.work("Go on.", None, &GO, |_| panic!("ran")).unwrap_err().contains("refused"));
     assert_eq!(online.comparison_tokens(), 110);
+    assert_eq!(online.comparison_events(), ComparisonEvents { fallback: false, refusal: true });
     assert_eq!(server.asked().len(), 1);
 
     let server = MockProvider::new(|_| (200, message("partial", "refusal")));
     let online = working(&server);
     assert!(matches!(online.judge("both", &GO), Err(reason) if reason.contains("refused")));
     assert_eq!(online.comparison_tokens(), 1243);
+    assert_eq!(online.comparison_events(), ComparisonEvents { fallback: false, refusal: true });
     assert_eq!(server.asked().len(), 1);
 }
 
@@ -1003,33 +1007,77 @@ fn one_cached_attempt_is_not_added_to_the_top_level_usage() {
     let online = working(&server);
     let worked = online.work("Go on.", None, &GO, |_| panic!("ran")).unwrap();
     assert_eq!(worked.tokens, 773);
+    assert_eq!(online.comparison_events().note(), None);
     assert_eq!(online.comparison_tokens(), worked.tokens);
 }
 
-fn fallback(first_input: i64) -> String {
+fn fallback(first_input: i64, text: &str) -> String {
     let usage = json!({"output_tokens": 9, "iterations": [
         {"type":"message", "model":"claude-opus-5-6", "input_tokens":first_input, "output_tokens":7,
             "cache_read_input_tokens":11, "cache_creation_input_tokens":30},
         {"type":"fallback_message", "model":"claude-sonnet-5-6", "input_tokens":1200, "output_tokens":9,
             "cache_read_input_tokens":34, "cache_creation_input_tokens":0}
     ]});
-    message_with_usage("Done.", "end_turn", usage)
+    message_with_usage(text, "end_turn", usage)
 }
 
 #[test]
 fn fallback_counts_both_attempts_once_and_enforces_the_shared_budget() {
-    let server = MockProvider::new(|_| (200, fallback(500)));
+    let server = MockProvider::new(|_| (200, fallback(500, "Done.")));
     let online = working(&server);
     let worked = online.work("Go on.", None, &GO, |_| panic!("ran")).unwrap();
     assert_eq!(worked.tokens, 500 + 7 + 11 + 30 + 1243);
+    assert_eq!(online.comparison_events(), ComparisonEvents { fallback: true, refusal: false });
     assert_eq!(online.comparison_tokens(), worked.tokens);
     assert!(worked.stopped.is_none());
 
-    let server = MockProvider::new(|_| (200, fallback(199_000)));
+    let server = MockProvider::new(|_| (200, fallback(199_000, "Done.")));
     let online = working(&server);
     assert!(online.propose("task", &GO).unwrap_err().contains("budget"));
     assert_eq!(server.asked().len(), 1);
     assert_eq!(online.comparison_tokens(), 199_000 + 7 + 11 + 30 + 1243);
+    assert!(online.comparison_events().fallback);
+}
+
+#[test]
+fn an_interrupted_handoff_keeps_the_signal_without_inventing_a_final_refusal() {
+    let server = MockProvider::new(|_| {
+        let reply = command_stream(&["echo accepted"], 100, Some(0));
+        let end = reply.find("event: content_block_delta").unwrap();
+        (200, reply[..end].to_owned())
+    });
+    let online = working(&server);
+    assert!(online.work("Go on.", None, &GO, |_| panic!("ran")).is_err());
+    assert_eq!(online.comparison_events(), ComparisonEvents { fallback: true, refusal: false });
+    assert_eq!(online.comparison_tokens(), 101);
+    assert_eq!(working(&server).comparison_events(), ComparisonEvents::default());
+}
+
+#[test]
+fn comparison_reports_keep_proposal_events_and_accept_older_results() {
+    let benefit = Benefit {
+        api_version: skillscanner_api::API_VERSION,
+        engine_version: "test".into(),
+        report: report(ItemKind::Skill),
+        proposed: None,
+        tasks: Vec::new(),
+        problem: None,
+        server: "test".into(),
+        tokens: 42,
+        provider_events: ComparisonEvents::default(),
+    };
+    let old = serde_json::to_value(&benefit).unwrap();
+    assert!(old.get("provider_events").is_none());
+    let mut result: Benefit = serde_json::from_value(old).unwrap();
+    assert_eq!(result, benefit);
+    let proposal = ComparisonEvents { fallback: true, refusal: false };
+    result.provider_events.include(proposal);
+    result.provider_events.include(proposal);
+    result.provider_events.include(ComparisonEvents { fallback: false, refusal: true });
+    let wire = serde_json::to_value(&result).unwrap();
+    assert_eq!(wire["provider_events"], json!({"fallback":true, "refusal":true}));
+    assert_eq!(serde_json::from_value::<Benefit>(wire).unwrap(), result);
+    assert!(result.provider_events.note().unwrap().contains("both"));
 }
 
 #[test]
@@ -1186,7 +1234,7 @@ fn comparison_with_real_recorders_and_a_local_provider() {
     let skill = prepare_skill(&report(ItemKind::Skill).item, &tree(&[("SKILL.md", "Print hello.")])).unwrap();
     let server = Server::new(|_, body| {
         let reply = if body["system"].to_string().contains("Two assistants") {
-            message(r#"{"better":"neither","reason":"Both finished."}"#, "end_turn")
+            fallback(500, r#"{"better":"neither","reason":"Both finished."}"#)
         } else if body["messages"].as_array().unwrap().len() == 1 {
             calls(&["printf hello"], 100)
         } else {
@@ -1204,7 +1252,8 @@ fn comparison_with_real_recorders_and_a_local_provider() {
     for (_, body) in [&requests[1], &requests[3]] {
         assert!(body["messages"][2].to_string().contains("hello"));
     }
-    assert_eq!(online.comparison_tokens(), 2 * 110 + 3 * 1243);
+    assert_eq!(online.comparison_tokens(), 2 * 110 + 3 * 1243 + 500 + 7 + 11 + 30);
+    assert_eq!(online.comparison_events(), ComparisonEvents { fallback: true, refusal: false });
 }
 
 #[test]

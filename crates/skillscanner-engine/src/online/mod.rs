@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use skillscanner_api::{Error, Finding, ItemReport, Lookup, OnlineCheck};
+use skillscanner_api::{ComparisonEvents, Error, Finding, ItemReport, Lookup, OnlineCheck};
 use tokio::runtime::{Builder, Runtime};
 
 use crate::{analyse::Needs, tree::Tree};
@@ -148,6 +148,13 @@ impl Online {
 
     pub fn comparison_tokens(&self) -> u64 {
         self.claude.as_ref().map_or(0, |client| client.comparison_tokens.load(Ordering::Relaxed))
+    }
+
+    pub fn comparison_events(&self) -> ComparisonEvents {
+        self.claude.as_ref().map_or_else(ComparisonEvents::default, |client| ComparisonEvents {
+            fallback: client.fallback_seen.load(Ordering::Relaxed),
+            refusal: client.refusal_seen.load(Ordering::Relaxed),
+        })
     }
 
     /// Claude does a task with commands that `run` runs. `skill` is what it knows about one.

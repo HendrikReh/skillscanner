@@ -19,9 +19,9 @@ use std::{
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use skillscanner_api::{
-    ActionId, ActionKind, ActionRequest, ActionState, Agent, BenefitRequest, CompareRequest, CompareWith, Decision,
-    Engine, Error, EvaluationRequest, EventKind, Grade, InventoryQuery, Item, JobId, Machine, OnlineCheck, Outcome,
-    RemoteSource, ScanRequest, Severity, Source, TrialRequest, visible,
+    ActionId, ActionKind, ActionRequest, ActionState, Agent, BenefitRequest, CompareRequest, CompareWith,
+    ComparisonEvents, Decision, Engine, Error, EvaluationRequest, EventKind, Grade, InventoryQuery, Item, JobId,
+    Machine, OnlineCheck, Outcome, RemoteSource, ScanRequest, Severity, Source, TrialRequest, visible,
 };
 use skillscanner_client::{Service, socket_file};
 use skillscanner_engine::{LocalEngine, Locations};
@@ -634,6 +634,7 @@ fn benefit(
 ) -> Result<ExitCode, Failure> {
     let is_interrupted = interrupted()?;
     let mut proposal_tokens = 0;
+    let mut proposal_events = ComparisonEvents::default();
     if request.tasks.is_empty() {
         let job = engine.start_benefit(request.clone())?;
         wait(engine, job, is_interrupted)?;
@@ -644,6 +645,10 @@ fn benefit(
             return Ok(ExitCode::from(3));
         };
         proposal_tokens = proposal.tokens;
+        proposal_events = proposal.provider_events;
+        if let Some(note) = proposal_events.note() {
+            eprintln!("{note}");
+        }
         eprintln!("Proposal usage reported by the provider: {proposal_tokens} tokens.");
         eprintln!("Claude proposes this task:\n\n  {}\n", visible(&task));
         request.tasks.push(task);
@@ -656,6 +661,7 @@ fn benefit(
     wait(engine, job, is_interrupted)?;
     let mut benefit = engine.benefit(job)?;
     benefit.tokens = benefit.tokens.saturating_add(proposal_tokens);
+    benefit.provider_events.include(proposal_events);
     print(format, &benefit, || show::benefit(style, &benefit))?;
     Ok(ExitCode::from(if benefit.problem.is_some() { 3 } else { 0 }))
 }

@@ -7,8 +7,9 @@
 use std::sync::atomic::Ordering;
 
 use anthropic::types::beta::messages::{
-    BetaCacheControl, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessage,
-    BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTool, MessageCreateParams,
+    BetaCacheControl, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaIterationsUsageItem,
+    BetaJsonOutputFormat, BetaMessage, BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTool,
+    MessageCreateParams,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -126,6 +127,21 @@ impl Claude {
             let mut counted = 0;
             while stream.try_next().await.map_err(|error| after(&error))?.is_some() {
                 if let Some(part) = stream.message_so_far() {
+                    // A boundary can arrive before an interrupted stream ends. A routed
+                    // response can also report a fallback only in its usage breakdown.
+                    if matches!(part.content.last(), Some(BetaContentBlock::Fallback(_)))
+                        || part
+                            .usage
+                            .iterations
+                            .iter()
+                            .flatten()
+                            .any(|it| matches!(it, BetaIterationsUsageItem::FallbackMessage(_)))
+                    {
+                        self.fallback_seen.store(true, Ordering::Relaxed);
+                    }
+                    if matches!(part.stop_reason, Some(BetaStopReason::Refusal)) {
+                        self.refusal_seen.store(true, Ordering::Relaxed);
+                    }
                     let reported = total(usage(part));
                     if reported > counted {
                         let _ = self.comparison_tokens.try_update(Ordering::Relaxed, Ordering::Relaxed, |tokens| {

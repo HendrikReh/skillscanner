@@ -525,6 +525,7 @@ fn comparison_results_belong_to_one_version(cx: &mut TestAppContext) {
         problem: None,
         server: "test".into(),
         tokens: 10,
+        provider_events: skillscanner_api::ComparisonEvents { fallback: true, refusal: false },
     };
     test.act(|_, cx| {
         pane.update(cx, |pane, cx| {
@@ -537,7 +538,7 @@ fn comparison_results_belong_to_one_version(cx: &mut TestAppContext) {
             pane.show_tried(&stale, Tried::Benefit(Box::new(changed)), cx);
             assert!(pane.benefit().is_none());
             pane.show_tried(&ask, Tried::Benefit(Box::new(benefit.clone())), cx);
-            assert!(pane.benefit().is_some());
+            assert!(pane.benefit().unwrap().provider_events.fallback);
             benefit.report.item.origin = Some("different".into());
             pane.show_tried(&ask, Tried::Benefit(Box::new(benefit)), cx);
             assert_eq!(pane.benefit().unwrap().report.item.origin, ask.version.origin);

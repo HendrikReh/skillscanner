@@ -3017,6 +3017,10 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "provider_events": {
+          "description": "Provider signals observed during this comparison, including proposals.",
+          "$ref": "#/$defs/ComparisonEvents"
         }
       },
       "required": [
@@ -3123,6 +3127,24 @@
           "type": "string",
           "const": "neither"
         }
+      ]
+    },
+    "ComparisonEvents": {
+      "description": "Presence only. Repeated streaming updates and repeated proposals can report the same event.",
+      "type": "object",
+      "properties": {
+        "fallback": {
+          "description": "The provider reported a handoff to a fallback model.",
+          "type": "boolean"
+        },
+        "refusal": {
+          "description": "A response ended with an explicit refusal.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "fallback",
+        "refusal"
       ]
     },
     "Error": {

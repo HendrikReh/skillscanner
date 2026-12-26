@@ -28,8 +28,8 @@ pub use evaluation::{
 };
 pub use text::{ago, is_invisible, visible};
 pub use trial::{
-    Act, Benefit, BenefitRequest, BenefitVersion, Better, Machine, NotTried, Run, TaskResult, Trial, TrialRequest,
-    TrialStep, TrialStepKind,
+    Act, Benefit, BenefitRequest, BenefitVersion, Better, ComparisonEvents, Machine, NotTried, Run, TaskResult, Trial,
+    TrialRequest, TrialStep, TrialStepKind,
 };
 pub use wire::{Answer, Request};
 

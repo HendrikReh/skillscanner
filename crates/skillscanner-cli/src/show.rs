@@ -422,6 +422,9 @@ pub fn benefit(style: &Style, benefit: &Benefit) -> String {
         let _ = writeln!(out, "\n  {}", style.paint(Color::Yellow, &text));
     }
     let _ = writeln!(out, "\n{} reported {} tokens.", visible(&benefit.server), benefit.tokens);
+    if let Some(note) = benefit.provider_events.note() {
+        let _ = writeln!(out, "{note}");
+    }
     let _ = writeln!(out, "One try is a hint and no measurement, and it says nothing about safety.");
     out
 }

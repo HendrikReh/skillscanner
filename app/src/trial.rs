@@ -13,8 +13,8 @@ use gpui_kit::{
     *,
 };
 use skillscanner_api::{
-    Act, Benefit, BenefitRequest, BenefitVersion, Decision, Error, EventKind, Item, ItemKind, Machine, Run, Severity,
-    Trial, TrialRequest, TrialStep, visible,
+    Act, Benefit, BenefitRequest, BenefitVersion, ComparisonEvents, Decision, Error, EventKind, Item, ItemKind,
+    Machine, Run, Severity, Trial, TrialRequest, TrialStep, visible,
 };
 
 use crate::{
@@ -51,6 +51,7 @@ pub struct TrialDialog {
     machine: Option<Result<Machine, SharedString>>,
     task: Entity<InputState>,
     proposal_tokens: u64,
+    proposal_events: ComparisonEvents,
     running: Option<Running>,
     asking: Option<Task<()>>,
     step: SharedString,
@@ -66,6 +67,7 @@ impl TrialDialog {
             paths,
             asked: None,
             proposal_tokens: 0,
+            proposal_events: ComparisonEvents::default(),
             machine: None,
             task,
             running: None,
@@ -83,6 +85,7 @@ impl TrialDialog {
         this.update(cx, |this, cx| {
             (this.running, this.error, this.machine) = (None, None, None);
             this.proposal_tokens = 0;
+            this.proposal_events = ComparisonEvents::default();
             this.asked = Some((ask, pane));
             this.task.update(cx, |task, cx| task.set_value("", window, cx));
             this.look(cx);
@@ -213,7 +216,8 @@ impl TrialDialog {
             move |this, result, cx| {
                 this.running = None;
                 match result {
-                    Ok(Benefit { proposed: Some(task), tokens, .. }) => {
+                    Ok(Benefit { proposed: Some(task), tokens, provider_events, .. }) => {
+                        this.proposal_events.include(provider_events);
                         this.proposal_tokens = this.proposal_tokens.saturating_add(tokens);
                         let input = this.task.clone();
                         cx.defer(move |cx| {
@@ -225,6 +229,7 @@ impl TrialDialog {
                     }
                     Ok(mut benefit) => {
                         benefit.tokens = benefit.tokens.saturating_add(this.proposal_tokens);
+                        benefit.provider_events.include(this.proposal_events);
                         this.done(Tried::Benefit(Box::new(benefit)), window, cx);
                     }
                     Err(error) => this.failed(&error),
@@ -274,6 +279,7 @@ impl TrialDialog {
                 .child(ui::section("Does it help?"))
                 .child(ui::note(about, cx))
                 .child(ui::warning(BenefitRequest::SENDS, cx))
+                .children(self.proposal_events.note().map(|note| ui::note(note, cx)))
                 .when(self.proposal_tokens > 0, |this| {
                     this.child(ui::note(
                         format!("The provider reported {} tokens for proposals.", self.proposal_tokens),
@@ -419,6 +425,7 @@ pub fn benefit(benefit: &Benefit, cx: &App) -> Div {
                 .child(shown_run("With the skill", &result.with, cx))
                 .child(shown_run("Without it", &result.without, cx))
         }))
+        .children(benefit.provider_events.note().map(|note| ui::note(note, cx)))
         .child(ui::note(sent, cx).text_xs())
 }
 

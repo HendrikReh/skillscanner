@@ -99,6 +99,8 @@ enum Certainty {
 pub(super) struct Claude {
     /// Each comparison job owns its client. Keep reported usage even on a failed or cancelled stream.
     pub comparison_tokens: std::sync::atomic::AtomicU64,
+    pub fallback_seen: AtomicBool,
+    pub refusal_seen: AtomicBool,
     pub client: Client,
     pub reviews: Reviews,
 }
@@ -141,7 +143,13 @@ impl Claude {
     }
 
     pub fn with(client: Client) -> Self {
-        Self { client, reviews: Reviews::default(), comparison_tokens: Default::default() }
+        Self {
+            client,
+            reviews: Reviews::default(),
+            comparison_tokens: Default::default(),
+            fallback_seen: AtomicBool::new(false),
+            refusal_seen: AtomicBool::new(false),
+        }
     }
 
     pub fn server(&self) -> String {

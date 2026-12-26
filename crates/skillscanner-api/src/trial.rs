@@ -186,6 +186,38 @@ pub struct Benefit {
     pub server: String,
     /// Tokens reported by the provider, including partial responses and failed tasks.
     pub tokens: u64,
+    /// Provider signals observed during this comparison, including proposals.
+    #[serde(default, skip_serializing_if = "ComparisonEvents::is_empty")]
+    pub provider_events: ComparisonEvents,
+}
+
+/// Presence only. Repeated streaming updates and repeated proposals can report the same event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ComparisonEvents {
+    /// The provider reported a handoff to a fallback model.
+    pub fallback: bool,
+    /// A response ended with an explicit refusal.
+    pub refusal: bool,
+}
+
+impl ComparisonEvents {
+    fn is_empty(&self) -> bool {
+        !self.fallback && !self.refusal
+    }
+
+    pub fn include(&mut self, other: Self) {
+        self.fallback |= other.fallback;
+        self.refusal |= other.refusal;
+    }
+
+    pub fn note(self) -> Option<&'static str> {
+        match (self.fallback, self.refusal) {
+            (false, false) => None,
+            (true, false) => Some("The provider reported a switch to a fallback model."),
+            (false, true) => Some("The provider reported a refusal."),
+            (true, true) => Some("The provider reported both a fallback and a refusal."),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

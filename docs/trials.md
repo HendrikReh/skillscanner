@@ -166,6 +166,13 @@ Allow about $5 per task. At [Opus 5.6 rates](https://platform.claude.com/docs/en
 
 The comparison counts reported input, cache reads and writes, and output across attempts. The serving model also appears in the top-level totals, so those tokens count only once. The total includes the judge. Only the final attempt can supply commands and an answer for the judge. A final refusal stops the comparison and preserves the usage already reported.
 
+The CLI and app show a note if the provider reports a fallback or a final refusal. The optional JSON field
+`provider_events` contains two flags. `fallback` means the stream showed a handoff or the usage breakdown
+identified a fallback attempt. `refusal` means a response ended with an explicit refusal. A handoff can
+still lead to a successful answer. Both flags cover proposals, both runs and the judge. They record whether
+an event was seen, even if a connection later failed. They do not count attempts or identify a model.
+When neither signal was seen the field is omitted. Older reports also omit it.
+
 The CLI and desktop check the selected item ID, content hash and origin again before using a proposed task. A changed Git revision or changed local content requires a fresh selection. The desktop only displays a result for the version it describes.
 
 The engine budgets the complete serialized request, including tool definitions, replies and JSON escaping. It reserves one token per byte plus 1,024 tokens for framing, and also checks the provider’s previous usage. This conservative estimate can stop a run early. Usage includes the tokens reported before an interruption. Only the provider can account for usage it never reported. A missing recorder event, command timeout or missing final acknowledgement stops the comparison before judging.
