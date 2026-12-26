@@ -223,8 +223,17 @@ skillscanner-app
 The first build takes a few minutes. The app checks your installed items when it opens. It can also check a repository
 address, folders that you pick or drop on it, and what an update would change. Buttons in each report install,
 quarantine, switch off or approve an item, show how good it is, check it online, or try it out in a virtual machine
-(for a source install, build the [helper](#try-it-in-a-virtual-machine) first). While the app is open, it tells you
-when an installed item changes.
+(for a source install, build the [helper](#try-it-in-a-virtual-machine) first). **Activity** lists installed items that
+appear, change or disappear.
+
+On macOS, choose **Activity → Keep watching in menu bar** to continue monitoring after you close
+the window. A shield appears in the menu bar. A filled shield means there are unseen changes.
+Choose **Show Activity** from the shield to see them. In Skillscanner.app, allow notifications for
+a brief alert while the app is hidden. Alerts omit item names and paths and appear at most once
+every 30 seconds. The standalone executable supports the shield without system notifications.
+
+Choose **Watch only while open** to remove the shield, or **Quit Skillscanner** (⌘Q) to stop.
+Menu bar monitoring is off each time you launch the app. It adds no login item.
 
 **Plugin components** groups the parts the scanner recognized, including skills, commands, subagents,
 hooks, servers, scripts, compiled programs and dependency files. A path under a hook shows where it is

@@ -524,23 +524,24 @@ fn a_failed_online_check_changes_nothing(cx: &mut TestAppContext) {
     assert_eq!(test.report(View::Installed), before);
 }
 
+// The watch works in real time, but the window asks by the clock of the test.
+fn until(test: &mut Test, is_so: &dyn Fn(&mut Test) -> bool) {
+    for _ in 0..300 {
+        test.cx.executor().advance_clock(Duration::from_secs(2));
+        test.wait();
+        if is_so(test) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("nothing was noticed");
+}
+
 #[gpui_kit::test]
 fn changes_by_others_are_noticed(cx: &mut TestAppContext) {
     let home = home();
     let mut test = Test::with_home(cx, home.path());
     let unseen = |test: &mut Test| test.read(|views, cx| views.activity.read(cx).unseen());
-    // The watch works in real time, but the window asks by the clock of the test.
-    let until = |test: &mut Test, is_so: &dyn Fn(&mut Test) -> bool| {
-        for _ in 0..300 {
-            test.cx.executor().advance_clock(Duration::from_secs(2));
-            test.wait();
-            if is_so(test) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        panic!("nothing was noticed");
-    };
     until(&mut test, &|test| test.read(|views, cx| views.activity.read(cx).is_watching()));
     assert_eq!(unseen(&mut test), 0);
     let is_old = |test: &mut Test| test.read(|views, cx| !views.installed.read(cx).outdated(cx).is_empty());
@@ -553,6 +554,35 @@ fn changes_by_others_are_noticed(cx: &mut TestAppContext) {
     assert!(!is_old(&mut test), "the new report is about the new content");
     test.act(|window, cx| window.press("cmd-5", cx));
     assert_eq!(unseen(&mut test), 0);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn closing_to_the_menu_bar_keeps_the_same_watch_until_opt_out(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::with_home(cx, home.path());
+    let alerts = |test: &mut Test| test.read(|views, cx| views.activity.read(cx).alerts());
+    assert!(test.view.read_with(test.cx, MainWindow::should_close));
+    test.act(|window, cx| window.press("cmd-5", cx));
+    assert_eq!(alerts(&mut test), None);
+    test.act(|window, cx| window.click("start-background", cx));
+    assert!(is_there(&mut test, "stop-background"));
+    test.act(|window, cx| window.press("cmd-1", cx));
+    test.act(|window, cx| window.press("cmd-w", cx));
+    until(&mut test, &|test| test.read(|views, cx| views.activity.read(cx).is_watching()));
+    assert_eq!(alerts(&mut test), Some(0));
+    put(home.path(), &[(".claude/skills/notes/SKILL.md", &format!("{HARMLESS}\nChanged.\n"))]);
+    until(&mut test, &|test| alerts(test) == Some(1));
+    assert_eq!(test.read(|views, cx| views.activity.read(cx).unseen()), 1);
+    test.cx.update(|cx| cx.dispatch_action(&super::ShowActivity));
+    test.wait();
+    assert!(test.open() == View::Activity);
+    assert_eq!(test.read(|views, cx| views.activity.read(cx).unseen()), 0);
+    assert!(is_there(&mut test, "check-installed"));
+    test.act(|window, cx| window.click("stop-background", cx));
+    assert_eq!(alerts(&mut test), None);
+    assert!(test.view.read_with(test.cx, MainWindow::should_close));
+    assert!(test.read(|views, cx| views.activity.read(cx).is_watching()));
 }
 
 #[gpui_kit::test]

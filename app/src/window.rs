@@ -53,6 +53,9 @@ actions!(
     ]
 );
 
+pub(crate) const ACTIVITY_MENU: &str = "Activity";
+pub(crate) const QUIT_MENU: &str = "Quit Skillscanner";
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
@@ -71,7 +74,7 @@ pub fn bind_keys(cx: &mut App) {
         Menu::new("Skillscanner").items([
             MenuItem::action("About Skillscanner", About),
             MenuItem::separator(),
-            MenuItem::action("Quit Skillscanner", Quit),
+            MenuItem::action(QUIT_MENU, Quit),
         ]),
         Menu::new("File").items([
             MenuItem::action("Check Installed Items Again", CheckAgain),
@@ -84,7 +87,7 @@ pub fn bind_keys(cx: &mut App) {
             MenuItem::action("Remote", ShowRemote),
             MenuItem::action("Folders", ShowFolders),
             MenuItem::action("Compare", ShowCompare),
-            MenuItem::action("Activity", ShowActivity),
+            MenuItem::action(ACTIVITY_MENU, ShowActivity),
             MenuItem::separator(),
             MenuItem::action("Search the List", Find),
         ]),
@@ -185,7 +188,14 @@ impl MainWindow {
         this.start(window, cx);
         // Not in `render`, because they would only work while something in the window has the focus.
         on(window, cx, |this, _: &About, window, cx| this.about(window, cx));
-        on(window, cx, |_, _: &CloseWindow, window, _| window.remove_window());
+        // The red button asks AppKit first. Command-W bypasses that callback.
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| view.read_with(cx, Self::should_close).unwrap_or(true));
+        on(window, cx, |this, _: &CloseWindow, window, cx| {
+            if this.should_close(cx) {
+                window.remove_window();
+            }
+        });
         on(window, cx, |this, _: &CheckAgain, _, cx| this.check_again(cx));
         on(window, cx, |this, _: &OpenFolders, window, cx| this.pick_folders(window, cx));
         on(window, cx, |this, _: &Find, window, cx| this.find(window, cx));
@@ -193,8 +203,17 @@ impl MainWindow {
         on(window, cx, |this, _: &ShowRemote, _, cx| this.show(View::Remote, cx));
         on(window, cx, |this, _: &ShowFolders, _, cx| this.show(View::Folders, cx));
         on(window, cx, |this, _: &ShowCompare, _, cx| this.show(View::Compare, cx));
-        on(window, cx, |this, _: &ShowActivity, _, cx| this.show(View::Activity, cx));
+        on(window, cx, |this, _: &ShowActivity, window, cx| {
+            // The menu bar item can dispatch this even when the app is hidden.
+            cx.activate(true);
+            window.activate_window();
+            this.show(View::Activity, cx);
+        });
         this
+    }
+
+    fn should_close(&self, cx: &App) -> bool {
+        !self.views().is_some_and(|views| views.activity.read(cx).hide_if_watching(cx))
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {

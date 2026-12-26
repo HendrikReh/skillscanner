@@ -7,6 +7,8 @@
 mod about;
 mod actions;
 mod activity;
+#[cfg(target_os = "macos")]
+mod background;
 mod compare;
 mod engine;
 mod folders;

@@ -41,6 +41,10 @@ pub struct Activity {
     /// How many items are watched.
     watching: Option<usize>,
     watch_error: Option<SharedString>,
+    #[cfg(target_os = "macos")]
+    monitor: Option<crate::background::Monitor>,
+    #[cfg(target_os = "macos")]
+    menu_failed: bool,
     _watch: Task<()>,
     _load: Option<Task<()>>,
 }
@@ -75,11 +79,18 @@ fn stable_hook_path(program: &Path, home: &Path) -> bool {
 impl Activity {
     pub fn new(engine: Shared, paths: Paths, cx: &mut Context<Self>) -> Self {
         let watch = engine::watch(&engine, cx, |this: &mut Self, news, cx| {
+            #[cfg(target_os = "macos")]
+            let before = this.unseen;
             this.watch_error = None;
             match news {
                 Ok(events) => events.into_iter().for_each(|event| this.notice(event, cx)),
-                Err(error) => this.watch_error = Some(visible(&error.to_string()).into()),
+                Err(error) => {
+                    this.watching = None;
+                    this.watch_error = Some(visible(&error.to_string()).into());
+                }
             }
+            #[cfg(target_os = "macos")]
+            this.update_menu(this.unseen > before);
         });
         let mut this = Self {
             engine,
@@ -91,6 +102,10 @@ impl Activity {
             own: 0,
             watching: None,
             watch_error: None,
+            #[cfg(target_os = "macos")]
+            monitor: None,
+            #[cfg(target_os = "macos")]
+            menu_failed: false,
             _watch: watch,
             _load: None,
         };
@@ -101,6 +116,7 @@ impl Activity {
     fn notice(&mut self, event: EventKind, cx: &mut Context<Self>) {
         match event {
             EventKind::Watching { items } => self.watching = Some(items),
+            EventKind::Finished => self.watching = None,
             EventKind::Changed(change) => {
                 self.watching = self.watching.map(|items| match change.kind {
                     ItemChangeKind::New => items + 1,
@@ -151,6 +167,60 @@ impl Activity {
 
     pub fn mark_seen(&mut self) {
         self.unseen = 0;
+        #[cfg(target_os = "macos")]
+        self.update_menu(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn update_menu(&mut self, changed: bool) {
+        if let Some(monitor) = &mut self.monitor {
+            monitor.update(self.watching.is_some(), self.unseen, changed, std::time::Instant::now());
+        }
+    }
+
+    pub fn hide_if_watching(&self, _cx: &App) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(monitor) = &self.monitor {
+            monitor.hide(_cx);
+            return true;
+        }
+        false
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn alerts(&self) -> Option<usize> {
+        self.monitor.as_ref().map(crate::background::Monitor::alerts)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn background(&self, cx: &mut Context<Self>) -> Div {
+        let (id, label, detail) = if let Some(monitor) = &self.monitor {
+            (
+                "stop-background",
+                "Watch only while open",
+                format!(
+                    "Closing the window keeps the watch in the menu bar. Choose Show Activity to return or Quit Skillscanner to stop. {}",
+                    monitor.guidance()
+                ),
+            )
+        } else {
+            (
+                "start-background",
+                "Keep watching in menu bar",
+                "Keep watching when you close the window and get alerts for changes. Quitting ends the watch.".into(),
+            )
+        };
+        let toggle = Button::new(id).small().outline().label(label).on_click(cx.listener(|this, _, _, cx| {
+            if this.monitor.take().is_none() {
+                this.monitor = crate::background::Monitor::start();
+                this.menu_failed = this.monitor.is_none();
+                this.update_menu(false);
+            }
+            cx.notify();
+        }));
+        v_flex().gap_1().child(h_flex().child(toggle)).child(ui::note(detail, cx)).when(self.menu_failed, |this| {
+            this.child(ui::warning("Could not add the menu bar item. Keep the window open to watch for changes.", cx))
+        })
     }
 
     fn watch_state(&self, cx: &App) -> Div {
@@ -159,7 +229,7 @@ impl Activity {
         }
         let text = match self.watching {
             Some(items) => {
-                format!("✓ Watching {} while this window is open.", count(items, "installed item"))
+                format!("✓ Watching {}.", count(items, "installed item"))
             }
             None => "Looking at the installed items…".into(),
         };
@@ -276,9 +346,10 @@ impl Render for Activity {
             .outline()
             .label("Check installed items again")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(CheckInstalled)));
-        let noticed = ui::panel(cx)
-            .child(ui::section("Noticed"))
-            .child(self.watch_state(cx))
+        let panel = ui::panel(cx).child(ui::section("Noticed")).child(self.watch_state(cx));
+        #[cfg(target_os = "macos")]
+        let panel = panel.child(self.background(cx));
+        let noticed = panel
             .when(noticed.is_empty(), |this| this.child(ui::note("Nothing is new or different so far.", cx)))
             .when(!noticed.is_empty(), |this| this.children(noticed).child(h_flex().child(check)));
         let actions = self.history.actions.clone();

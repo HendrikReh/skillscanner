@@ -4,6 +4,12 @@
 
 ### Added
 
+- On macOS, **Activity → Keep watching in menu bar** keeps the watch running
+  after you close the window. Choose **Show Activity** from the shield to review
+  changes. With permission, Skillscanner.app sends a local alert while hidden
+  without showing item names or paths. Quitting ends the watch and clears the
+  setting.
+
 - Plugin reports in the desktop app group recognized components by type and
   show where each is defined. Hooks and servers show their enabled state.
   Indented paths link components to local files they reference. JSON reports
