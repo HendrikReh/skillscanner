@@ -412,6 +412,11 @@ impl<E: std::error::Error> From<E> for Failure {
 }
 
 fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCode, Failure> {
+    // Clap can miss conflicts between global options on opposite sides of a
+    // subcommand. Check the combined options before contacting the service.
+    if service && (offline || config.is_some() || policy.is_some()) {
+        return Err(Failure("--service cannot be used with --offline, --config or --policy.".into()));
+    }
     let locations = Locations::from_env().ok_or(Failure("your home folder could not be found".into()))?;
     let style = show::Style::new(locations.home.clone());
     let engine: Box<dyn Engine> = if service {
