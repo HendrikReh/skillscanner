@@ -502,6 +502,10 @@ pub struct RemoteSource {
     /// Only this folder.
     #[serde(default)]
     pub path: Option<String>,
+    /// Explicit consent to use a saved Git login for this HTTPS host, including any port.
+    /// Only set on a direct request. Never inferred from the URL or copied from repository data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_auth_host: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -710,3 +710,19 @@ fn the_about_dialog_needs_no_engine(cx: &mut TestAppContext) {
     test.act(|window, cx| window.press("escape", cx));
     assert!(!is_there(&mut test, "copy-about"));
 }
+
+#[gpui_kit::test]
+fn filling_a_suggested_address_never_grants_login_permission(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::with_home(cx, home.path());
+    test.act(|window, cx| {
+        let address = crate::views::Address::new(window, cx);
+        let source = skillscanner_api::RemoteSource {
+            url: "https://git.example/team/repo".into(),
+            git_auth_host: Some("git.example".into()),
+            ..Default::default()
+        };
+        address.set(&source, window, cx);
+        assert_eq!(address.get(cx).unwrap(), skillscanner_api::RemoteSource { git_auth_host: None, ..source });
+    });
+}

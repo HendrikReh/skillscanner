@@ -55,8 +55,12 @@ fn place(root: &str, base: &str, source: &Value) -> Place {
     }
     let version = field("sha").or(field("ref"));
     let git = |url: String, path: Option<&str>| {
-        let source =
-            RemoteSource { url: https(&url), reference: version.map(str::to_owned), path: path.map(str::to_owned) };
+        let source = RemoteSource {
+            url: https(&url),
+            reference: version.map(str::to_owned),
+            path: path.map(str::to_owned),
+            git_auth_host: None,
+        };
         let folder = path.map(|path| format!(", folder {path}")).unwrap_or_default();
         let version = version.map(|version| format!(", version {version}")).unwrap_or_default();
         Place::Elsewhere(format!("{url}{folder}{version}"), checked(&source).ok())
@@ -124,7 +128,7 @@ mod tests {
         let sha = "0123456789012345678901234567890123456789";
         for (source, expected) in [
             (
-                json!({"source": "github", "repo": "o/r", "ref": "v1"}),
+                json!({"source": "github", "repo": "o/r", "ref": "v1", "git_auth_host": "github.com"}),
                 Some(("https://github.com/o/r", Some("v1"), None)),
             ),
             (
@@ -142,6 +146,7 @@ mod tests {
             (json!(null), None),
         ] {
             let Place::Elsewhere(_, found) = place("top/", "", &source) else { panic!("{source}") };
+            assert!(found.as_ref().is_none_or(|s| s.git_auth_host.is_none()), "{source}");
             let found = found.as_ref().map(|s| (s.url.as_str(), s.reference.as_deref(), s.path.as_deref()));
             assert_eq!(found, expected, "{source}");
         }

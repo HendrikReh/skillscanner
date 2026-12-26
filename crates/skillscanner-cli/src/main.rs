@@ -292,15 +292,18 @@ struct Place {
     /// Only this folder of the repository
     #[arg(long, value_name = "FOLDER")]
     path: Option<String>,
+    /// Allow a saved Git login only for this HTTPS host (include any port). Requires an explicit URL.
+    #[arg(long, value_name = "HOST")]
+    git_auth_host: Option<String>,
 }
 
 impl Place {
     fn is_empty(&self) -> bool {
-        self.reference.is_none() && self.path.is_none()
+        self.reference.is_none() && self.path.is_none() && self.git_auth_host.is_none()
     }
 
     fn of(self, url: String) -> RemoteSource {
-        RemoteSource { url, reference: self.reference, path: self.path }
+        RemoteSource { url, reference: self.reference, path: self.path, git_auth_host: self.git_auth_host }
     }
 }
 
@@ -448,6 +451,9 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
             // A folder can have the same name as an item that is installed from it.
             let is_name = |item: &String| !is_remote(item) && !Path::new(item).exists();
             let source = if !installed && items.iter().all(is_name) {
+                if place.git_auth_host.is_some() {
+                    return Err(Failure("--git-auth-host requires an explicit https:// address.".into()));
+                }
                 let agent = match filter.agents[..] {
                     [] => None,
                     [agent] => Some(agent),
@@ -470,7 +476,7 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
         }
         Command::Try { item, place, agent, one, ai, tasks, consent, details, format } => {
             if !is_remote(&item) && !place.is_empty() {
-                return Err(Failure("--ref and --path only work with an https:// address.".into()));
+                return Err(Failure("--ref, --path and --git-auth-host only work with an https:// address.".into()));
             }
             require_machine(engine)?;
             let is_interrupted = interrupted()?;
@@ -514,7 +520,7 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
         Command::Vm { command } => machine(engine, command),
         Command::Compare { item, installed, with, place, agent, details, format } => {
             if with.is_none() && !place.is_empty() {
-                return Err(Failure("--ref and --path only work with --with.".into()));
+                return Err(Failure("--ref, --path and --git-auth-host only work with --with.".into()));
             }
             let with = match with {
                 Some(url) => CompareWith::Remote(place.of(url)),
@@ -534,7 +540,7 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
         }
         Command::Install { source, place, agent, item, online, consent } => {
             if !is_remote(&source) && !place.is_empty() {
-                return Err(Failure("--ref and --path only work with an https:// address.".into()));
+                return Err(Failure("--ref, --path and --git-auth-host only work with an https:// address.".into()));
             }
             let (source, item) = choose(engine, source, place, item)?;
             act(engine, &style, ActionRequest::Install { source, item, agent, online: online.into() }, consent.yes)
@@ -603,7 +609,7 @@ fn source(mut paths: Vec<String>, place: Place, installed: bool, filter: Filter)
         return Err(Failure("--agent, --all and --everywhere only work with --installed.".into()));
     }
     if !is_remote && !place.is_empty() {
-        return Err(Failure("--ref and --path only work with an https:// address.".into()));
+        return Err(Failure("--ref, --path and --git-auth-host only work with an https:// address.".into()));
     }
     Ok(match paths.len() {
         _ if installed => Source::Installed(filter.into()),
@@ -776,9 +782,12 @@ fn choose(
     wait(engine, job, interrupted()?)?;
     let report = engine.report(job)?;
     let source = match (source, report.commit) {
-        (Source::Remote(source), Some(commit)) => {
-            Source::Remote(RemoteSource { url: commit.url, reference: Some(commit.commit), path: source.path })
-        }
+        (Source::Remote(source), Some(commit)) => Source::Remote(RemoteSource {
+            url: commit.url,
+            reference: Some(commit.commit),
+            path: source.path,
+            git_auth_host: source.git_auth_host,
+        }),
         (source, _) => source,
     };
     let mut items: Vec<_> = report.items.into_iter().map(|report| report.item).collect();

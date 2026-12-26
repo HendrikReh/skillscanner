@@ -163,7 +163,9 @@ impl Compare {
                     .child(choice("other", "Another address", Choice::Other, true, cx)),
             )
             .child(ui::note(text, cx))
-            .when(self.choice == Choice::Other, |this| this.child(self.address.fields()))
+            .when(self.choice == Choice::Other, |this| {
+                this.child(self.address.fields()).child(self.address.permission(cx))
+            })
             .child(
                 h_flex().child(
                     Button::new("start-compare")

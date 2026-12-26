@@ -141,6 +141,7 @@ pub struct Address {
     url: Entity<InputState>,
     reference: Entity<InputState>,
     path: Entity<InputState>,
+    git_auth_host: Entity<InputState>,
 }
 
 impl Address {
@@ -150,11 +151,12 @@ impl Address {
             url: input("https://github.com/owner/repository"),
             reference: input("Branch, tag or commit"),
             path: input("Folder"),
+            git_auth_host: input("Host or host:port"),
         }
     }
 
-    fn inputs(&self) -> [&Entity<InputState>; 3] {
-        [&self.url, &self.reference, &self.path]
+    fn inputs(&self) -> [&Entity<InputState>; 4] {
+        [&self.url, &self.reference, &self.path, &self.git_auth_host]
     }
 
     pub fn on_enter<V: 'static>(&self, cx: &mut Context<V>, then: fn(&mut V, &mut Context<V>)) -> Vec<Subscription> {
@@ -170,8 +172,10 @@ impl Address {
     }
 
     pub fn set(&self, source: &RemoteSource, window: &mut Window, cx: &mut App) {
-        let RemoteSource { url, reference, path } = source;
-        let values = [url.clone(), reference.clone().unwrap_or_default(), path.clone().unwrap_or_default()];
+        // A marketplace or installed item can suggest a URL, never consent.
+        let RemoteSource { url, reference, path, .. } = source;
+        let values =
+            [url.clone(), reference.clone().unwrap_or_default(), path.clone().unwrap_or_default(), String::new()];
         for (input, value) in self.inputs().into_iter().zip(values) {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
@@ -179,11 +183,18 @@ impl Address {
 
     /// `None` without an address.
     pub fn get(&self, cx: &App) -> Option<RemoteSource> {
-        let [url, reference, path] = self.inputs().map(|input| {
+        let [url, reference, path, git_auth_host] = self.inputs().map(|input| {
             let text = input.read(cx).value();
             Some(text.trim().to_owned()).filter(|text| !text.is_empty())
         });
-        Some(RemoteSource { url: url?, reference, path })
+        Some(RemoteSource { url: url?, reference, path, git_auth_host })
+    }
+
+    pub fn permission(&self, cx: &App) -> Div {
+        h_flex()
+            .gap_2()
+            .child(ui::note("Optional · Allow a saved Git login for this host only", cx))
+            .child(div().w(px(220.)).child(Input::new(&self.git_auth_host).aria_label("Allow Git login for host")))
     }
 
     pub fn fields(&self) -> Div {
@@ -249,6 +260,7 @@ impl Render for Remote {
             .gap_3()
             .child(heading("Remote", "Check a git repository before you install anything from it.", cx))
             .child(h_flex().gap_2().child(self.address.fields()).child(button))
+            .child(self.address.permission(cx))
             .when(is_new, |this| {
                 let text = "Skillscanner downloads the repository with git, reads it without unpacking it into a \
                             folder, and runs nothing. Everything else that uses the network also waits until you start it: \

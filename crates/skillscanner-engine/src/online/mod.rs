@@ -26,6 +26,26 @@ pub(crate) use claude::Reviews;
 use osv::Osv;
 pub(crate) use worker::{Verdict, Winner, Worked};
 
+/// Check the host and optional port without contacting a server. Reject spellings
+/// that a URL parser would silently rewrite, such as a shortened numeric IP.
+pub(crate) fn canonical_https_authority(host: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(&format!("https://{host}/")) else { return false };
+    let Some(name) = url.host_str() else { return false };
+    let authority = host.to_ascii_lowercase();
+    let Some(port) = authority.strip_prefix(name) else { return false };
+    if !name.starts_with('[')
+        && name
+            .split('.')
+            .any(|label| label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-'))
+    {
+        return false;
+    }
+    port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|p| p.parse::<u16>().is_ok_and(|number| number != 0 && p == number.to_string()))
+}
+
 /// The permission to use the network, and the ways to use it. Everything that contacts a server asks
 /// for it, git included. Only [`LocalEngine`](crate::LocalEngine) makes one, and never when it is
 /// offline.

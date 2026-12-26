@@ -174,7 +174,7 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
         Source::Installed(everything),
         Source::Local { paths: vec![world.path("folder")] },
         Source::Remote(RemoteSource { url: world.url(), ..Default::default() }),
-        Source::Remote(RemoteSource { url: world.url(), reference: Some("missing".into()), path: None }),
+        Source::Remote(RemoteSource { url: world.url(), reference: Some("missing".into()), ..Default::default() }),
     ] {
         let job = engine.start_scan(ScanRequest::from(source)).unwrap();
         note("events", &finish(engine, job));
@@ -190,7 +190,7 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
         Source::Items { ids: vec![plugin.id.clone(), "0".into()] },
         Source::Local { paths: vec![world.path("folder"), world.path("folder/good")] },
         Source::Remote(RemoteSource { url: world.url(), ..Default::default() }),
-        Source::Remote(RemoteSource { url: world.url(), reference: Some("missing".into()), path: None }),
+        Source::Remote(RemoteSource { url: world.url(), reference: Some("missing".into()), ..Default::default() }),
     ] {
         let job = engine.start_evaluation(EvaluationRequest::from(source)).unwrap();
         note("events", &finish(engine, job));
@@ -242,6 +242,9 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
         note("not a report", &engine.report(job));
     }
     note("resolve", &engine.resolve(&RemoteSource { url: world.url(), ..Default::default() }));
+    let wrong_host =
+        RemoteSource { url: world.url(), git_auth_host: Some("other.example".into()), ..Default::default() };
+    assert!(matches!(engine.resolve(&wrong_host), Err(skillscanner_api::Error::InvalidRequest(_))));
     trials(engine, world, &mut note);
 
     for error in [

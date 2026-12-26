@@ -108,7 +108,29 @@ It never runs what it checks on your Mac, and `scan` changes none of your files.
 [user guide](https://hendrikreh.github.io/skillscanner/guide.html) explains the results and exit codes.
 
 A repository is fetched with your installed `git` into a private temporary folder, never checked out, and deleted
-afterwards. Your git settings and logins are not used, so private repositories have to be cloned first.
+afterwards. Downloads use isolated Git settings and start anonymously.
+
+### Private repositories
+
+Enter the direct HTTPS address and name the host you trust. Include the port if the address has one.
+
+```sh
+skillscanner scan https://git.example/team/repo.git --git-auth-host git.example
+skillscanner compare my-skill --with https://git.example/team/repo.git --git-auth-host git.example
+```
+
+In **Remote** or **Compare → Another address**, type the same host in the optional Git login field. Leave it
+blank for anonymous access. Never put a password or token in the URL or the host field.
+
+Skillscanner can ask your configured Git credential helper for a saved login when the host requests it.
+Use a trusted helper that works without a prompt. With the background service, the helper must work under
+the service account. Permission covers that request and follow-up actions on the same pinned source.
+Marketplace links and automatic comparisons with an installed item's upstream stay anonymous.
+Git login permission leaves `--ai` and `--osv` off unless you request them separately.
+
+Use the final clone URL. Authenticated requests refuse redirects. Each repository path segment may contain
+letters A–Z or a–z, digits and `-_.~`. If the address needs escapes or the helper needs an interactive
+sign-in, clone the repository yourself and scan the folder.
 
 ### Try it in a virtual machine
 
@@ -274,7 +296,8 @@ The [CI workflow](.github/workflows/ci.yml) also runs the root workspace tests o
 The desktop app has its own workspace and remains untested on Linux. VM trials require an Apple silicon Mac.
 
 To run the tests on Debian or Ubuntu with stable Rust, Git and a C build toolchain installed,
-install `python3-seccomp` for `/usr/bin/python3` and run `cargo test --locked --workspace` as a regular user.
+install `openssl` for the loopback HTTPS test and `python3-seccomp` for `/usr/bin/python3`. Run
+`cargo test --locked --workspace` as a regular user.
 Only the tests need the Python package. On machines with limited memory, add `-j 2` to limit parallel builds.
 
 | Part | On a Mac | On Linux |

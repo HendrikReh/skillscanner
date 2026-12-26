@@ -144,6 +144,7 @@ pub fn source_of(scanned: &Source, report: &Report, item: &Item) -> Option<Sourc
             url: commit.url.clone(),
             reference: Some(commit.commit.clone()),
             path: source.path.clone(),
+            git_auth_host: source.git_auth_host.clone(),
         })),
         (Source::Local { paths }, _) => {
             let holds = |path: &&String| {
@@ -376,8 +377,12 @@ mod tests {
         assert_eq!(found("/h/other"), None);
 
         // Not the branch, because it can move on.
-        let source =
-            RemoteSource { url: "https://a.example/b".into(), reference: Some("main".into()), path: Some("x".into()) };
+        let source = RemoteSource {
+            url: "https://a.example/b".into(),
+            reference: Some("main".into()),
+            path: Some("x".into()),
+            git_auth_host: Some("a.example".into()),
+        };
         let commit = ResolvedSource {
             url: source.url.clone(),
             reference: source.reference.clone(),

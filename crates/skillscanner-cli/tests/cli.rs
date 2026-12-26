@@ -430,3 +430,11 @@ fn a_trial_needs_its_machine() {
     assert_eq!(run(&["try", "missing"]).0, Some(2));
     assert_eq!(run(&["vm", "remove"]).0, Some(0));
 }
+
+#[test]
+fn private_git_requires_explicit_consent_and_refuses_redirects() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/test_support/private_git.py");
+    let status =
+        Command::new("python3").arg("-I").arg(fixture).arg(env!("CARGO_BIN_EXE_skillscanner")).status().unwrap();
+    assert!(status.success());
+}

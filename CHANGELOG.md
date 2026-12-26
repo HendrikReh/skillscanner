@@ -4,6 +4,12 @@
 
 ### Added
 
+- Scan or compare private HTTPS repositories with a saved Git login. Type the
+  exact host, including any port, in **Remote** or **Compare → Another address**,
+  or pass `--git-auth-host HOST` with the URL. Access stays anonymous by default.
+  Authenticated requests refuse redirects. Marketplace links and automatic
+  comparisons never inherit permission.
+
 - Claude comparison reports in the app and CLI now show when the provider
   reports a fallback or a final refusal. This includes task proposals. JSON
   reports include the optional `provider_events` field when either occurs.

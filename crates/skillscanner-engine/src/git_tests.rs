@@ -79,7 +79,7 @@ impl Origin {
 
     fn at(&self, reference: &str) -> RemoteSource {
         let reference = Some(reference.to_owned()).filter(|name| !name.is_empty());
-        RemoteSource { url: self.url(), reference, path: None }
+        RemoteSource { url: self.url(), reference, path: None, git_auth_host: None }
     }
 
     fn tree(&self) -> Tree {
@@ -165,6 +165,7 @@ fn addresses() {
     #[rustfmt::skip]
     let refused = [
         "", "https://", "https://github.com", "http://git.example/r", "ssh://git.example/r", "git@github.com:o/r",
+        "http://secret@git.example/r", "https://git.example/r?token=secret",
         "ext::sh -c evil", "--upload-pack=evil", "https://user:secret@git.example/r", "https://git.example/r?a#b",
         "https://git.example/a\nb", "https://-oProxyCommand=evil/r", "https://github.com/o/r/issues/1",
     ];
@@ -172,7 +173,12 @@ fn addresses() {
         let error = check(url).unwrap_err().to_string();
         assert!(!error.contains("secret"), "{error}");
     }
-    let source = RemoteSource { url: "github.com/o/r".into(), path: Some("a/../../b".into()), reference: None };
+    let source = RemoteSource {
+        url: "github.com/o/r".into(),
+        path: Some("a/../../b".into()),
+        reference: None,
+        git_auth_host: None,
+    };
     assert!(checked(&source).is_err());
 }
 
@@ -443,4 +449,75 @@ fn a_comparison_with_a_place_that_the_user_names() {
     assert!(unclear.to_string().contains("several items named p"), "{unclear}");
     let named = RemoteSource { path: Some("deep/p".into()), ..copy.at("") };
     assert!(installed.compare(CompareWith::Remote(named)).is_ok());
+}
+
+#[test]
+fn login_requires_an_exact_https_host_and_unambiguous_path() {
+    let check = |url: &str, host: &str| {
+        checked(&RemoteSource { url: url.into(), git_auth_host: Some(host.into()), ..Default::default() })
+    };
+    let accepted = check("https://Git.Example:8443/org/r.git", "GIT.example:8443").unwrap();
+    assert_eq!(accepted.url, "https://git.example:8443/org/r.git");
+    assert_eq!(checked(&accepted).unwrap(), accepted);
+    for host in ["", "*", "*.example", "git.example", "git.example:443", "example:8443", "https://git.example:8443"] {
+        assert!(check(&accepted.url, host).is_err(), "{host}");
+    }
+    for host in ["git.example.", "git..example", "git.example:0", "git.example:0443", "127.1", "git.example:65536"] {
+        assert!(check(&format!("https://{host}/r"), host).is_err(), "{host}");
+    }
+    for url in [
+        "file://git.example/r",
+        "http://git.example/r",
+        "https://git.example.other/r",
+        "https://sub.git.example/r",
+        "https://git.example:443/r",
+        "https://git.example@other/r",
+        "https://git.example/../r",
+        "https://git.example/a/./r",
+        "https://git.example/%2fr",
+        "https://git.example/r?token=secret",
+        "https://git.example/r#main",
+    ] {
+        assert!(check(url, "git.example").is_err(), "{url}");
+    }
+}
+
+#[test]
+fn helper_checks_the_destination_again_before_looking_up_a_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("lookup");
+    let fake = dir.path().join("fake-git");
+    fs::write(&fake, "#!/bin/sh\ncat > \"$HOME/lookup\"\necho username=test\necho password=fake\necho url=other\n")
+        .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let lookup = |input: &str| {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", concat!(include_str!("git_login.sh"), "\nlogin get")])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("SKILLSCANNER_LOGIN_HOST", "git.example")
+            .env("SKILLSCANNER_LOGIN_PATH", "team/repo")
+            .env("SKILLSCANNER_LOGIN_HOME", dir.path())
+            .env("SKILLSCANNER_LOGIN_GIT", &fake)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{input}\n").unwrap();
+        child.wait_with_output().unwrap().stdout
+    };
+    let request = "protocol=https\nhost=git.example\npath=team/repo";
+    for input in [
+        request.replace("https", "http"),
+        request.replace("git.example", "git.example:443"),
+        request.replace("git.example", "other.example"),
+        request.replace("team/repo", "team/other"),
+        format!("host=other.example\n{request}"),
+    ] {
+        assert!(lookup(&input).is_empty());
+        assert!(!marker.exists());
+    }
+    assert_eq!(lookup(&format!("{request}\nwwwauth[]=test")), b"username=test\npassword=fake\n");
+    assert_eq!(fs::read_to_string(marker).unwrap(), format!("{request}\n\n"));
 }

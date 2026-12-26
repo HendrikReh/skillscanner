@@ -166,7 +166,8 @@ fn upstream(
 ) -> Option<Upstream> {
     let version = |reference: Option<&str>| {
         let (url, path) = (url.to_owned(), folder.map(str::to_owned));
-        let source = checked(&RemoteSource { url, reference: reference.map(str::to_owned), path }).ok()?;
+        let source =
+            checked(&RemoteSource { url, reference: reference.map(str::to_owned), path, git_auth_host: None }).ok()?;
         Some(Version { source, plugin: plugin.map(str::to_owned) })
     };
     Some(Upstream { newest: version(reference)?, installed: commit.and_then(|commit| version(Some(commit))) })

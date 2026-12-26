@@ -557,6 +557,13 @@
             "null"
           ],
           "default": null
+        },
+        "git_auth_host": {
+          "description": "Explicit consent to use a saved Git login for this HTTPS host, including any port.\nOnly set on a direct request. Never inferred from the URL or copied from repository data.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

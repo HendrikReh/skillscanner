@@ -169,7 +169,7 @@ One adapter per agent knows its folders, settings and project-level locations:
 - Resolves to a commit first. The report names that commit, never just a branch.
 - Fetches into a bare, shallow, temporary repository and reads files from git's object store. **Nothing is checked out**, so links, filters and odd filenames never reach the disk.
 - Runs with isolated git settings: no hooks, no submodules, no LFS downloads, no credential prompts, HTTPS only.
-- Your git credentials are never used, so a private repository has to be cloned first. Using them with consent per host may follow.
+- Direct HTTPS requests can use a saved Git login with explicit consent for the exact host and port. The credential helper checks the destination and repository path again. Redirects are disabled for these requests. Addresses from repository metadata stay anonymous.
 - Limits on size, file count, depth and time. Reaching a limit makes the result `incomplete`.
 - Plugins that point to another repository or package are listed, not fetched. The report is then at best `incomplete`.
 

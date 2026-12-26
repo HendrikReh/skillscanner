@@ -26,7 +26,9 @@ const LICENSES: [&str; 5] = ["LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", 
 impl Workflow<'_> {
     pub(super) fn fetch(&self, source: &RemoteSource) -> Result<Repository, Error> {
         let online = self.network()?;
-        self.job.send(EventKind::Fetching { url: source.url.clone() });
+        // Never echo a rejected URL (including embedded credentials) into progress.
+        let url = crate::git::checked(source)?.url;
+        self.job.send(EventKind::Fetching { url });
         Repository::fetch(online, source, &self.job.cancel)
     }
 

@@ -186,7 +186,7 @@ fn upstream(marketplace: &Value, name: &str, offer: Option<&Offer>, commit: Opti
         None => marketplace["url"].as_str()?.to_owned(),
     };
     let reference = marketplace["ref"].as_str().map(str::to_owned);
-    let source = checked(&RemoteSource { url, reference, path: None }).ok()?;
+    let source = checked(&RemoteSource { url, reference, path: None, git_auth_host: None }).ok()?;
     let installed = commit.map(str::to_owned).and_then(|commit| match offer.map(|offer| &offer.place) {
         // The commit then belongs to the plugin's own repository.
         Some(Place::Elsewhere(_, own)) => {

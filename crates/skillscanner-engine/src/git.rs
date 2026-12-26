@@ -2,7 +2,8 @@
 //!
 //! The commit is fetched into an empty repository in a private temporary folder, and files are read
 //! from git's own storage. So no name, link or filter from the repository ever takes effect on the
-//! disk. Git runs with none of the user's settings, credentials or hooks, and speaks only HTTPS.
+//! disk. Git speaks only HTTPS. Only a separate, explicitly authorised credential lookup
+//! can read the user's Git settings. The transport always runs with isolated configuration.
 
 use std::{
     env,
@@ -78,6 +79,7 @@ enum Stop {
     Cancelled,
     TooLong,
     TooLarge,
+    Private,
     /// What git said.
     Failed(String),
 }
@@ -92,6 +94,7 @@ impl Repository {
     /// Downloads one commit, without its history.
     pub fn fetch(_: &Online, source: &RemoteSource, cancel: &AtomicBool) -> Result<Self, Error> {
         let source = checked(source)?;
+        let approved = source.git_auth_host.is_some();
         let git = Git::new()?;
         let source = git.resolve(source, cancel)?;
         let format = if source.commit.len() == 64 { "sha256" } else { "sha1" };
@@ -111,7 +114,7 @@ impl Repository {
             "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
             "--no-auto-maintenance", &filter, &source.url, &source.commit,
         ];
-        git.run(&fetch, cancel, read_all).map_err(explain)?;
+        git.remote(&fetch, approved.then_some(&source.url), cancel).map_err(explain)?;
         fs::write(config, initial).map_err(config_error)?;
         let kind = git.run(&["cat-file", "-t", &source.commit], cancel, read_all).map_err(explain)?;
         if kind.trim_ascii() != b"commit" {
@@ -257,13 +260,27 @@ impl Git {
         cancel: &AtomicBool,
         talk: impl FnOnce(ChildStdin, ChildStdout) -> ControlFlow<T, T>,
     ) -> Result<T, Stop> {
+        self.run_with(args, None, cancel, talk)
+    }
+
+    /// Only ls-remote and fetch may opt in. Local object reads never receive a helper.
+    fn remote(&self, args: &[&str], approved: Option<&str>, cancel: &AtomicBool) -> Result<Vec<u8>, Stop> {
+        self.run_with(args, approved, cancel, read_all)
+    }
+
+    fn run_with<T>(
+        &self,
+        args: &[&str],
+        approved: Option<&str>,
+        cancel: &AtomicBool,
+        talk: impl FnOnce(ChildStdin, ChildStdout) -> ControlFlow<T, T>,
+    ) -> Result<T, Stop> {
         let failed = |error: io::Error| Stop::Failed(error.to_string());
         let errors = self.dir.path().join("errors");
         let passed_on = PASSED_ON.iter().filter_map(|name| Some((name, env::var_os(name)?)));
-        let mut child = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        command
             .args(SETTINGS.iter().flat_map(|setting| ["-c", setting]))
-            .args(example_host())
-            .args(args)
             .current_dir(self.dir.path().join("repository"))
             .env_clear()
             .envs(passed_on)
@@ -283,11 +300,16 @@ impl Git {
             .env("GIT_LITERAL_PATHSPECS", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(File::create(&errors).map_err(failed)?)
-            // Git starts helpers. All of them are stopped together.
-            .process_group(0)
-            .spawn()
-            .map_err(failed)?;
+            .process_group(0);
+        if let Some(url) = approved {
+            let home = env::home_dir().filter(|p| p.is_absolute()).ok_or(Stop::Private)?;
+            self.authorize(&mut command, url, &home)?;
+            // Even a server or helper that echoes a secret must not put it in a report or on disk.
+            command.stderr(Stdio::null());
+        } else {
+            command.args(example_host()).stderr(File::create(&errors).map_err(failed)?);
+        }
+        let mut child = command.args(args).spawn().map_err(failed)?;
         let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
             unreachable!("both are piped");
         };
@@ -302,6 +324,7 @@ impl Git {
             (Break(out), _) => Ok(out),
             (_, Err(stop)) => Err(stop),
             (Continue(out), Ok(status)) if status.success() => Ok(out),
+            (_, Ok(_)) if approved.is_some() => Err(Stop::Private),
             (_, Ok(status)) => {
                 let mut text = Vec::new();
                 let _ = File::open(errors).and_then(|file| file.take(4096).read_to_end(&mut text));
@@ -311,6 +334,21 @@ impl Git {
                 Err(Stop::Failed(line.map_or_else(|| format!("git ended with {status}"), str::to_owned)))
             }
         }
+    }
+
+    /// The helper is constant shell code. All user data travels as separate environment
+    /// values and the login stays on the credential protocol pipes between Git processes.
+    fn authorize(&self, command: &mut Command, url: &str, home: &Path) -> Result<(), Stop> {
+        let (host, path) = url.strip_prefix("https://").and_then(|u| u.split_once('/')).ok_or(Stop::Private)?;
+        const HELPER: &str = concat!("credential.helper=!", include_str!("git_login.sh"), "\nlogin");
+        command
+            .args(["-c", "http.followRedirects=false", "-c", "credential.useHttpPath=true", "-c", HELPER])
+            .env("GIT_ALLOW_PROTOCOL", "https")
+            .env("SKILLSCANNER_LOGIN_HOST", host)
+            .env("SKILLSCANNER_LOGIN_PATH", path)
+            .env("SKILLSCANNER_LOGIN_HOME", home)
+            .env("SKILLSCANNER_LOGIN_GIT", &self.program);
+        Ok(())
     }
 
     /// Waits for git, and stops it at the first limit it reaches.
@@ -336,7 +374,7 @@ impl Git {
     }
 
     fn resolve(&self, source: RemoteSource, cancel: &AtomicBool) -> Result<ResolvedSource, Error> {
-        let RemoteSource { url, reference, path } = source;
+        let RemoteSource { url, reference, path, git_auth_host } = source;
         let mut out = ResolvedSource { url, reference, commit: String::new(), path };
         if let Some(commit) = out.reference.as_deref().filter(|name| is_commit(name)) {
             out.commit = commit.to_lowercase();
@@ -350,7 +388,9 @@ impl Git {
         let peeled: Vec<String> = wanted.iter().map(|name| format!("{name}^{{}}")).collect();
         let mut args = vec!["ls-remote", "--quiet", &out.url];
         args.extend(wanted.iter().chain(&peeled).map(String::as_str));
-        let answer = self.run(&args, cancel, read_all).map_err(|stop| explain(stop, &out))?;
+        let answer = self
+            .remote(&args, git_auth_host.as_ref().map(|_| out.url.as_str()), cancel)
+            .map_err(|stop| explain(stop, &out))?;
         let answer = String::from_utf8_lossy(&answer);
         let commit = |wanted: &str| {
             // The server may return other names that end in the same way.
@@ -406,7 +446,7 @@ fn unfinished(stop: &Stop) -> &'static str {
         Stop::Cancelled => "the scan was stopped here",
         Stop::TooLong => "it took too long; the rest was not read",
         Stop::TooLarge => "too much data; the rest was not read",
-        Stop::Failed(_) => "git could not read it",
+        Stop::Private | Stop::Failed(_) => "git could not read it",
     }
 }
 
@@ -416,10 +456,14 @@ fn explain(stop: Stop, source: &ResolvedSource) -> Error {
         Stop::Cancelled => "The scan was cancelled.".into(),
         Stop::TooLong => format!("{url} took longer than {} minutes.", MAX_TIME.as_secs() / 60),
         Stop::TooLarge => format!("{url} is larger than {} MB.", MAX_DOWNLOAD >> 20),
+        Stop::Private => format!(
+            "Git could not read {url}. Check the saved Git login, repository address and access. \
+             Private requests cannot follow redirects."
+        ),
         Stop::Failed(error) if error.contains("could not read Username") || error.contains("Authentication failed") => {
             format!(
-                "{url} does not exist or is private. Skillscanner never uses your git credentials. \
-                 Clone a private repository yourself, then scan the folder."
+                "{url} does not exist or is private. No saved Git login was allowed. \
+                 For a private repository, enter the exact host in the app or use --git-auth-host HOST."
             )
         }
         Stop::Failed(error) if error.contains("not our ref") || error.contains("unadvertised object") => {
@@ -432,15 +476,27 @@ fn explain(stop: Stop, source: &ResolvedSource) -> Error {
     })
 }
 
+/// Require the exact HTTPS authority, including any explicit port. Refuse ambiguous
+/// numeric hosts, encoded delimiters and paths that could differ between Git and a helper.
+fn private_address(host: &str, repository: &str, consent: &str) -> bool {
+    if !host.eq_ignore_ascii_case(consent) {
+        return false;
+    }
+    crate::online::canonical_https_authority(host)
+        && repository.split('/').all(|part| {
+            !matches!(part, "." | "..") && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+        })
+}
+
 /// Checks what the user or a marketplace wrote before git sees it.
 pub(crate) fn checked(source: &RemoteSource) -> Result<RemoteSource, Error> {
     let invalid = |message: String| Err(Error::InvalidRequest(message));
+    let bad_address = || invalid("Enter an HTTPS address for a Git repository without a query or fragment.".into());
     let url = source.url.trim();
-    let shown = visible(url);
     let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
     let is_test = CAN_READ_DISK && scheme == "file";
     if !scheme.eq_ignore_ascii_case("https") && !is_test || url.starts_with("git@") {
-        return invalid(format!("{shown} is not an HTTPS address. Only https:// is supported."));
+        return invalid("Only HTTPS repository addresses are supported.".into());
     }
     let (host, repository) = rest.split_once('/').unwrap_or((rest, ""));
     if host.contains('@') {
@@ -449,17 +505,25 @@ pub(crate) fn checked(source: &RemoteSource) -> Result<RemoteSource, Error> {
     let is_host = host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte));
     let is_plain = |text: &str| text.chars().all(|c| !c.is_whitespace() && !c.is_control() && !"\\?#".contains(c));
     if !is_test && (host.is_empty() || !is_host || host.starts_with('-')) || !is_plain(repository) {
-        return invalid(format!("{shown} is not the address of a git repository."));
+        return bad_address();
+    }
+    if let Some(consent) = &source.git_auth_host
+        && (is_test || !private_address(host, repository, consent))
+    {
+        return invalid(
+            "For a saved Git login, enter the exact HTTPS host including any port and use a plain repository path."
+                .into(),
+        );
     }
     let mut out = source.clone();
     let mut parts: Vec<&str> = repository.split('/').filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
-        return invalid(format!("{shown} is not the address of a git repository."));
+        return bad_address();
     }
     // What the browser shows for a folder or file: owner/repository/tree/branch/folder
     if host.eq_ignore_ascii_case("github.com") && parts.len() > 2 {
         if !matches!(parts[2], "tree" | "blob") || parts.len() < 4 {
-            return invalid(format!("{shown} is not the address of a git repository."));
+            return bad_address();
         }
         if out.reference.is_some() || out.path.is_some() {
             return invalid("The address already names a branch. Remove that part, or the options.".into());
