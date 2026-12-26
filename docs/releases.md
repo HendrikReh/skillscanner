@@ -40,8 +40,9 @@ The app has a separate GitHub attestation covering the final ZIP digest and the
 workflow's verification of the signed app. The build runs on the maintainer's Mac.
 The verifier also checks the app and helper locally against the expected Developer ID
 team, identifiers, architecture, hardened runtime, timestamps and entitlements. It
-checks the version and commit in the signed bundle, validates the attached Apple
-notarization ticket and asks Gatekeeper to assess the app.
+checks the version and commit in the signed bundle, requires the notices of its libraries,
+validates the attached Apple notarization ticket and asks Gatekeeper to assess the app.
+Version 0.2.0 has no notices. The verifier accepts that for its published commit only.
 
 Wait for the command to print **Verified** and exit successfully before unpacking.
 A failed check can leave unverified files in the destination. A checksum alone cannot
@@ -115,6 +116,10 @@ Keep the password out of shell commands, chat and files.
 **Check the profile.** After either method, run `xcrun notarytool history --keychain-profile Skillscanner --output-format json >/dev/null`.
 If the profile is missing, check the macOS user and the exact profile name before
 trying setup again.
+
+Before you tag, run `python3 -I tools/notices.py write` with the Rust version for the build and
+commit any change. The app contains [the notices of its libraries](dependencies.md#third-party-notices),
+and `build` stops when they do not match the lockfiles.
 
 Start in a clean checkout of the reviewed tag with both Cargo versions matching it.
 Set `TAG` and `COMMIT` as above. Pick a fresh work directory for each build.

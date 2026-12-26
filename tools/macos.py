@@ -22,6 +22,9 @@ EXE = "skillscanner-app"
 HELPER = "skillscanner-vm"
 BUNDLE = "io.github.hendrikreh.skillscanner"
 ICON = "Skillscanner.icns"
+NOTICES = "THIRD_PARTY_NOTICES.txt"
+# The app of version 0.2.0, published before it had the notices.
+WITHOUT_NOTICES = "16b3472855023ba817ad194e312fe69352295d88"
 VM = {"com.apple.security.virtualization": True}
 CODESIGN = "/usr/bin/codesign"
 XCRUN = "/usr/bin/xcrun"
@@ -53,6 +56,10 @@ def metadata(version, revision):
     }
 
 
+def resources(revision):
+    return {ICON} if revision == WITHOUT_NOTICES else {ICON, NOTICES}
+
+
 def requirement(team, identifier):
     if not re.fullmatch("[A-Z0-9]{10}", team):
         raise ValueError("expected an Apple Developer Team ID")
@@ -78,8 +85,11 @@ def verify_bundle(app, team, version, revision, *, stapled):
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     if info != metadata(version, revision):
         raise ValueError("unexpected app identity, version or source revision")
-    if not (contents / "Resources" / ICON).is_file():
-        raise ValueError("missing icon")
+    files = {path.name: path for path in (contents / "Resources").iterdir()}
+    if files.keys() != resources(revision) or not all(p.is_file() and not p.is_symlink() for p in files.values()):
+        raise ValueError("unexpected or missing resources")
+    if NOTICES in files and not files[NOTICES].read_bytes().startswith(b"Third-party notices for Skillscanner\n"):
+        raise ValueError("unexpected third-party notices")
     binaries = contents / "MacOS"
     for name in (EXE, HELPER):
         if output("/usr/bin/lipo", "-archs", binaries / name).strip() != b"arm64":
@@ -92,10 +102,9 @@ def verify_bundle(app, team, version, revision, *, stapled):
         check("/usr/sbin/spctl", "--assess", "--type", "execute", "--verbose=4", app)
 
 
-def build(directory, team, identity, version, revision):
-    requirement(team, BUNDLE)
-    if not re.fullmatch("[0-9a-fA-F]{40}", identity):
-        raise ValueError("specify the Developer ID Application certificate fingerprint")
+def assemble(directory, version, revision):
+    """The complete app, not signed yet."""
+    check(sys.executable, "-I", ROOT / "tools/notices.py", "check")
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     cargo = ("rustup", "run", "stable", "cargo", "build", "--release", "--locked")
     check(*cargo, "-p", HELPER, "--target-dir", target)
@@ -107,10 +116,22 @@ def build(directory, team, identity, version, revision):
     binaries.mkdir(parents=True)
     (contents / "Resources").mkdir()
     shutil.copyfile(ROOT / "branding" / ICON, contents / "Resources" / ICON)
+    shutil.copyfile(ROOT / NOTICES, contents / "Resources" / NOTICES)
+    # The About dialog opens it in an editor. A saved change would break the signature.
+    (contents / "Resources" / NOTICES).chmod(0o444)
     (contents / "Info.plist").write_bytes(plistlib.dumps(metadata(version, revision)))
     for src in (target / "release" / HELPER, target / "desktop/release" / EXE):
         shutil.copyfile(src, binaries / src.name)
         (binaries / src.name).chmod(0o755)
+    return app
+
+
+def build(directory, team, identity, version, revision):
+    requirement(team, BUNDLE)
+    if not re.fullmatch("[0-9a-fA-F]{40}", identity):
+        raise ValueError("specify the Developer ID Application certificate fingerprint")
+    app = assemble(directory, version, revision)
+    binaries = app / "Contents/MacOS"
     sign = (CODESIGN, "--force", "--options", "runtime", "--timestamp", "--sign", identity)
     check(*sign, "--identifier", BUNDLE + ".vm", "--entitlements",
           ROOT / "crates/skillscanner-vm/vm.entitlements", binaries / HELPER)
@@ -123,13 +144,13 @@ def make_zip(app, path):
     check("/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", app, path)
 
 
-def inspect_zip(archive, destination=None):
+def inspect_zip(archive, revision, destination=None):
     # Use one ZIP parser for validation and extraction. Write only known files
     # to a private, empty directory, without restoring special metadata.
     root = f"{APP}/Contents"
     required = {f"{root}/{part}" for part in (
-        "Info.plist", "MacOS/" + EXE, "MacOS/" + HELPER, "Resources/" + ICON,
-        "_CodeSignature/CodeResources",
+        "Info.plist", "MacOS/" + EXE, "MacOS/" + HELPER, "_CodeSignature/CodeResources",
+        *("Resources/" + name for name in resources(revision)),
     )}
     allowed = required | {f"{root}/CodeResources"}
     folders = {f"{APP}/", f"{root}/", f"{root}/MacOS/", f"{root}/Resources/", f"{root}/_CodeSignature/"}
@@ -161,7 +182,7 @@ def inspect_zip(archive, destination=None):
 
 def verify_archive(archive, team, version, revision):
     with tempfile.TemporaryDirectory() as tmp:
-        inspect_zip(archive, Path(tmp))
+        inspect_zip(archive, revision, Path(tmp))
         verify_bundle(Path(tmp) / APP, team, version, revision, stapled=True)
 
 
@@ -198,7 +219,7 @@ def notarize(directory, team, profile, version, revision):
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         archive = Path(tmp) / name
         make_zip(app, archive)
-        inspect_zip(archive)
+        inspect_zip(archive, revision)
         wait_for_apple(directory, archive, profile)
         check(XCRUN, "stapler", "staple", app)
         archive.unlink()

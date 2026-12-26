@@ -18,6 +18,7 @@ COMMIT = "b" * 40
 SUBMISSION = "d18dfa13-fddd-4ac7-a29c-b27c6ba7ba36"
 TAG = "v1.2.3"
 APP_ZIP = "Skillscanner-v1.2.3-macos-arm64.zip"
+NOTICES = "Skillscanner.app/Contents/Resources/THIRD_PARTY_NOTICES.txt"
 
 
 class AppTests(unittest.TestCase):
@@ -29,11 +30,13 @@ class AppTests(unittest.TestCase):
         self.binary.parent.mkdir(parents=True)
         self.binary.write_bytes(b"signed fixture")
 
-    def fixture_zip(self, extra=None, mode=stat.S_IFREG, helper=True):
+    def fixture_zip(self, extra=None, mode=stat.S_IFREG, helper=True, notices=True):
         files = ["Info.plist", "MacOS/skillscanner-app", "Resources/Skillscanner.icns",
                  "_CodeSignature/CodeResources", "CodeResources"]
         if helper:
             files.append("MacOS/skillscanner-vm")
+        if notices:
+            files.append("Resources/THIRD_PARTY_NOTICES.txt")
         with zipfile.ZipFile(self.zip, "w") as archive:
             for name in files:
                 item = zipfile.ZipInfo("Skillscanner.app/Contents/" + name)
@@ -46,17 +49,33 @@ class AppTests(unittest.TestCase):
 
     def test_exact_layout(self):
         self.fixture_zip()
-        macos.inspect_zip(self.zip)
-        for extra in ("../escape", "Other.app/Contents/Info.plist", "Skillscanner.app/Contents/MacOS/extra"):
+        macos.inspect_zip(self.zip, COMMIT)
+        for extra in ("../escape", "Other.app/Contents/Info.plist", "Skillscanner.app/Contents/MacOS/extra",
+                      "Skillscanner.app/Contents/Resources/extra"):
             self.fixture_zip(extra)
             with self.assertRaises(ValueError):
-                macos.inspect_zip(self.zip)
+                macos.inspect_zip(self.zip, COMMIT)
         self.fixture_zip(helper=False)
         with self.assertRaises(ValueError):
-            macos.inspect_zip(self.zip)
+            macos.inspect_zip(self.zip, COMMIT)
         self.fixture_zip("Skillscanner.app/Contents/MacOS/skillscanner-vm", stat.S_IFLNK, helper=False)
         with self.assertRaises(ValueError):
-            macos.inspect_zip(self.zip)
+            macos.inspect_zip(self.zip, COMMIT)
+
+    def test_only_the_published_app_is_without_notices(self):
+        self.fixture_zip()
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            macos.inspect_zip(self.zip, macos.WITHOUT_NOTICES)
+        self.fixture_zip(notices=False)
+        macos.inspect_zip(self.zip, macos.WITHOUT_NOTICES)
+        for revision in (COMMIT, "local"):
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                macos.inspect_zip(self.zip, revision)
+        # A link or a program is not a text.
+        for mode in (stat.S_IFLNK, stat.S_IFREG):
+            self.fixture_zip(NOTICES, mode, notices=False)
+            with self.assertRaises(ValueError):
+                macos.inspect_zip(self.zip, COMMIT)
 
     @patch("macos.verify_bundle")
     def test_verify_uses_tag_version_and_extracts_before_assessment(self, verify):
@@ -72,15 +91,68 @@ class AppTests(unittest.TestCase):
             macos.main()
         verify.assert_called_once()
 
+    def fixture_app(self, revision):
+        contents = self.binary.parents[1]
+        (contents / "Info.plist").write_bytes(macos.plistlib.dumps(macos.metadata("1.2.3", revision)))
+        (contents / "Resources").mkdir()
+        (contents / "Resources" / macos.ICON).touch()
+        (contents / "Resources" / macos.NOTICES).write_text("Third-party notices for Skillscanner\n")
+        return contents.parent
+
+    @patch("macos.check")
+    @patch("macos.output", return_value=b"arm64")
+    @patch("macos.verify_code")
+    def test_resources_are_exact(self, verify, output, check):
+        app = self.fixture_app(COMMIT)
+        folder = app / "Contents/Resources"
+        notices = folder / macos.NOTICES
+
+        def refuse(reason, revision=COMMIT):
+            with self.assertRaisesRegex(ValueError, reason):
+                macos.verify_bundle(app, TEAM, "1.2.3", revision, stapled=False)
+
+        macos.verify_bundle(app, TEAM, "1.2.3", COMMIT, stapled=False)
+        (folder / "extra").touch()
+        refuse("resources")
+        (folder / "extra").unlink()
+        notices.write_text("Something else")
+        refuse("notices")
+        notices.unlink()
+        refuse("resources")
+        notices.symlink_to(folder / macos.ICON)
+        refuse("resources")
+        notices.unlink()
+        info = macos.plistlib.dumps(macos.metadata("1.2.3", macos.WITHOUT_NOTICES))
+        (app / "Contents/Info.plist").write_bytes(info)
+        macos.verify_bundle(app, TEAM, "1.2.3", macos.WITHOUT_NOTICES, stapled=False)
+        notices.touch()
+        refuse("resources", macos.WITHOUT_NOTICES)
+
+    @patch("macos.check")
+    def test_the_app_gets_the_notices_after_their_check(self, check):
+        target = self.root / "target"
+        for file in ("release/skillscanner-vm", "desktop/release/skillscanner-app"):
+            (target / file).parent.mkdir(parents=True)
+            (target / file).write_bytes(b"program")
+        with patch.dict("os.environ", {"CARGO_TARGET_DIR": str(target)}):
+            app = macos.assemble(self.root / "work", "1.2.3", COMMIT)
+        self.assertEqual(check.call_args_list[0].args[-2:], (macos.ROOT / "tools/notices.py", "check"))
+        notices = app / "Contents/Resources" / macos.NOTICES
+        self.assertEqual(notices.read_bytes(), (macos.ROOT / macos.NOTICES).read_bytes())
+        self.assertEqual(stat.S_IMODE(notices.stat().st_mode), 0o444)
+        # Wrong notices never get as far as a build.
+        check.reset_mock()
+        check.side_effect = subprocess.CalledProcessError(1, "notices")
+        with self.assertRaises(subprocess.CalledProcessError):
+            macos.assemble(self.root / "other", "1.2.3", COMMIT)
+        check.assert_called_once()
+        self.assertFalse((self.root / "other").exists())
+
     @patch("macos.check")
     @patch("macos.output", return_value=b"arm64")
     @patch("macos.verify_code")
     def test_stapled_ticket_and_gatekeeper_are_both_required(self, verify, output, check):
-        contents = self.binary.parents[1]
-        (contents / "Info.plist").write_bytes(macos.plistlib.dumps(macos.metadata("1.2.3", COMMIT)))
-        (contents / "Resources").mkdir()
-        (contents / "Resources" / macos.ICON).touch()
-        app = contents.parent
+        app = self.fixture_app(COMMIT)
         macos.verify_bundle(app, TEAM, "1.2.3", COMMIT, stapled=True)
         self.assertEqual(check.call_args_list[-2].args, (macos.XCRUN, "stapler", "validate", app))
         self.assertEqual(check.call_args.args, ("/usr/sbin/spctl", "--assess", "--type", "execute",

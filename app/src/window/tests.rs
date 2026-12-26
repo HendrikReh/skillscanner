@@ -578,9 +578,13 @@ fn the_about_dialog_says_what_this_is(cx: &mut TestAppContext) {
     // People paste this into public reports.
     assert!(copied.contains("Data folder: ~/") && !copied.contains(&*home.path().to_string_lossy()), "{copied}");
 
-    for (link, address) in
-        [("website", "github.io/skillscanner/"), ("source", "/skillscanner"), ("license", "/LICENSE")]
-    {
+    // This test does not run in a packaged app, so the notices are the ones on the website.
+    for (link, address) in [
+        ("website", "github.io/skillscanner/"),
+        ("source", "/skillscanner"),
+        ("license", "/LICENSE"),
+        ("notices", "/THIRD_PARTY_NOTICES.txt"),
+    ] {
         test.act(|window, cx| window.click(link, cx));
         assert!(test.cx.opened_url().unwrap().ends_with(address), "{link}");
     }

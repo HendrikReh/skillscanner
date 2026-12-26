@@ -313,5 +313,6 @@ license in the usual sense, but a source-available one.
 
 Everything published before this change, including versions 0.1.0 and 0.2.0, stays under the MIT License.
 
-The libraries that Skillscanner uses keep their own licenses. The website includes IBM Plex fonts under the
+The libraries that Skillscanner uses keep their own licenses, which are in
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt). The website includes IBM Plex fonts under the
 [SIL Open Font License 1.1](site/assets/fonts/OFL-1.1.txt).

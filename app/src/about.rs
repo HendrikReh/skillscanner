@@ -2,7 +2,12 @@
 //!
 //! It works without the engine, because the version matters most when something else does not work.
 
-use std::{env, fs, path::Path, process::Command, sync::Arc};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
 
 use gpui_kit::{
     component::{
@@ -25,7 +30,7 @@ const BUILT_WITH: &str = "Rust, GPUI 0.3.0 and GPUI Kit 1.1.0";
 const SCRIPTS: &str = "tree-sitter 0.27.3 for Bash, JavaScript, Python and TypeScript";
 const THANKS: &str = "Made with open source: GPUI and GPUI Kit under Apache 2.0, tree-sitter under MIT.";
 /// ID, name, text and address.
-const LINKS: [(&str, &str, &str, &str); 3] = [
+const LINKS: [(&str, &str, &str, &str); 4] = [
     ("website", "Website", "hendrikreh.github.io/skillscanner", "https://hendrikreh.github.io/skillscanner/"),
     ("source", "Source", "github.com/HendrikReh/skillscanner", "https://github.com/HendrikReh/skillscanner"),
     (
@@ -34,7 +39,15 @@ const LINKS: [(&str, &str, &str, &str); 3] = [
         "PolyForm Noncommercial 1.0.0",
         "https://github.com/HendrikReh/skillscanner/blob/master/LICENSE",
     ),
+    (
+        NOTICES,
+        "Libraries",
+        "Copyright notices and licenses",
+        "https://github.com/HendrikReh/skillscanner/blob/master/THIRD_PARTY_NOTICES.txt",
+    ),
 ];
+const NOTICES: &str = "notices";
+const NOTICES_FILE: &str = "Resources/THIRD_PARTY_NOTICES.txt";
 
 /// A name and its value.
 pub type Row = (&'static str, String);
@@ -58,10 +71,15 @@ fn rows(engine: Option<Vec<Row>>, paths: &Paths, window: &Window) -> Vec<Row> {
     rows
 }
 
-/// Only the released app knows it. The release tool writes it there, and the signature protects it.
+/// A file in the packaged app. The packaging tool writes it there, and the signature protects it.
+fn packaged(program: &Path, file: &str) -> Option<PathBuf> {
+    let file = program.parent()?.parent()?.join(file);
+    file.is_file().then_some(file)
+}
+
+/// Only the released app knows it.
 fn source_commit() -> Option<String> {
-    let program = env::current_exe().ok()?;
-    let commit = value(&program.parent()?.parent()?.join("Info.plist"), "SkillscannerSourceCommit")?;
+    let commit = value(&packaged(&env::current_exe().ok()?, "Info.plist")?, "SkillscannerSourceCommit")?;
     let is_commit = commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
     is_commit.then(|| commit[..12].to_owned())
 }
@@ -95,6 +113,15 @@ fn value(file: &Path, key: &str) -> Option<String> {
     Some(rest.split_once("</string>")?.0.to_owned())
 }
 
+fn follow(id: &str, address: &str, cx: &App) {
+    // The packaged app has the notices that fit its libraries, also without an internet connection.
+    let program = env::current_exe().ok().filter(|_| id == NOTICES);
+    match program.and_then(|program| packaged(&program, NOTICES_FILE)) {
+        Some(file) => cx.open_with_system(&file),
+        None => cx.open_url(address),
+    }
+}
+
 pub fn open(icon: &Arc<Image>, engine: Option<Vec<Row>>, paths: &Paths, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
@@ -121,7 +148,7 @@ fn content(icon: &Arc<Image>, rows: &[Row], cx: &App) -> Div {
     };
     let facts = rows.iter().map(|(label, value)| row(label, value.clone().into_any_element()));
     let links = LINKS.map(|(id, label, text, address)| {
-        let link = Button::new(id).link().h_auto().p_0().label(text).on_click(move |_, _, cx| cx.open_url(address));
+        let link = Button::new(id).link().h_auto().p_0().label(text).on_click(move |_, _, cx| follow(id, address, cx));
         // As wide as its text, so that a click next to it does nothing.
         row(label, h_flex().child(link).into_any_element()).items_center()
     });
@@ -151,7 +178,9 @@ fn content(icon: &Arc<Image>, rows: &[Row], cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     // Named imports: `use gpui_kit::*` would replace the standard `#[test]`.
-    use super::{BUILT_WITH, COPYRIGHT, LINKS, SCRIPTS, fs, source_commit, system, value};
+    use super::{
+        BUILT_WITH, COPYRIGHT, LINKS, NOTICES, NOTICES_FILE, SCRIPTS, fs, packaged, source_commit, system, value,
+    };
 
     #[test]
     fn the_copyright_is_the_one_in_the_license() {
@@ -173,6 +202,21 @@ mod tests {
             let version = rest.split_once('"').unwrap().0;
             assert!(text.contains(&format!("{name} {version}")), "{text}, but it is {name} {version}");
         }
+    }
+
+    #[test]
+    fn the_notices_are_in_the_packaged_app() {
+        let folder = tempfile::tempdir().unwrap();
+        let contents = folder.path().join("Skillscanner.app/Contents");
+        let program = contents.join("MacOS/skillscanner-app");
+        assert_eq!(packaged(&program, NOTICES_FILE), None);
+        fs::create_dir_all(contents.join("Resources")).unwrap();
+        fs::write(contents.join(NOTICES_FILE), "").unwrap();
+        assert_eq!(packaged(&program, NOTICES_FILE), Some(contents.join(NOTICES_FILE)));
+        // The packaging tool and the website use the same name.
+        let name = NOTICES_FILE.strip_prefix("Resources/").unwrap();
+        assert!(include_str!("../../tools/macos.py").contains(&format!("\nNOTICES = \"{name}\"\n")));
+        assert!(LINKS.iter().any(|link| link.0 == NOTICES && link.3.ends_with(&format!("/{name}"))));
     }
 
     #[test]

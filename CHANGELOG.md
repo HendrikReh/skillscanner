@@ -8,6 +8,10 @@
   details: system, graphics, engine, detection rules, agents and what it is built with.
   Open it with **About Skillscanner** in the app menu or with the version in the sidebar.
   **Copy details** copies the technical details for a problem report.
+- The Mac app contains the [copyright notices and license texts](THIRD_PARTY_NOTICES.txt) of its
+  libraries and icons. Open them with **Copyright notices and licenses** in the About dialog. The
+  source archive has the same file, which also covers the command-line programs. The app of version
+  0.2.0 does not have it.
 
 ### Changed
 

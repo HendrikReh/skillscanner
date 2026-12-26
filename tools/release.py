@@ -17,11 +17,11 @@ SUMS = "SHA256SUMS"
 # Only public source inputs. In particular, never copy a working tree or tracker.
 SOURCES = (
     "Cargo.toml", "Cargo.lock", "rustfmt.toml", "deny.toml", "LICENSE", "README.md",
-    "CHANGELOG.md", "SECURITY.md", "PLAN.md", "app", "crates", "branding", "docs",
+    "THIRD_PARTY_NOTICES.txt", "CHANGELOG.md", "SECURITY.md", "PLAN.md", "app", "crates", "branding", "docs",
     "experiments", "site", "tools",
 )
 REQUIRED = {
-    "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "app/Cargo.toml",
+    "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "THIRD_PARTY_NOTICES.txt", "app/Cargo.toml",
     "app/Cargo.lock", "app/src/main.rs", "crates/skillscanner-cli/src/main.rs",
     "branding/skillscanner-app-icon.svg",
 }
