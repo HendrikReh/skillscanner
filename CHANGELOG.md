@@ -9,6 +9,12 @@
   Open it with **About Skillscanner** in the app menu or with the version in the sidebar.
   **Copy details** copies the technical details for a problem report.
 
+### Changed
+
+- Skillscanner is now under the [PolyForm Noncommercial License 1.0.0](LICENSE). You can still read,
+  use, change and share it, but not for commercial purposes. Everything published before this
+  change, including versions 0.1.0 and 0.2.0, stays under the MIT License.
+
 ### Fixed
 
 - Local HTTP test servers now close their listeners and cancel unfinished

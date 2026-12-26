@@ -20,6 +20,7 @@ use crate::{model::Paths, ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TAGLINE: &str = "Checks skills and plugins for AI agents.";
 const COPYRIGHT: &str = "Copyright © 2026 Hendrik Reh";
+const TERMS: &str = "Free to use, change and share for noncommercial purposes, without warranty.";
 const BUILT_WITH: &str = "Rust, GPUI 0.3.0 and GPUI Kit 1.1.0";
 const SCRIPTS: &str = "tree-sitter 0.27.3 for Bash, JavaScript, Python and TypeScript";
 const THANKS: &str = "Made with open source: GPUI and GPUI Kit under Apache 2.0, tree-sitter under MIT.";
@@ -27,7 +28,12 @@ const THANKS: &str = "Made with open source: GPUI and GPUI Kit under Apache 2.0,
 const LINKS: [(&str, &str, &str, &str); 3] = [
     ("website", "Website", "hendrikreh.github.io/skillscanner", "https://hendrikreh.github.io/skillscanner/"),
     ("source", "Source", "github.com/HendrikReh/skillscanner", "https://github.com/HendrikReh/skillscanner"),
-    ("license", "License", "MIT", "https://github.com/HendrikReh/skillscanner/blob/master/LICENSE"),
+    (
+        "license",
+        "License",
+        "PolyForm Noncommercial 1.0.0",
+        "https://github.com/HendrikReh/skillscanner/blob/master/LICENSE",
+    ),
 ];
 
 /// A name and its value.
@@ -136,6 +142,7 @@ fn content(icon: &Arc<Image>, rows: &[Row], cx: &App) -> Div {
             v_flex()
                 .gap_1()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(COPYRIGHT))
+                .child(ui::note(TERMS, cx))
                 .child(ui::note(THANKS, cx)),
         )
         .child(h_flex().justify_between().child(copy).child(close))
@@ -144,13 +151,14 @@ fn content(icon: &Arc<Image>, rows: &[Row], cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     // Named imports: `use gpui_kit::*` would replace the standard `#[test]`.
-    use super::{BUILT_WITH, COPYRIGHT, SCRIPTS, fs, source_commit, system, value};
+    use super::{BUILT_WITH, COPYRIGHT, LINKS, SCRIPTS, fs, source_commit, system, value};
 
     #[test]
     fn the_copyright_is_the_one_in_the_license() {
         let license = include_str!("../../LICENSE");
-        assert!(license.starts_with("MIT License"));
-        assert!(license.contains(&COPYRIGHT.replace('©', "(c)")), "{license}");
+        assert!(license.starts_with(&format!("Required Notice: {COPYRIGHT} ")), "{license}");
+        let name = LINKS[2].2;
+        assert!(license.contains(&name.replace("Noncommercial", "Noncommercial License")), "{name}");
     }
 
     #[test]

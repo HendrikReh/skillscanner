@@ -362,7 +362,7 @@ The results are in [docs/detection.md](docs/detection.md).
 | Platforms | macOS first; engine and CLI kept portable to Linux. The [README](README.md#use-it-on-another-system) lists what is made for macOS |
 | First agents | Claude, Codex, `.agents`, Gemini with Antigravity, and Hermes. Editor extensions since M3. |
 | Items marked `review` | Warn and ask on a Mac, fail in CI |
-| License | MIT |
+| License | PolyForm Noncommercial 1.0.0. Up to version 0.2.0: MIT |
 
 ## 12. Not verified yet
 

@@ -306,5 +306,12 @@ says what we measured and what still gets past it.
 
 ## License
 
-[MIT](LICENSE). The website includes IBM Plex fonts under the
+Skillscanner is under the [PolyForm Noncommercial License 1.0.0](LICENSE). You can read the source, and use,
+change and share Skillscanner for any noncommercial purpose. That includes personal use, and use by schools,
+charities and public institutions. Commercial use is not allowed. Because of that limit, this is not an open source
+license in the usual sense, but a source-available one.
+
+Everything published before this change, including versions 0.1.0 and 0.2.0, stays under the MIT License.
+
+The libraries that Skillscanner uses keep their own licenses. The website includes IBM Plex fonts under the
 [SIL Open Font License 1.1](site/assets/fonts/OFL-1.1.txt).
