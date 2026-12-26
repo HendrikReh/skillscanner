@@ -382,19 +382,20 @@ impl<'t> Python<'_, '_, 't> {
                 value
             }
             "list" | "tuple" | "set" | "expression_list" => {
-                let mut parts = Vec::new();
-                let mut truncated = false;
-                for part in children(node) {
-                    let value = self.expr(part);
-                    if part.kind() == "list_splat" && !value.parts.is_empty() {
-                        truncated |= value.parts_truncated;
-                        parts.extend(value.parts.iter().cloned());
-                    } else {
-                        parts.push((String::new(), value));
+                let items = children(node);
+                // Plain literals are bounded by source size. A splat can double a list on every line.
+                let mut value = if items.iter().any(|item| item.kind() == "list_splat") {
+                    let mut list = Value::unknown();
+                    for item in items {
+                        let part = self.expr(item);
+                        let expand = item.kind() == "list_splat"
+                            && (!part.parts.is_empty() || matches!(&*part.symbol, "list()" | "tuple()"));
+                        extend_list(&mut list, &part, !expand);
                     }
-                }
-                let mut value = Value::list(parts);
-                value.parts_truncated = truncated;
+                    list
+                } else {
+                    Value::list(items.into_iter().map(|item| (String::new(), self.expr(item))).collect())
+                };
                 if node.kind() == "list" {
                     value.symbol = "list()".into();
                 }
@@ -504,8 +505,9 @@ impl<'t> Python<'_, '_, 't> {
         let operator = node.child_by_field_name("operator").map_or("", |operator| operator.kind());
         match operator {
             "+" if !left.parts.is_empty() || !right.parts.is_empty() => {
-                let mut value = Value::list(left.parts.iter().chain(right.parts.iter()).cloned().collect());
-                value.parts_truncated = left.parts_truncated || right.parts_truncated;
+                let mut value = Value::unknown();
+                extend_list(&mut value, &left, false);
+                extend_list(&mut value, &right, false);
                 if &*left.symbol == "list()" {
                     value.symbol = left.symbol;
                 }
@@ -1333,8 +1335,8 @@ impl<'t> Python<'_, '_, 't> {
     }
 }
 
-/// Preserve argument positions for incrementally built command lines. Bound the
-/// expansion of repeated extensions, including lists that extend themselves.
+/// Bound repeated list expansion while keeping the origins of even the omitted
+/// values. Only report lost positions if the result is used as a command.
 fn extend_list(list: &mut Value, arg: &Value, append: bool) {
     list.taint.add(&arg.taint);
     let room = super::MAX_FACTS.saturating_sub(list.parts.len());

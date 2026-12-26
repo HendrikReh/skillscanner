@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Repeatedly rebuilding a Python list with `+` or `[*items]` could exhaust
+  memory during an offline scan. The scanner now tracks the first 400 positions
+  in rebuilt lists. It still tracks every item in a plain list literal.
+
 - Offline scans now report a coverage gap when a Python subprocess uses an
   argument list that exceeded the tracking limit. Findings from the retained
   arguments still count. Long lists used only as data do not trigger this gap.
