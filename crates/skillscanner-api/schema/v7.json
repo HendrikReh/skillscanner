@@ -571,7 +571,8 @@
         "approve",
         "install",
         "guard",
-        "undo"
+        "undo",
+        "purge"
       ]
     },
     "Problem": {
@@ -2428,6 +2429,25 @@
             "type",
             "action"
           ]
+        },
+        {
+          "description": "Permanently deletes one completed quarantine and its saved files.\nShow the plan and obtain explicit confirmation before applying it.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "purge"
+            },
+            "action": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "action"
+          ]
         }
       ]
     },
@@ -2534,6 +2554,11 @@
           "description": "No longer accepts them.",
           "type": "string",
           "const": "withdraw"
+        },
+        {
+          "description": "Deletes the private copy or its recovery record.",
+          "type": "string",
+          "const": "delete"
         }
       ]
     },

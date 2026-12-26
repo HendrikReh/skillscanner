@@ -4,6 +4,12 @@
 
 ### Added
 
+- In **Activity**, choose **Delete permanently…** on a completed quarantine,
+  or run `skillscanner purge NUMBER` with the number from `skillscanner history`.
+  Review the saved items and confirm to delete the entire quarantine and its
+  recovery record. **This cannot be undone.** Current settings and installed
+  items stay as they are.
+
 - On macOS, **Activity → Keep watching in menu bar** keeps the watch running
   after you close the window. Choose **Show Activity** from the shield to review
   changes. With permission, Skillscanner.app sends a local alert while hidden

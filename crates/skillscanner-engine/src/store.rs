@@ -2,7 +2,7 @@
 //!
 //! Each action has a folder with a record, which is written before each step. After a crash, only
 //! the last step that was begun is in doubt, and the files tell whether it was done. So an action can
-//! be undone from any state. Nothing that belongs to the user is ever deleted.
+//! be undone from any state. Only a separately confirmed purge deletes quarantined data.
 
 use std::{
     collections::HashSet,
@@ -30,6 +30,9 @@ use crate::{
     policy::Accepted,
     tree::{Tree, WrittenTree, hex, read_file},
 };
+
+mod purge;
+pub(crate) use purge::Purge;
 
 const RECORD: &str = "action.json";
 /// What was taken away, and what will be put in a new place.
@@ -159,7 +162,12 @@ impl Store {
         let explain = |error: String| format!("The record of action {id} cannot be read: {error}.");
         let data = match read_file(&file, MAX_RECORD_BYTES) {
             Ok((data, _)) => data,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if is_there(&self.folder_of(id).join(purge::PENDING))? {
+                    return Err(purge::interrupted(id));
+                }
+                return Ok(None);
+            }
             Err(error) => return Err(explain(error.to_string())),
         };
         serde_json::from_slice(&data).map(Some).map_err(|error| explain(error.to_string()))
@@ -241,7 +249,7 @@ impl Store {
     ) -> Result<Record, String> {
         let _lock = self.lock()?;
         check(&record.steps)?;
-        record.id = self.ids().last().map_or(1, |last| last + 1);
+        record.id = self.ids().last().copied().unwrap_or(0).checked_add(1).ok_or("No more action numbers.")?;
         record.time = now();
         record.state = ActionState::Unfinished;
         record.begun = 0;

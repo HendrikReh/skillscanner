@@ -156,6 +156,7 @@ skillscanner install https://github.com/owner/repository --agent codex --item my
             <tr><td><code>approve NAME</code></td><td>Accepts the findings, for exactly the present content. After any change, they count again. Add <code>--reason</code> and say why.</td></tr>
             <tr><td><code>history</code></td><td>Lists what you did.</td></tr>
             <tr><td><code>undo NUMBER</code></td><td>Takes one of these changes back, also an installation. The name of the item works, too.</td></tr>
+            <tr><td><code>purge NUMBER</code></td><td>Permanently deletes every saved item and the recovery record for one completed quarantine. Use the number from <code>history</code>. <strong>This cannot be undone.</strong></td></tr>
           </tbody>
         </table></div>
         <p>You see the plan first: which folder moves, and which lines change in which file.</p>
@@ -167,7 +168,8 @@ skillscanner install https://github.com/owner/repository --agent codex --item my
           <li><strong>Restart the agent afterwards.</strong> Hooks and servers that are running already go on until then.</li>
           <li><strong>Taking an item away doesn’t repair what it already did.</strong> If it read a login, change that login.</li>
           <li><strong>Undo refuses if someone changed the same place in the meantime.</strong> It says which file that is, and leaves it alone.</li>
-          <li>In scripts, <code>--yes</code> skips the question. <code>approve</code> always asks, so that an agent can’t approve something by mistake.</li>
+          <li>In Activity, choose <strong>Delete permanently…</strong> to review what a quarantine holds. Deleting it leaves installed items and current settings alone. If deletion stops partway through, run <code>skillscanner purge NUMBER</code> to review and finish it.</li>
+          <li>In scripts, <code>--yes</code> skips the question for reversible changes except approvals. Both <code>approve</code> and <code>purge</code> require confirmation in a terminal.</li>
         </ul>
       </section>
 

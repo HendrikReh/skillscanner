@@ -68,7 +68,7 @@ skillscanner explain autorun.hook    # say what a rule means
 skillscanner try ~/Downloads/thing   # run it in a throwaway virtual machine, see below
 ```
 
-It can also change what is installed. Each command shows its plan and asks first, and each change can be undone:
+You can review and undo changes to installed items.
 
 ```bash
 skillscanner install https://github.com/owner/repo --agent claude --item my-skill
@@ -80,6 +80,13 @@ skillscanner undo my-plugin          # take it back
 skillscanner watch                   # say when an installed item changes
 skillscanner guard claude            # make Claude Code ask before it uses a skill
 ```
+
+To free space, choose **Delete permanently…** in **Activity** or run `skillscanner purge NUMBER` with
+a quarantine number from `skillscanner history`. Review the plan before confirming. **This cannot be undone.**
+It deletes all the saved items in that quarantine and the recovery record. Current settings, replacement
+items and the targets of links stay in place. The command requires confirmation in a terminal and has no
+`--yes` option. If deletion stops partway through, run the same command to review and finish it. An empty
+numbered folder prevents a future action from reusing that number.
 
 A harmless sample plugin with a startup hook and a hidden message gives:
 
@@ -195,8 +202,8 @@ for an item that you checked. The [guide](https://hendrikreh.github.io/skillscan
 3. **Decide.** Show what it can do and why it needs attention: `pass`, `review`, `block` or `incomplete`. Never "safe".
    How good a skill is, is a separate question with a separate answer.
 4. **Try,** if you want. Run it in a virtual machine and see what it does. That can only add to the findings.
-5. **Act.** Install exactly the files that were checked, or take an item away. Every step is written down first, so that
-   it can be undone.
+5. **Act.** Install exactly the files that were checked, or take an item away. Skillscanner keeps a recovery record
+   until you permanently delete the quarantine.
 
 One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v7.json). The command-line tool and
 the desktop app are both clients of it, so they give the same answer.

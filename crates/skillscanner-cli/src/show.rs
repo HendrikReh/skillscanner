@@ -124,6 +124,9 @@ pub fn plan(style: &Style, plan: &ActionPlan) -> String {
 
 pub fn done(action: &Action) -> String {
     let (name, id) = (visible(&action.name), action.id.0);
+    if action.kind == ActionKind::Purge {
+        return format!("Permanently deleted quarantine {id} ({name}).\n");
+    }
     if action.state == ActionState::Undone {
         return format!("Done. {name} is no longer {}.\n", action.kind.past());
     }

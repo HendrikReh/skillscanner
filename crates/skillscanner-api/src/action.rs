@@ -1,4 +1,4 @@
-//! Changes to what is installed. Each one is planned first, and can be undone.
+//! Changes to what is installed. Each is planned first. Permanent deletion cannot be undone.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,9 @@ pub enum ActionRequest {
     Guard { agent: Agent, program: String, arguments: Vec<String> },
     /// Takes back an earlier action.
     Undo { action: ActionId },
+    /// Permanently deletes one completed quarantine and its saved files.
+    /// Show the plan and obtain explicit confirmation before applying it.
+    Purge { action: ActionId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
@@ -52,6 +55,8 @@ pub enum ActionKind {
     Install,
     Guard,
     Undo,
+    // Only returned for a purge request. Never offered on a live item.
+    Purge,
 }
 
 impl ActionKind {
@@ -64,6 +69,7 @@ impl ActionKind {
             Self::Install => "install",
             Self::Guard => "guard",
             Self::Undo => "undo",
+            Self::Purge => "permanently delete",
         }
     }
 
@@ -76,6 +82,7 @@ impl ActionKind {
             Self::Install => "installed",
             Self::Guard => "guarded",
             Self::Undo => "undone",
+            Self::Purge => "permanently deleted",
         }
     }
 }
@@ -120,6 +127,8 @@ pub enum StepKind {
     Accept,
     /// No longer accepts them.
     Withdraw,
+    /// Deletes the private copy or its recovery record.
+    Delete,
 }
 
 impl StepKind {
@@ -131,6 +140,7 @@ impl StepKind {
             Self::Edit => "Change",
             Self::Accept => "Accept",
             Self::Withdraw => "No longer accept",
+            Self::Delete => "Delete",
         }
     }
 }

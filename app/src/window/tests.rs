@@ -280,6 +280,54 @@ fn a_quarantined_skill_can_come_back(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn permanent_deletion_requires_its_own_confirmation(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::with_home(cx, home.path());
+    select(&mut test, View::Installed, "hidden");
+    test.act(|window, cx| window.click("quarantine", cx));
+    test.act(|window, cx| window.click("go-on", cx));
+    test.act(|window, cx| window.click("close-action", cx));
+    test.act(|window, cx| window.press("cmd-5", cx));
+    test.act(|window, cx| window.click(("purge", 1u64), cx));
+    assert!(is_there(&mut test, "confirm-purge"));
+    assert!(!is_there(&mut test, "go-on"));
+    test.act(|window, cx| window.click("close-action", cx));
+    assert_eq!(engine(home.path()).history().unwrap().actions.len(), 1);
+    test.act(|window, cx| window.click(("purge", 1u64), cx));
+    test.act(|window, cx| window.click("confirm-purge", cx));
+    test.act(|window, cx| window.click("close-action", cx));
+    assert!(engine(home.path()).history().unwrap().actions.is_empty());
+    test.act(|window, _| {
+        assert!(window.try_find(("undo", 1u64)).is_none());
+        assert!(window.try_find(("purge", 1u64)).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn older_quarantines_are_reachable_in_activity(cx: &mut TestAppContext) {
+    let home = home();
+    let actions = skillscanner_api::data_folder(home.path()).join("actions");
+    for id in 1..=101 {
+        let record = format!(
+            r#"{{"id":{id},"kind":"quarantine","name":"old","agents":[],"time":1,"state":"done","steps":[],"begun":0}}"#
+        );
+        put(&actions, &[(&format!("{id}/action.json"), &record)]);
+    }
+    let mut test = Test::with_home(cx, home.path());
+    test.act(|window, cx| window.press("cmd-5", cx));
+    test.act(|window, cx| {
+        use gpui_kit::{ScrollDelta, point, px};
+        window.scroll("guard", ScrollDelta::Pixels(point(px(0.), px(-20_000.))), cx);
+    });
+    test.act(|window, cx| {
+        assert!(window.try_find(("purge", 1u64)).is_none());
+        window.click("older-actions", cx);
+    });
+    test.act(|window, _| assert!(window.try_find(("purge", 1u64)).is_some()));
+    assert!(!is_there(&mut test, "older-actions"));
+}
+
+#[gpui_kit::test]
 fn approving_needs_a_reason(cx: &mut TestAppContext) {
     let home = home();
     let mut test = Test::with_home(cx, home.path());

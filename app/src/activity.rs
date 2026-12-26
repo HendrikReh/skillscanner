@@ -31,6 +31,7 @@ pub struct Activity {
     engine: Shared,
     paths: Paths,
     history: History,
+    history_limit: usize,
     error: Option<SharedString>,
     /// Since the app was started, with the time. The latest is the last one.
     noticed: Vec<(u64, ItemChange)>,
@@ -96,6 +97,7 @@ impl Activity {
             engine,
             paths,
             history: History::default(),
+            history_limit: MOST,
             error: None,
             noticed: Vec::new(),
             unseen: 0,
@@ -297,7 +299,7 @@ impl Activity {
 
     fn action(&self, now: u64, action: &Action, cx: &mut Context<Self>) -> Div {
         let is_undone = action.state == ActionState::Undone;
-        let mut text = action.kind.past().to_owned();
+        let mut text = format!("#{} · {}", action.id.0, action.kind.past());
         if !action.agents.is_empty() {
             let agents: Vec<_> = action.agents.iter().map(|agent| agent.label()).collect();
             text += &format!(" · {}", agents.join(", "));
@@ -320,6 +322,15 @@ impl Activity {
                 .accessibility_label(format!("Undo: {} was {}", visible(&action.name), action.kind.past()))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask(start.clone()))))
         });
+        let purge = (action.kind == ActionKind::Quarantine && action.state == ActionState::Done).then(|| {
+            let start = Start::purge(action);
+            Button::new(("purge", action.id.0))
+                .small()
+                .outline()
+                .label("Delete permanently…")
+                .accessibility_label(format!("Permanently delete {} from quarantine", visible(&action.name)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask(start.clone()))))
+        });
         let name = div().font_weight(FontWeight::SEMIBOLD).child(visible(&action.name));
         ui::panel(cx)
             .child(
@@ -327,7 +338,8 @@ impl Activity {
                     .items_start()
                     .gap_2()
                     .child(v_flex().flex_1().min_w_0().child(name).child(ui::note(text, cx)).children(steps))
-                    .children(undo),
+                    .children(undo)
+                    .children(purge),
             )
             .when(action.state == ActionState::Unfinished, |this| {
                 this.child(ui::warning("This was interrupted. Undo it, and then do it again.", cx))
@@ -352,9 +364,10 @@ impl Render for Activity {
         let noticed = panel
             .when(noticed.is_empty(), |this| this.child(ui::note("Nothing is new or different so far.", cx)))
             .when(!noticed.is_empty(), |this| this.children(noticed).child(h_flex().child(check)));
-        let actions = self.history.actions.clone();
-        let more = actions.len().saturating_sub(MOST);
-        let actions: Vec<_> = actions.iter().take(MOST).map(|action| self.action(now, action, cx)).collect();
+        let more = self.history.actions.len().saturating_sub(self.history_limit);
+        let actions = &self.history.actions;
+        let actions: Vec<_> =
+            actions.iter().take(self.history_limit).map(|action| self.action(now, action, cx)).collect();
         let problems = &self.history.problems;
         let problems = (!problems.is_empty()).then(|| {
             let line = |problem: &skillscanner_api::Problem| {
@@ -376,7 +389,15 @@ impl Render for Activity {
             })
             .children(actions)
             .when(more > 0, |this| {
-                this.child(ui::note(format!("+ {more} more. The command-line tool shows everything."), cx))
+                let older = Button::new("older-actions")
+                    .small()
+                    .outline()
+                    .label(format!("Show older actions ({more} remaining)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.history_limit += MOST;
+                        cx.notify();
+                    }));
+                this.child(h_flex().child(older))
             })
             .children(problems);
         div().id("activity").size_full().overflow_y_scrollbar().child(body.pr_3().pb_4())

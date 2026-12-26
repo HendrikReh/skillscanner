@@ -387,8 +387,7 @@ impl Engine for LocalEngine {
     fn apply(&self, id: JobId) -> Result<Action, Error> {
         let prepared = lock(&self.planned(id)?.prepared).take();
         let prepared = prepared.ok_or(Error::InvalidRequest("This was done already, or it has failed.".into()))?;
-        let record = prepared.apply(&self.files.locations()?).map_err(Error::InvalidRequest)?;
-        Ok(Action::from(&record))
+        prepared.apply(&self.files.locations()?).map_err(Error::InvalidRequest)
     }
 
     fn history(&self) -> Result<History, Error> {
@@ -583,6 +582,7 @@ impl Job {
                 actions::guard(locations, agent, &program, &arguments)
             }
             ActionRequest::Undo { action } => actions::undo(locations, action),
+            ActionRequest::Purge { action } => actions::purge(locations, action),
             ActionRequest::Approve { item, reason, online: _ } => {
                 let mut found = actions::installed(locations);
                 found.retain(|found| found.item.id == item);

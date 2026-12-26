@@ -8,8 +8,8 @@ use std::{
 
 use serde_json::json;
 use skillscanner_api::{
-    ActionId, ActionKind, ActionPlan, ActionState, Agent, Decision, InventoryQuery, ItemKind, ItemReport, Severity,
-    Status, visible,
+    Action, ActionId, ActionKind, ActionPlan, ActionState, Agent, Decision, InventoryQuery, ItemKind, ItemReport,
+    Severity, Status, visible,
 };
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
     edit::{Change, Key},
     install,
     scan::is_complete,
-    store::{NEW, Record, Step, Store},
+    store::{NEW, Purge, Record, Step, Store},
     tree::Tree,
     trial::Results,
 };
@@ -34,6 +34,7 @@ pub(crate) struct Prepared {
 enum Work {
     New(Box<New>),
     Undo(ActionId),
+    Purge(Purge),
 }
 
 struct New {
@@ -328,6 +329,11 @@ pub(crate) fn undo(locations: &Locations, id: ActionId) -> Result<Prepared, Stri
     Ok(Prepared { plan, work: Work::Undo(id) })
 }
 
+pub(crate) fn purge(locations: &Locations, id: ActionId) -> Result<Prepared, String> {
+    let (plan, purge) = Store::at(&locations.data).plan_purge(id)?;
+    Ok(Prepared { plan, work: Work::Purge(purge) })
+}
+
 impl Prepared {
     /// Payload retained alongside the visible plan until the user applies it.
     pub fn retained_bytes(&self) -> u64 {
@@ -337,6 +343,9 @@ impl Prepared {
             if let Some(tree) = &new.tree {
                 size = size.saturating_add(tree.bytes);
             }
+        }
+        if let Work::Purge(purge) = &self.work {
+            size = size.saturating_add(purge.retained_bytes());
         }
         size
     }
@@ -358,8 +367,8 @@ impl Prepared {
         Self { plan, work: Work::New(Box::new(new)) }
     }
 
-    /// Does everything, or nothing.
-    pub fn apply(&self, locations: &Locations) -> Result<Record, String> {
+    /// Carries out an agreed plan. Only a purge is irreversible.
+    pub fn apply(&self, locations: &Locations) -> Result<Action, String> {
         if let Some(refusal) = &self.plan.refusal {
             return Err(refusal.clone());
         }
@@ -374,7 +383,8 @@ impl Prepared {
             None
         };
         let store = Store::at(&locations.data);
-        match &self.work {
+        let record = match &self.work {
+            Work::Purge(purge) => return store.purge(purge, &self.plan),
             Work::Undo(id) => store.undo(id.0),
             Work::New(new) => store.run(new.record.clone(), new.tree.as_ref(), || {
                 if new.off.is_empty() {
@@ -391,7 +401,8 @@ impl Prepared {
                     None => Ok(()),
                 }
             }),
-        }
+        }?;
+        Ok(Action::from(&record))
     }
 }
 

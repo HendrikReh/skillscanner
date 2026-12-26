@@ -97,7 +97,8 @@ pub trait Engine: Send + Sync {
     /// Returns what the action would do, for the user to agree to.
     fn plan(&self, job: JobId) -> Result<ActionPlan, Error>;
 
-    /// Does what the plan of this job says, or nothing at all. Works once.
+    /// Carries out the agreed plan once. A purge is irreversible. If interrupted,
+    /// plan the same purge again to finish removing the remaining files.
     fn apply(&self, job: JobId) -> Result<Action, Error>;
 
     /// Lists what was done so far.

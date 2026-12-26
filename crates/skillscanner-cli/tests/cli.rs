@@ -268,6 +268,21 @@ fn changes_can_be_undone() {
 }
 
 #[test]
+fn purge_needs_a_number_and_interactive_confirmation() {
+    let home = home();
+    let name = "a\u{202e}b";
+    assert_eq!(run(&home, &["quarantine", name, "--yes"]).0, Some(0));
+    let (code, out, error) = run(&home, &["purge", "1"]);
+    assert_eq!(code, Some(2), "{out}{error}");
+    assert!(out.contains("cannot be undone") && error.contains("terminal"), "{out}{error}");
+    assert!(!error.contains("--yes"));
+    for args in [vec!["purge", name], vec!["purge", "1", "--yes"]] {
+        assert_eq!(run(&home, &args).0, Some(2));
+    }
+    assert_eq!(run(&home, &["undo", "1", "--yes"]).0, Some(0));
+}
+
+#[test]
 fn blocked_items_are_not_installed() {
     let home = home();
     fs::create_dir_all(home.path().join("bad")).unwrap();

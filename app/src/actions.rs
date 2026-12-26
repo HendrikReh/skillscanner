@@ -94,8 +94,13 @@ impl Start {
                 let (source, item, agents) = (source?, first.id.clone(), first.install_for.clone());
                 Self::Install { name, source, item, agents, online }
             }
-            ActionKind::Guard | ActionKind::Undo => return None,
+            ActionKind::Guard | ActionKind::Undo | ActionKind::Purge => return None,
         })
+    }
+
+    pub fn purge(action: &Action) -> Self {
+        let title = format!("Delete quarantine {} permanently?", action.id.0);
+        Self::Plan { title, request: ActionRequest::Purge { action: action.id } }
     }
 
     pub fn undo(action: &Action) -> Self {
@@ -116,7 +121,11 @@ impl ActionDialog {
     pub fn new(engine: Shared, paths: Paths, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let reason = cx.new(|cx| InputState::new(window, cx).placeholder("For example: I wrote it myself"));
         let events = cx.subscribe(&reason, |this, _, event, cx| match event {
-            InputEvent::PressEnter { .. } => this.go_on(cx),
+            InputEvent::PressEnter { .. } => {
+                if matches!(this.stage, Some(Stage::Reason { .. })) {
+                    this.go_on(cx);
+                }
+            }
             InputEvent::Change => cx.notify(),
             _ => {}
         });
@@ -315,6 +324,9 @@ impl ActionDialog {
                 let refusal = plan.refusal.as_ref().map(|refusal| ui::error(self.paths.in_text(refusal), cx));
                 v_flex()
                     .gap_3()
+                    .when(plan.kind == ActionKind::Purge, |this| {
+                        this.child(ui::warning(format!("Delete {} from quarantine forever?", visible(&plan.name)), cx))
+                    })
                     .children(refusal)
                     .children(plan.report.as_ref().map(|report| Self::findings(report, cx)))
                     // Before the steps, because these can be long.
@@ -332,7 +344,9 @@ impl ActionDialog {
                 v_flex()
                     .gap_1()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(text))
-                    .when(!is_undone, |this| this.child(ui::note("You can undo this under Activity.", cx)))
+                    .when(!is_undone && action.kind != ActionKind::Purge, |this| {
+                        this.child(ui::note("You can undo this under Activity.", cx))
+                    })
             }
             Stage::Failed(error) => v_flex().child(ui::error(self.paths.in_text(error), cx)),
         }
@@ -365,6 +379,13 @@ impl ActionDialog {
                     ActionKind::Install => "Install",
                     ActionKind::Guard => "Set it up",
                     ActionKind::Undo => "Undo",
+                    ActionKind::Purge => {
+                        let delete = Button::new("confirm-purge")
+                            .danger()
+                            .label("Delete permanently")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_on(cx)));
+                        return buttons.child(close("Cancel", cx)).child(delete);
+                    }
                 };
                 buttons.child(close("Cancel", cx)).child(next(label, cx))
             }

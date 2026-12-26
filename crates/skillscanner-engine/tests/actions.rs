@@ -597,3 +597,130 @@ fn damaged_records_are_reported() {
     home.undo(second.id).unwrap();
     assert!(home.undo(ActionId(99)).unwrap_err().contains("no action 99"));
 }
+
+#[test]
+fn purge_only_removes_the_reviewed_quarantine() {
+    let path = ".claude/skills/a/SKILL.md";
+    let home = home(&[(path, SKILL), (".claude/skills/b/SKILL.md", SKILL)]);
+    symlink(home.path(".claude/skills/b"), home.path(".claude/skills/a/link")).unwrap();
+    let a = home.act(home.quarantine(Agent::Claude, "a")).unwrap();
+    let folder = data_folder(home.folder.path()).join(format!("actions/{}", a.id.0));
+    let request = ActionRequest::Purge { action: a.id };
+    let (plan, job) = home.plan(request.clone()).unwrap();
+    assert_eq!(plan.kind, ActionKind::Purge);
+    assert!(plan.notes[0].contains("cannot be undone"));
+    assert_eq!(plan.steps.len(), 2);
+    assert!(plan.steps.iter().all(|step| step.kind == StepKind::Delete));
+    assert!(plan.steps[0].detail.contains(".claude/skills/a"));
+    assert!(folder.join("held/0/a/SKILL.md").exists());
+    home.write(path, "replacement");
+    let before = home.snapshot();
+    let action = home.engine.apply(job).unwrap();
+    assert_eq!(action.kind, ActionKind::Purge);
+    assert_eq!(home.snapshot(), before);
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    assert!(home.engine.history().unwrap().actions.is_empty());
+    assert!(home.engine.apply(job).is_err());
+    assert!(home.undo(a.id).is_err());
+    assert!(home.plan(request).is_err());
+    let b = home.act(home.quarantine(Agent::Claude, "b")).unwrap();
+    assert!(b.id.0 > a.id.0);
+    assert!(home.undo(a.id).is_err());
+    home.undo(b.id).unwrap();
+    assert_eq!(home.snapshot(), before);
+}
+
+#[test]
+fn purge_forgets_settings_without_exposing_or_restoring_them() {
+    let home = plugin_home();
+    let action = home.act(home.quarantine(Agent::Claude, "user")).unwrap();
+    let settings = home.read(".claude.json");
+    let (plan, job) = home.plan(ActionRequest::Purge { action: action.id }).unwrap();
+    assert!(!format!("{plan:?}").contains("sk-secret"));
+    assert!(plan.notes.iter().any(|note| note.contains(".claude.json")));
+    assert_eq!(plan.steps.len(), 1);
+    let result = home.engine.apply(job).unwrap();
+    assert!(!format!("{result:?}").contains("sk-secret"));
+    assert_eq!(home.read(".claude.json"), settings);
+    assert!(home.undo(action.id).is_err());
+}
+
+#[test]
+fn purge_rejects_other_actions_and_a_quarantine_restored_after_preview() {
+    let home = plugin_home();
+    let disabled = home.act(home.disable(Agent::Claude, "on")).unwrap();
+    assert!(home.plan(ActionRequest::Purge { action: disabled.id }).is_err());
+    home.undo(disabled.id).unwrap();
+    let before = home.snapshot();
+    let a = home.act(home.quarantine(Agent::Claude, "on")).unwrap();
+    let request = ActionRequest::Purge { action: a.id };
+    let (_, job) = home.plan(request.clone()).unwrap();
+    home.undo(a.id).unwrap();
+    assert!(home.engine.apply(job).is_err());
+    assert!(home.plan(request).is_err());
+    assert_eq!(home.snapshot(), before);
+}
+
+#[test]
+fn purge_rejects_changed_files_unexpected_slots_and_redirected_storage() {
+    let home = home(&[(".claude/skills/a/SKILL.md", SKILL)]);
+    let a = home.act(home.quarantine(Agent::Claude, "a")).unwrap();
+    let request = ActionRequest::Purge { action: a.id };
+    let folder = data_folder(home.folder.path()).join(format!("actions/{}", a.id.0));
+    let held = folder.join("held");
+    let (_, job) = home.plan(request.clone()).unwrap();
+    fs::write(held.join("0/a/SKILL.md"), "changed").unwrap();
+    assert!(home.engine.apply(job).is_err());
+    fs::create_dir(held.join("01")).unwrap();
+    assert!(home.plan(request.clone()).is_err());
+    fs::remove_dir(held.join("01")).unwrap();
+    let (_, job) = home.plan(request.clone()).unwrap();
+    fs::rename(&held, home.path("elsewhere")).unwrap();
+    symlink(home.path("elsewhere"), &held).unwrap();
+    assert!(home.engine.apply(job).is_err());
+    assert!(home.plan(request).is_err());
+    assert_eq!(home.read("elsewhere/0/a/SKILL.md"), "changed");
+    assert!(folder.join("action.json").exists());
+}
+
+#[test]
+fn purge_refuses_unfinished_or_inconsistent_records() {
+    let home = home(&[(".claude/skills/a/SKILL.md", SKILL)]);
+    let a = home.act(home.quarantine(Agent::Claude, "a")).unwrap();
+    let folder = data_folder(home.folder.path()).join(format!("actions/{}", a.id.0));
+    let file = folder.join("action.json");
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for (field, value) in [
+        ("/state", serde_json::json!("unfinished")),
+        ("/id", serde_json::json!(99)),
+        ("/steps/0/take_away/held", serde_json::json!("../../elsewhere")),
+    ] {
+        let mut bad = record.clone();
+        *bad.pointer_mut(field).unwrap() = value;
+        fs::write(&file, bad.to_string()).unwrap();
+        assert!(home.plan(ActionRequest::Purge { action: a.id }).is_err());
+        assert!(folder.join("held/0/a/SKILL.md").exists());
+    }
+}
+
+#[test]
+fn interrupted_purge_requires_a_fresh_plan_for_the_remainder_and_blocks_undo() {
+    let home = home(&[(".claude/skills/a/SKILL.md", SKILL), (".claude/skills/b/SKILL.md", SKILL)]);
+    let items = ["a", "b"].map(|name| home.item(Agent::Claude, name).id).to_vec();
+    let a = home.act(ActionRequest::Quarantine { items }).unwrap();
+    let folder = data_folder(home.folder.path()).join(format!("actions/{}", a.id.0));
+    let request = ActionRequest::Purge { action: a.id };
+    let (plan, job) = home.plan(request.clone()).unwrap();
+    assert_eq!(plan.steps.len(), 3);
+    fs::rename(folder.join("action.json"), folder.join("deleting.json")).unwrap();
+    fs::remove_dir_all(folder.join("held/0")).unwrap();
+    assert!(home.engine.apply(job).is_err());
+    assert!(home.undo(a.id).is_err());
+    assert!(home.engine.history().unwrap().problems[0].message.contains("skillscanner purge"));
+    let (plan, job) = home.plan(request).unwrap();
+    assert_eq!(plan.steps.len(), 2);
+    assert!(plan.steps[0].path.starts_with("held/1/"));
+    home.engine.apply(job).unwrap();
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    assert!(home.engine.history().unwrap().problems.is_empty());
+}

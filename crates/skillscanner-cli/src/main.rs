@@ -30,7 +30,7 @@ use skillscanner_engine::{LocalEngine, Locations};
 ///
 /// Nothing that is checked is ever run on your computer. Only `try` runs it, in a virtual machine
 /// without network. The network is used only for web addresses, for `compare` and `vm prepare`, and for
-/// the options --osv and --ai. Whatever you change here can be undone.
+/// the options --osv and --ai. Only purge is irreversible.
 #[derive(Parser)]
 #[command(name = "skillscanner", version, max_term_width = 100)]
 struct Cli {
@@ -221,6 +221,14 @@ enum Command {
     History {
         #[arg(long, value_enum, default_value_t)]
         format: Format,
+    },
+    /// Permanently delete one quarantine and its saved files. Cannot be undone.
+    ///
+    /// Always asks in a terminal after showing the plan.
+    Purge {
+        /// Quarantine number from history
+        #[arg(value_name = "NUMBER")]
+        action: u64,
     },
     /// Take back a change
     #[command(visible_alias = "restore")]
@@ -555,6 +563,7 @@ fn run(Cli { command, config, policy, offline, service }: Cli) -> Result<ExitCod
             print(format, &history, || show::history(&style, &history))?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Purge { action } => act(engine, &style, ActionRequest::Purge { action: ActionId(action) }, false),
         Command::Undo { change, consent } => {
             let action = find_action(engine, &change)?;
             act(engine, &style, ActionRequest::Undo { action }, consent.yes)
@@ -714,7 +723,7 @@ fn ask(question: &str, nothing: &str, is_interrupted: &AtomicBool) -> Result<boo
 
 /// Shows what would happen, asks, and does it.
 fn act(engine: &dyn Engine, style: &show::Style, request: ActionRequest, is_agreed: bool) -> Result<ExitCode, Failure> {
-    let is_approval = matches!(request, ActionRequest::Approve { .. });
+    let always_ask = matches!(request, ActionRequest::Approve { .. } | ActionRequest::Purge { .. });
     let is_interrupted = interrupted()?;
     let job = engine.start_action(request)?;
     wait(engine, job, is_interrupted)?;
@@ -727,12 +736,17 @@ fn act(engine: &dyn Engine, style: &show::Style, request: ActionRequest, is_agre
     if plan.refusal.is_some() {
         return Ok(ExitCode::from(1));
     }
-    if !is_agreed {
+    if !is_agreed || always_ask {
         if !io::stdin().is_terminal() {
-            let way = if is_approval { "Do this in a terminal." } else { "Add --yes to do this without a terminal." };
+            let way = if always_ask { "Do this in a terminal." } else { "Add --yes to do this without a terminal." };
             return Err(Failure(format!("Nothing was changed, because nobody can be asked. {way}")));
         }
-        if !ask("Go on?", "Nothing was changed", is_interrupted)? {
+        let question = if plan.kind == ActionKind::Purge {
+            "Permanently delete this quarantine? This cannot be undone."
+        } else {
+            "Go on?"
+        };
+        if !ask(question, "Nothing was changed", is_interrupted)? {
             write("Nothing was changed.\n")?;
             return Ok(ExitCode::from(1));
         }
