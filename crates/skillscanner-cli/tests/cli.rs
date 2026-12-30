@@ -1,5 +1,8 @@
 //! Runs the program the way a person or script would.
 
+#[path = "../../../tools/test_support/program.rs"]
+mod program;
+
 use std::{
     fs,
     io::{BufRead as _, BufReader, Write as _},
@@ -446,7 +449,7 @@ fn a_trial_needs_its_machine() {
     let home = home();
     let program = home.path().join("bin/skillscanner");
     fs::create_dir(home.path().join("bin")).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_skillscanner"), &program).unwrap();
+    program::copy(env!("CARGO_BIN_EXE_skillscanner"), &program);
     let run = |args: &[&str]| {
         let mut command = Command::new(&program);
         command.args(args).current_dir(home.path()).env_clear().env("HOME", home.path());

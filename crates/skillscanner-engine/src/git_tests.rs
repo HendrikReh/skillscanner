@@ -504,7 +504,10 @@ fn helper_checks_the_destination_again_before_looking_up_a_login() {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        writeln!(child.stdin.take().unwrap(), "{input}\n").unwrap();
+        // An invalid field can end the reader before a separate delimiter write.
+        // Send the whole small fixture, including its blank line, in one pipe write.
+        let payload = format!("{input}\n\n");
+        child.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
         child.wait_with_output().unwrap().stdout
     };
     let request = "protocol=https\nhost=git.example\npath=team/repo";

@@ -1,5 +1,8 @@
 //! The service as a program: how it starts and stops, and whom it answers.
 
+#[path = "../../../tools/test_support/program.rs"]
+mod program;
+
 use std::{
     fs,
     io::{BufRead as _, BufReader, Write as _},
@@ -123,11 +126,11 @@ fn signal_all(socket: &Path, name: &str) {
 fn an_update_replaces_it() {
     let dir = tempfile::tempdir().unwrap();
     let (socket, program) = (dir.path().join("private/s"), dir.path().join("skillscannerd"));
-    fs::copy(PROGRAM, &program).unwrap();
+    program::copy(PROGRAM, &program);
     let mut old = start(&program, &socket);
     assert!(Service::connect(socket.clone()).is_ok());
     fs::remove_file(&program).unwrap();
-    fs::copy(PROGRAM, &program).unwrap();
+    program::copy(PROGRAM, &program);
     let arguments = vec!["--socket".into(), socket.clone().into()];
     Service::start(socket.clone(), program.clone(), arguments).unwrap();
     assert_eq!(old.0.wait().unwrap().code(), Some(0), "the old one has left");
