@@ -1,5 +1,9 @@
 # Skillscanner plan
 
+> **Historical M0–M7 plan.** This document preserves the original proposals and API sketch.
+> For current behaviour see the [architecture](ARCHITECTURE.md), [threat model](THREAT_MODEL.md) and
+> [contract reference](docs/reference/contracts.md). Later milestones are in the [roadmap](ROADMAP.md).
+
 Status: 25 December 2026. Milestones 0 to 7 are done. The engine checks installed items, folders and git repositories, and says how good a skill is and which others are like it. If asked, it looks up packages in a public list, lets Claude read an item, and runs an item in a virtual machine to see what it does. It installs, switches off, quarantines and approves items, and can undo each of these. It also watches for changes. The command-line tool and the [desktop app](app) are both clients of it.
 
 Skillscanner checks AI agent skills and plugins before they can harm the machine they run on. One Rust engine does all scanning and evaluation behind a versioned API. A CLI and a gpui desktop app are clients of that API. Both can check what is **installed** on a Mac and what is **remote** in a git repository.

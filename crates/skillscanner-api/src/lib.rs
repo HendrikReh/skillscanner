@@ -94,8 +94,8 @@ pub trait Engine: Send + Sync {
     /// Returns the result of a finished evaluation.
     fn evaluation(&self, job: JobId) -> Result<Evaluation, Error>;
 
-    /// Starts working out what an action would do. Changes nothing. Only installing uses the network,
-    /// under the same conditions as a scan.
+    /// Plans an action without applying it. Installation can fetch a remote source. Installation and
+    /// approval can run the requested online checks before the user confirms the plan.
     fn start_action(&self, request: ActionRequest) -> Result<JobId, Error>;
 
     /// Returns what the action would do, for the user to agree to.

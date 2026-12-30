@@ -1,5 +1,7 @@
 # Verify a release
 
+Maintainers preparing a candidate should also follow the [release readiness process](development/release-gates.md).
+
 The first release, [v0.1.0](https://github.com/HendrikReh/skillscanner/releases/tag/v0.1.0),
 predates these checks. GitHub's automatic source links are outside this verification process.
 For subsequent stable tags, verify the source archive, checksum and any signed app together.

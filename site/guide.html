@@ -267,7 +267,7 @@ skillscanner scan ~/Downloads/translate --ai</code></pre></div>
         <p>In the app, press <strong>Check online…</strong> in a report. <strong>Check all online…</strong> does it for the whole list.</p>
         <figure>
         <a href="assets/screens/online-light.png"><img src="assets/screens/online-light.png" alt="The dialog Check pdf-tools online. It offers a list of known weaknesses, which is ticked, and an AI review, which is not. Below each of them, it says what is sent." width="1240" height="800" loading="lazy"></a>
-        <figcaption>Nothing is sent before you tick a check and start it.</figcaption>
+        <figcaption>Choose which checks to start in this dialog. Planning a later installation or approval can repeat them.</figcaption>
       </figure>
         <div class="table"><table>
           <thead><tr><th scope="col">Check</th><th scope="col">What it does</th><th scope="col">What it sends</th></tr></thead>
@@ -415,7 +415,7 @@ accept:
         <pre><code>cargo install --path app --locked
 skillscanner-app</code></pre>
       </div>
-        <p>The app checks your installed items when it opens. Only <strong>Remote</strong>, <strong>Compare</strong>, <strong>Check online…</strong>, and in <strong>Try it out…</strong> the download and the comparison use the network, and only when you start them. Nothing on your Mac changes before you have seen the plan and agreed.</p>
+        <p>The app checks your installed items when it opens. Remote repositories, comparisons, online checks and trial downloads use the network. Planning an installation or approval can repeat earlier online checks before you confirm the change. A new review can send updated file contents and incur a charge.</p>
         <p>It follows the light or dark setting of your Mac. <strong>Switch theme</strong> changes that until you close it. The version above it opens <strong>About Skillscanner</strong>, with technical details that you can copy into a problem report, and with the licenses of the libraries in the app. Everything works with the keyboard:</p>
         <div class="table"><table>
           <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
@@ -504,7 +504,7 @@ skillscanner-app</code></pre>
           <li>It can only check an item reliably before first use when you install through it. An item installed another way may run before a scan ends.</li>
           <li>It does not replace your agent’s own permission prompts. Keep them on.</li>
         </ul>
-        <p>For the reasoning behind these limits, see <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/agent-behaviour.md">what agents run by themselves</a> and the <a href="https://github.com/HendrikReh/skillscanner/blob/master/PLAN.md">plan</a>.</p>
+        <p>For the reasoning behind these limits, see <a href="https://github.com/HendrikReh/skillscanner/blob/master/docs/agent-behaviour.md">what agents run by themselves</a> and the <a href="https://github.com/HendrikReh/skillscanner/blob/master/THREAT_MODEL.md">threat model</a>.</p>
       </section>
     </main>
   </div>
@@ -513,7 +513,7 @@ skillscanner-app</code></pre>
       <a href="index.html" class="brand"><img src="assets/mark.svg" alt="" width="36" height="36">Skillscanner</a>
       <span>© 2026 Hendrik Reh</span>
       <a href="guide.html">User guide</a>
-      <a href="https://github.com/HendrikReh/skillscanner/blob/master/PLAN.md">Plan</a>
+      <a href="https://github.com/HendrikReh/skillscanner/blob/master/ROADMAP.md">Roadmap</a>
       <a href="https://github.com/HendrikReh/skillscanner/issues">Issues</a>
       <a href="https://github.com/HendrikReh/skillscanner/blob/master/LICENSE">Noncommercial license</a>
     </div>

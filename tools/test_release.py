@@ -71,6 +71,16 @@ class PackageTests(unittest.TestCase):
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual((self.directory / release.SUMS).read_text(), f"{digest}  {NAME}\n")
 
+    def test_source_includes_the_public_engineering_guides(self):
+        guides = ("ARCHITECTURE.md", "CONTRIBUTING.md", "ROADMAP.md", "THREAT_MODEL.md",
+                  "docs/decisions/README.md")
+        for name in guides:
+            path = Path(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("public guide")
+        Path("AGENTS.md").write_text("local instructions")
+        self.assertEqual(set(release.sources(self.snapshot())), release.REQUIRED | set(guides))
+
     def test_wrong_commit_and_moved_tag(self):
         commit = self.snapshot()
         with self.assertRaises(ValueError):

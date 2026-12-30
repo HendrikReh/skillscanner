@@ -11,7 +11,8 @@
   <a href="#scan-your-mac">Scan your Mac</a> ·
   <a href="#device-privacy">Device privacy</a> ·
   <a href="#use-it-on-another-system">Other systems</a> ·
-  <a href="PLAN.md">Plan</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="ARCHITECTURE.md">Architecture</a> ·
   <a href="docs/agent-behaviour.md">What agents run by themselves</a>
 </p>
 
@@ -194,7 +195,7 @@ money. Allow about $5 per task at current rates. If another model takes over, An
 
 ### What uses the network
 
-Everything on your disk is checked without the network. Only these need it, and `--offline` refuses them all:
+Ordinary local scans work without the network. The CLI refuses these operations with `--offline`.
 
 - a web address, and `compare`. They contact the git host.
 - `--osv` looks up the packages that an item names in [OSV](https://osv.dev), a public list of malware and weaknesses.
@@ -208,6 +209,10 @@ Everything on your disk is checked without the network. Only these need it, and 
 ```bash
 skillscanner scan ~/Downloads/thing --osv --ai
 ```
+
+In the desktop app, planning an installation or approval from a previously checked report can repeat
+its online checks before you confirm the file changes. A cached answer may be reused. If the files
+have changed, a new review can send the updated text and incur a charge.
 
 Both uses of Claude need your own account for the Claude API and cost money. A review takes at most ten items at once.
 Anthropic
@@ -258,7 +263,8 @@ for an item that you checked. The [guide](https://hendrikreh.github.io/skillscan
    until you permanently delete the quarantine.
 
 One Rust engine does the work behind a [versioned API](crates/skillscanner-api/schema/v7.json). The command-line tool and
-the desktop app are both clients of it, so they give the same answer.
+the desktop app are clients of this engine. See [decision and installation semantics](docs/reference/contracts.md)
+for how clients use the results.
 
 ## Use the app
 
@@ -374,8 +380,15 @@ plugins, hooks and servers as well:
 | M6 Quality and overlap of skills, optional online checks | Done |
 | M7 Try items out in a throwaway virtual machine, compare results with and without a skill | Done |
 
-The [plan](PLAN.md) has the threat model and architecture. [How well it detects](docs/detection.md)
-says what we measured and what still gets past it.
+The [M0–M7 plan](PLAN.md) preserves the original design. The [roadmap](ROADMAP.md) covers M8 through 1.0.
+[How well it detects](docs/detection.md) explains the measurements and remaining blind spots.
+
+## Engineering documentation
+
+- [Current architecture](ARCHITECTURE.md), [threat model](THREAT_MODEL.md) and [December assessment](docs/reviews/2026-12-30.md)
+- [Target architecture](docs/architecture/target.md) and [decision records](docs/decisions/README.md)
+- [Contributing](CONTRIBUTING.md), [extension guide](docs/development/extensions.md) and [release gates](docs/development/release-gates.md)
+- [Evaluation protocol](docs/evaluation/README.md), [performance targets](docs/development/performance.md) and [user documentation](docs/user-guide/README.md)
 
 ## In this repository
 

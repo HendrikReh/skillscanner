@@ -2,6 +2,20 @@
 
 This file provides instructions and context for AI coding agents working on this project.
 
+## Engineering workflow
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for Rust standards and checks for both workspaces.
+Use [ARCHITECTURE.md](ARCHITECTURE.md) for current behaviour and [ROADMAP.md](ROADMAP.md)
+for proposed releases. Read the [decision records](docs/decisions/README.md) and
+[threat model](THREAT_MODEL.md) before changing contracts or trust boundaries.
+
+- Start with `bd ready --type task`, inspect the issue and claim it before implementation.
+- Capture the regression, keep decisions typed and deterministic, and update user guidance with behaviour.
+- Use synthetic fixtures. Keep the 115 reserved cases out of development and never send corpus data to a provider.
+- Run the relevant checks in [CONTRIBUTING.md](CONTRIBUTING.md). Report unavailable tests and remaining risk.
+- Follow the [independent review and release criteria](docs/development/release-gates.md).
+  Keep sensitive details out of synchronised issues. Mirror changes to this section in both agent files.
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:cdcea925 -->
 ## Beads Issue Tracker
 
@@ -56,22 +70,3 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 - Do not commit or push without clear authority from the active profile or the current user request.
 - If a required sync or push is blocked, stop and report the exact command and error.
 <!-- END BEADS INTEGRATION -->
-
-
-## Build & Test
-
-_Add your build and test commands here_
-
-```bash
-# Example:
-# npm install
-# npm test
-```
-
-## Architecture Overview
-
-_Add a brief overview of your project architecture_
-
-## Conventions & Patterns
-
-_Add your project-specific conventions here_

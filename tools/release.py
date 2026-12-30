@@ -18,6 +18,7 @@ SUMS = "SHA256SUMS"
 SOURCES = (
     "Cargo.toml", "Cargo.lock", "rustfmt.toml", "deny.toml", "LICENSE", "README.md",
     "THIRD_PARTY_NOTICES.txt", "CHANGELOG.md", "SECURITY.md", "PLAN.md", "app", "crates", "branding", "docs",
+    "ARCHITECTURE.md", "CONTRIBUTING.md", "ROADMAP.md", "THREAT_MODEL.md",
     "experiments", "site", "tools",
 )
 REQUIRED = {

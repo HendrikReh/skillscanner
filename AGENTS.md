@@ -47,6 +47,20 @@ cp -rf source dest          # NOT: cp -r source dest
 - `apt-get` - use `-y` flag
 - `brew` - use `HOMEBREW_NO_AUTO_UPDATE=1` env var
 
+## Engineering workflow
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for Rust standards and checks for both workspaces.
+Use [ARCHITECTURE.md](ARCHITECTURE.md) for current behaviour and [ROADMAP.md](ROADMAP.md)
+for proposed releases. Read the [decision records](docs/decisions/README.md) and
+[threat model](THREAT_MODEL.md) before changing contracts or trust boundaries.
+
+- Start with `bd ready --type task`, inspect the issue and claim it before implementation.
+- Capture the regression, keep decisions typed and deterministic, and update user guidance with behaviour.
+- Use synthetic fixtures. Keep the 115 reserved cases out of development and never send corpus data to a provider.
+- Run the relevant checks in [CONTRIBUTING.md](CONTRIBUTING.md). Report unavailable tests and remaining risk.
+- Follow the [independent review and release criteria](docs/development/release-gates.md).
+  Keep sensitive details out of synchronised issues. Mirror changes to this section in both agent files.
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:6ffdf896 -->
 ## Beads Issue Tracker
 

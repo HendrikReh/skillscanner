@@ -1,5 +1,7 @@
 # Security policy
 
+See the [threat model](THREAT_MODEL.md) for the trust boundaries and known limits of the scanner.
+
 ## Report a vulnerability
 
 [Report a vulnerability privately on GitHub](https://github.com/HendrikReh/skillscanner/security/advisories/new).

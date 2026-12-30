@@ -1,5 +1,7 @@
 # How well it detects
 
+See the [evaluation protocol](evaluation/README.md) for the current development reference, proposed targets and handling of reserved cases.
+
 We measured our own samples at milestone 3 and ran [SkillTrustBench](#skilltrustbench) during milestone 7.
 
 ## What we measured
