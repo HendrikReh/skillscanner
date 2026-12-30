@@ -989,6 +989,18 @@ mod install_tests {
     use skillscanner_api::{Lookup, ModelCall};
 
     #[test]
+    fn baseline_older_plan_does_not_confirm_review() {
+        let old = include_str!("../../../experiments/baseline/older-plan.json");
+        let skillscanner_api::Answer::Plan(plan) = serde_json::from_str(old).unwrap() else {
+            panic!("expected an installation plan")
+        };
+        let report = plan.report.unwrap();
+        assert_eq!(report.decision, Decision::Pass);
+        assert!(report.lookups[0].model_calls.is_empty());
+        assert!(!reviewed(&report.lookups));
+    }
+
+    #[test]
     fn unattended_review_requires_a_usable_final_answer() {
         let mut lookup = Lookup {
             check: OnlineCheck::Ai,

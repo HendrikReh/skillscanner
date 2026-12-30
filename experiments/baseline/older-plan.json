@@ -1,0 +1,30 @@
+{
+  "answer": "plan",
+  "with": {
+    "kind": "install",
+    "name": "pass",
+    "steps": [],
+    "notes": [],
+    "refusal": null,
+    "report": {
+      "item": {
+        "id": "000000000001",
+        "name": "pass",
+        "kind": "skill",
+        "agent": null,
+        "status": "unknown",
+        "reason": "named by you",
+        "path": "source/pass",
+        "actions": [],
+        "install_for": ["claude"]
+      },
+      "decision": "pass",
+      "abilities": [],
+      "findings": [],
+      "coverage": {"files": 1, "analysed": 1, "identified": 0, "gaps": [], "missing_checks": []},
+      "lookups": [{"check": "ai", "server": "example.invalid", "sent": "synthetic text", "problem": null}],
+      "content_hash": "c7eea0da7c094a0897947a9afee4866c5232d66fec4acae90001010635e38542",
+      "acceptance_expired": false
+    }
+  }
+}

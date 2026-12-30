@@ -192,3 +192,6 @@ fn answer(engine: &dyn Host, request: Request) -> Result<Answer, Error> {
         Request::StartWatch => Answer::Job(engine.start_watch()?),
     })
 }
+
+#[cfg(test)]
+mod baseline;

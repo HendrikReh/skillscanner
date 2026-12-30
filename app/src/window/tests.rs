@@ -751,3 +751,14 @@ fn device_privacy_follows_the_selected_item(cx: &mut TestAppContext) {
     select(&mut test, View::Installed, "local");
     assert!(is_there(&mut test, "device-privacy"));
 }
+
+#[path = "../../../experiments/baseline/contract.rs"]
+mod baseline;
+
+#[gpui_kit::test]
+fn baseline_desktop_decisions(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    baseline::populate(&home.path().join(".claude/skills"));
+    let mut test = Test::with_home(cx, home.path());
+    baseline::check(&test.report(View::Installed));
+}

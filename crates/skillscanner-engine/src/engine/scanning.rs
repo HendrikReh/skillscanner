@@ -225,3 +225,26 @@ impl Workflow<'_> {
 fn place(item: &Item) -> Option<String> {
     Some(Path::new(&item.path).canonicalize().ok()?.to_string_lossy().into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use skillscanner_api::Decision;
+
+    use super::{Locations, Source, Workflow};
+    use crate::engine::jobs::Job;
+
+    #[test]
+    fn baseline_cancelled_before_reading_is_not_empty_success() {
+        let home = tempfile::tempdir().unwrap();
+        let locations = Locations::under(home.path());
+        let job = Job::default();
+        let workflow = Workflow::for_test(&job, &locations);
+        let source = Source::Local { paths: vec![home.path().to_str().unwrap().into()] };
+        job.cancel.store(true, Ordering::Relaxed);
+        let report = workflow.scan(&locations, source, &[]).unwrap();
+        assert!(report.cancelled && report.items.is_empty());
+        assert_eq!(report.decision(), Decision::Incomplete);
+    }
+}

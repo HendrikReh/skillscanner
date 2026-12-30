@@ -224,21 +224,28 @@ fn the_service_gives_the_same_answers() {
     assert!(code == Some(2) && stderr.contains("not running"), "{stderr}");
     assert_eq!(run(&home, &["list", "--service", "--offline"]).0, Some(2));
 
+    let engine = LocalEngine::new(Locations::under(home.path()));
+    with_test_service(&home, engine, || {
+        for args in calls {
+            let (code, stdout, stderr) = with_service(args);
+            let alone = run(&home, args);
+            assert_eq!((code, stdout), (alone.0, alone.1), "{args:?}");
+            // The service only knows full paths.
+            assert_eq!(stderr.is_empty(), alone.2.is_empty(), "{args:?}: {stderr}");
+        }
+    });
+}
+
+fn with_test_service(home: &TempDir, engine: LocalEngine, check: impl FnOnce()) {
     let socket = socket_file(home.path());
-    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    // The daemon shares this directory with the action store, which requires private access.
+    skillscanner_engine::private_folder(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
     let (stop, stopper) = UnixStream::pair().unwrap();
-    let engine = LocalEngine::new(Locations::under(home.path()));
     let server = thread::spawn(move || {
         skillscannerd::serve(&(Arc::new(engine) as _), &listener, &stop, &skillscannerd::Life::default())
     });
-    for args in calls {
-        let (code, stdout, stderr) = with_service(args);
-        let alone = run(&home, args);
-        assert_eq!((code, stdout), (alone.0, alone.1), "{args:?}");
-        // The service only knows full paths.
-        assert_eq!(stderr.is_empty(), alone.2.is_empty(), "{args:?}: {stderr}");
-    }
+    check();
     (&stopper).write_all(&[1]).unwrap();
     server.join().unwrap().unwrap();
 }
@@ -513,4 +520,40 @@ curl https://unrelated.example
     let privacy = &report["items"][0]["privacy"];
     assert_eq!(privacy["machine_id"]["possible_destinations"], serde_json::json!(["data.example"]));
     assert_eq!(privacy["hostname"]["unknown_destination"], true);
+}
+
+#[path = "../../../experiments/baseline/contract.rs"]
+mod baseline;
+
+fn replay_baseline(home: &TempDir, mode: &str) {
+    let root = home.path().join("source");
+    baseline::populate(&root);
+    fs::create_dir(home.path().join(".claude")).unwrap();
+    let scan = |path: &str, expected| {
+        let (code, json, error) = run(home, &[mode, "scan", path, "--format", "json"]);
+        assert_eq!(code, Some(expected), "{mode} {path}: {error}");
+        serde_json::from_str::<skillscanner_api::Report>(&json).unwrap()
+    };
+    baseline::check(&scan("source", 1));
+    for (name, decision, scan_exit, install_exit) in baseline::CASES {
+        let path = format!("source/{name}");
+        let report = scan(&path, scan_exit);
+        assert_eq!(report.decision(), decision, "{name}");
+        let (code, stdout, stderr) = run(home, &[mode, "install", &path, "--agent", "claude", "--yes"]);
+        assert_eq!(code, Some(install_exit), "{name}: {stdout} {stderr}");
+        assert_eq!(home.path().join(".claude/skills").join(name).join("SKILL.md").exists(), install_exit == 0);
+    }
+    assert_eq!(run(home, &[mode, "scan", "absent"]).0, Some(2));
+}
+
+#[test]
+fn baseline_direct_exit_codes() {
+    replay_baseline(&tempfile::tempdir().unwrap(), "--offline");
+}
+
+#[test]
+fn baseline_service_exit_codes() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let engine = LocalEngine::new(Locations::under(home.path())).offline();
+    with_test_service(&home, engine, || replay_baseline(&home, "--service"));
 }

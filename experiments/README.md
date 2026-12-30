@@ -4,6 +4,7 @@ From milestone 0, with cases added for milestone 5. Not product code. They answe
 
 | Folder | Question |
 | --- | --- |
+| [baseline](../docs/development/performance.md) | Can we reproduce the [decision contract](../docs/reference/contracts.md) and offline CLI timings before changing them? |
 | `autorun/claude_autorun.py` | What does Claude Code run by itself, can a hook gate a skill, and what switches items off, and which names does a skill have? |
 | `autorun/codex_autorun.py` | The same for Codex |
 | `gpui-window/` | Does gpui-kit 1.1 handle a large table, background events and hostile text? |

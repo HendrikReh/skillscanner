@@ -479,3 +479,30 @@ fn watches_share_a_limit_across_connections_and_leave_room_for_scans() {
         }
     });
 }
+
+#[path = "../../../experiments/baseline/contract.rs"]
+mod baseline;
+
+#[test]
+fn baseline_local_and_service_selections() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    baseline::populate(&home.path().join(".claude/skills"));
+    let engine = || LocalEngine::new(Locations::under(home.path())).offline();
+    let replay = |engine: &dyn Engine| {
+        let scan = |items| {
+            let request = ScanRequest { source: Source::Installed(InventoryQuery::default()), items, online: vec![] };
+            let job = engine.start_scan(request).unwrap();
+            finish(engine, job);
+            let mut report = engine.report(job).unwrap();
+            report.items.sort_by_key(|row| row.item.id.clone());
+            report
+        };
+        let all = scan(vec![]);
+        baseline::check(&all);
+        let missing = scan(vec!["absent".into()]);
+        assert!(missing.items.is_empty() && missing.problems.is_empty());
+        assert_eq!(missing.decision(), Decision::Pass);
+        (all, missing)
+    };
+    assert_eq!(replay(&engine()), over_socket(engine(), home.path(), |client| replay(client)));
+}
