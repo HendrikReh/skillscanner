@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Skillscanner · Know what a skill can do before it runs</title>
-  <meta name="description" content="A local security scanner for AI agent skills and plugins. See what each item on your Mac can do, and what starts by itself, before it runs.">
+  <meta name="description" content="Scan AI agent skills and plugins locally for security and privacy risks. See startup hooks, possible device data transfers and changes to installed apps.">
   <meta name="theme-color" content="#ffffff">
   <link rel="canonical" href="https://hendrikreh.github.io/skillscanner/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Skillscanner · Know what a skill can do before it runs">
-  <meta property="og:description" content="A local security scanner for AI agent skills and plugins. See what each item on your Mac can do, and what starts by itself, before it runs.">
+  <meta property="og:description" content="Scan AI agent skills and plugins locally for security and privacy risks. See startup hooks, possible device data transfers and changes to installed apps.">
   <meta property="og:url" content="https://hendrikreh.github.io/skillscanner/">
   <meta property="og:image" content="https://hendrikreh.github.io/skillscanner/assets/social-preview.png">
   <meta property="og:image:width" content="1280">
@@ -44,7 +44,7 @@
       <div>
         <div class="meta"><a href="https://github.com/HendrikReh/skillscanner#status">Early version</a> macOS · Desktop app &amp; CLI</div>
         <h1 id="headline">Know what a<br> skill can do<br> <span>before it runs.</span></h1>
-        <p>Inspect AI agent skills and plugins without running them. Scan your Mac or a Git repository for hidden instructions, startup hooks and unexpected file access.</p>
+        <p>Check AI agent skills and plugins for security and privacy risks without running them. See what starts automatically, which device details code could send and which apps it could change.</p>
         <div class="actions">
           <a class="button primary" href="#start">Get started <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
           <a class="button" href="guide.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></svg> User guide</a>
@@ -100,8 +100,8 @@
         <section class="explore" id="view-report" data-label="Scan report" aria-labelledby="report-heading">
           <div>
             <h3 id="report-heading">See what a plugin can do</h3>
-            <p>A report opens with a plain list: what starts by itself, what it reads, which computers it contacts and what it may run without asking you.</p>
-            <p>Each finding then points to the file and line. The report makes hidden characters visible. <a href="guide.html#report">How to read a report</a></p>
+            <p>See what starts by itself and what the plugin reads or changes. <a href="guide.html#device-privacy">Device privacy</a> shows which details could reach a server, including your computer name or machine ID.</p>
+            <p>Follow a finding to the line that could replace an installed app’s code or signature. <a href="guide.html#report">How to read a report</a></p>
           </div>
           <figure>
             <a href="assets/screens/report-light.png"><img src="assets/screens/report-light.png" alt="The app with a list of installed items. The report of release-notes, marked block, shows the line that sends a login file over the network." width="1240" height="800" loading="lazy"></a>

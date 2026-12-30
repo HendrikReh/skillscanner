@@ -9,14 +9,18 @@
   <a href="https://hendrikreh.github.io/skillscanner/"><strong>Website</strong></a> ·
   <a href="https://hendrikreh.github.io/skillscanner/guide.html">User guide</a> ·
   <a href="#scan-your-mac">Scan your Mac</a> ·
+  <a href="#device-privacy">Device privacy</a> ·
   <a href="#use-it-on-another-system">Other systems</a> ·
   <a href="PLAN.md">Plan</a> ·
   <a href="docs/agent-behaviour.md">What agents run by themselves</a>
 </p>
 
-Skillscanner is a local security scanner for AI agent skills and plugins. It finds what your agents have installed on
-your Mac, checks it without running any of it, and tells you in plain words what each item can do. If you ask, it also
-tries an item out in a throwaway virtual machine and shows what it really does.
+**Skillscanner checks AI agent skills and plugins for security and privacy risks.** Scan installed items on your
+Mac or inspect a repository before installing. See what starts automatically, which device details code reads,
+where it could send them and whether it could change an installed application.
+
+A local scan reads files without running them. For a closer look, you can also try an item in a throwaway virtual
+machine and see what it does there.
 
 > [!IMPORTANT]
 > **Early version.** It checks instructions, code, packages, hidden text and everything that starts by itself. It works
@@ -109,6 +113,25 @@ It never runs what it checks on your Mac, and `scan` changes none of your files.
 
 A repository is fetched with your installed `git` into a private temporary folder, never checked out, and deleted
 afterwards. Downloads use isolated Git settings and start anonymously.
+
+### Device privacy
+
+A plugin can identify your computer without reading a password. When Skillscanner finds code that reads
+device details, the CLI and desktop app group them under **Device privacy**. In this example, only the machine ID appears in a request.
+
+```text
+Device privacy
+  Machine ID  Local read · Possible transfer to inventory.example
+  Computer name  Local read · No external transfer identified
+```
+
+An unknown destination means the code uses the data in a request but the scanner cannot name the host.
+The scan cannot establish that a transfer happened. Run `skillscanner scan --offline --details PATH` for the
+underlying findings or use `--format json` for the optional `items[].privacy` summary.
+
+**Application integrity** findings flag code that changes an installed app, replaces its signature or writes
+to its Electron archive. Verify that the change fits the plugin’s purpose. See the
+[checks and limits](docs/detection.md#device-privacy-and-application-integrity).
 
 ### Private repositories
 

@@ -53,7 +53,10 @@ pub fn rows_of_report(report: &Report, paths: &Paths) -> Vec<Row> {
     let same = |a: usize, b: usize| {
         let (a, b) = (&report.items[a], &report.items[b]);
         // Settings of one agent can add something to the same files.
-        a.content_hash == b.content_hash && a.decision == b.decision && a.findings == b.findings
+        a.content_hash == b.content_hash
+            && a.decision == b.decision
+            && a.findings == b.findings
+            && a.privacy == b.privacy
     };
     let row = |group: Vec<usize>| {
         let first = &report.items[group[0]];
@@ -343,6 +346,7 @@ mod tests {
             item,
             decision: Decision::Pass,
             plugin_map: None,
+            privacy: Default::default(),
             abilities: Vec::new(),
             findings: Vec::new(),
             content_hash: hash.into(),

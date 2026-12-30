@@ -8,7 +8,7 @@ use tree_sitter::Node;
 use super::{
     Language, READ_CODE, Recorder,
     env::{Env, Function, MAX_CALLS, MAX_ROUNDS, children, fields},
-    programs::{unescape, variable},
+    programs::unescape,
     value::{UNKNOWN, Value},
 };
 
@@ -501,7 +501,7 @@ impl<'t> Shell<'_, '_, 't> {
         match name {
             "IFS" => Value::new(" "),
             "SHELL" => Value::new("/bin/zsh"),
-            _ => variable(name, line),
+            _ => self.rec.variable(name, line),
         }
     }
 }

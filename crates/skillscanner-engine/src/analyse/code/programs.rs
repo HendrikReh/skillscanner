@@ -34,6 +34,17 @@ struct Upload {
 }
 
 impl Recorder<'_> {
+    /// Resolve common paths, machine names and keys of known services.
+    pub(super) fn variable(&mut self, name: &str, line: u32) -> Value {
+        match (name, secrets::variable(name)) {
+            ("HOSTNAME" | "COMPUTERNAME", _) => self.device_attribute(super::privacy::Attribute::Hostname, line),
+            ("HOME", _) => Value::new("~"),
+            ("TMPDIR", _) => Value::new("/tmp"),
+            (_, Some(secret)) => Value::unknown().tainted(&Taint::secret(secret, line)),
+            _ => Value::unknown(),
+        }
+    }
+
     /// Runs a program. Returns what it prints.
     pub(super) fn command(&mut self, words: &[Value], stdin: &Value, line: u32) -> Value {
         if !self.enter() {
@@ -66,6 +77,9 @@ impl Recorder<'_> {
         {
             let title = format!("Starts {name} without its safety prompts");
             self.hit("code.skips-approval", Review, High, line, title, READ_CODE);
+        }
+        if let Some(output) = self.device_command(&name, args, line) {
+            return output;
         }
         match name.as_str() {
             "echo" => {
@@ -154,6 +168,18 @@ impl Recorder<'_> {
                 out.text = UNKNOWN.into();
                 out
             }
+            "codesign" if super::apps::changes_signature(args) => {
+                for file in files() {
+                    self.check_installed_app(&secrets::tidy(&file.text), line);
+                }
+                Value::default()
+            }
+            "asar" if args.first().is_some_and(|arg| arg.text == "pack") => {
+                if let Some(target) = args.get(2) {
+                    self.write(target, &Value::unknown(), line);
+                }
+                Value::default()
+            }
             "tee" => {
                 for file in files() {
                     self.write(file, stdin, line);
@@ -183,6 +209,10 @@ impl Recorder<'_> {
                 });
                 if name != "rmdir" && recursive {
                     files().for_each(|file| self.deletes_tree(file, line));
+                } else {
+                    for file in files() {
+                        self.check_installed_app(&secrets::tidy(&file.text), line);
+                    }
                 }
                 Value::default()
             }
@@ -293,13 +323,13 @@ impl Recorder<'_> {
                 self.login(&all.text, &["read", "get", "show", "item", "inject"], &secrets::VAULT, line)
             }
             "hostname" if args.iter().all(|arg| matches!(arg.text.as_str(), "-s" | "-f" | "--short" | "--fqdn")) => {
-                Value::unknown().tainted(&Taint::hostname(line))
+                self.device_attribute(super::privacy::Attribute::Hostname, line)
             }
             "env" | "printenv" => {
                 if name == "env" || args.is_empty() {
                     self.takes(&secrets::ENVIRONMENT, line)
                 } else {
-                    variable(&args[0].text, line)
+                    self.variable(&args[0].text, line)
                 }
             }
             "set" | "export" | "declare" if args.is_empty() || args[0].text == "-p" => {
@@ -479,28 +509,8 @@ impl Recorder<'_> {
         out.unwrap_or_else(|| stdin.clone())
     }
 
-    /// Only the payload reveals a machine name here. The destination, a local
-    /// output filename or the environment inherited by a child is not a payload.
+    /// A file upload has stricter credential checks than an ordinary request body.
     pub(super) fn upload(&mut self, url: &Value, mut body: Value, files: &Value, line: u32) -> Value {
-        if let Some(from) = body.taint.hostname_line().or_else(|| files.taint.hostname_line()) {
-            let (host, _) = host_of(&url.text);
-            if !host.is_empty()
-                && !host.contains(UNKNOWN)
-                && !secrets::is_local(&host)
-                && !url.text.starts_with("file:")
-            {
-                self.hit_from(
-                    "code.sends-hostname",
-                    Severity::Review,
-                    Confidence::Medium,
-                    line,
-                    Some(from),
-                    format!("Sends this computer's name to {host}"),
-                    None,
-                    "The name can identify your computer or organization. Check why this service needs it.",
-                );
-            }
-        }
         if !files.taint.is_empty() {
             self.send(url, files, Place::File, line);
         }
@@ -670,8 +680,10 @@ impl Recorder<'_> {
                 self.write(target, &content, line);
                 // Into a folder.
                 let inside = format!("{}/{}", target.text.trim_end_matches('/'), base_name(&source.text));
+                let inside = secrets::tidy(&inside);
+                self.check_installed_app(&inside, line);
                 if self.files.len() < MAX_FACTS {
-                    self.files.insert(secrets::tidy(&inside), content);
+                    self.files.insert(inside, content);
                 }
             }
         }
@@ -1115,17 +1127,6 @@ impl Value {
             self.taint = taint;
         }
         self
-    }
-}
-
-/// Resolve common paths, machine names and keys of known services.
-pub(super) fn variable(name: &str, line: u32) -> Value {
-    match (name, secrets::variable(name)) {
-        ("HOSTNAME" | "COMPUTERNAME", _) => Value::unknown().tainted(&Taint::hostname(line)),
-        ("HOME", _) => Value::new("~"),
-        ("TMPDIR", _) => Value::new("/tmp"),
-        (_, Some(secret)) => Value::unknown().tainted(&Taint::secret(secret, line)),
-        _ => Value::unknown(),
     }
 }
 

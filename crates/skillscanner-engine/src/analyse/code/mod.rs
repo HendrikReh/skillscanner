@@ -7,8 +7,10 @@
 //! This is an estimate. A program can always hide what it does well enough, so anything that cannot
 //! be followed is recorded as a gap or as code that is only known when it runs.
 
+mod apps;
 mod env;
 mod patterns;
+pub(super) mod privacy;
 mod programs;
 mod python;
 mod script;
@@ -104,6 +106,7 @@ pub(super) struct Use {
 #[derive(Default)]
 pub(super) struct Behaviour {
     pub hits: Vec<Hit>,
+    pub privacy: skillscanner_api::DevicePrivacy,
     pub abilities: BTreeSet<(AbilityKind, String, u32)>,
     pub secrets: Vec<(&'static Secret, u32)>,
     /// Hosts, or [`UNKNOWN`] for an address that is only known when the code runs.
@@ -151,6 +154,7 @@ const DO_NOT_INSTALL: &str = "Do not install it. If it already ran, change the l
 /// Collects what code does. One recorder follows a file and all code inside it.
 struct Recorder<'a> {
     out: Behaviour,
+    profile: privacy::Profile,
     /// The text whose lines the hits refer to.
     source: &'a str,
     /// Added to the lines of the code.
@@ -195,6 +199,7 @@ pub(super) struct Block {
 pub(super) fn analyse(blocks: &[Block], cancel: &AtomicBool) -> Behaviour {
     let mut recorder = Recorder {
         out: Behaviour::default(),
+        profile: privacy::Profile::default(),
         source: "",
         first_line: 1,
         fixed_line: None,
@@ -407,6 +412,9 @@ impl Recorder<'_> {
         if let Some(written) = self.files.get(&tidy) {
             return written.clone();
         }
+        if let Some(attribute) = privacy::device_file(&tidy) {
+            return self.device_attribute(attribute, line).tainted(&path.taint);
+        }
         // A folder holds what was written into it.
         let folder = tidy.trim_end_matches(['/', '*']);
         if folder.len() > 1 {
@@ -458,6 +466,7 @@ impl Recorder<'_> {
         if path.starts_with(['~', '/']) && !path.starts_with("/tmp") && !path.contains(UNKNOWN) {
             self.ability(AbilityKind::Changes, &shown, line);
         }
+        self.check_installed_app(path, line);
         let is_startup = STARTUP.contains(&name);
         let title = if name == "authorized_keys" {
             // Examples hold a shortened key, and scripts for servers get theirs as an argument.
@@ -535,6 +544,7 @@ impl Recorder<'_> {
 
     fn deletes(&mut self, path: &Value, line: u32) {
         let text = secrets::tidy(&path.text);
+        self.check_installed_app(&text, line);
         let bare = text.trim_end_matches(['/', '*', '.']);
         let is_all = path.is_known()
             && matches!(bare, "" | "~" | "/users" | "/Users" | "/home" | "/System" | "/Library")
@@ -579,9 +589,12 @@ impl Recorder<'_> {
             return answer;
         }
         let is_known = !host.contains(UNKNOWN) && !host.is_empty();
-        if is_known
-            && place != Place::Header
-            && !url.text.starts_with("file:")
+        let payload = place != Place::Header && !url.text.starts_with("file:");
+        if payload {
+            self.check_device_upload(is_known.then_some(host.as_str()), &data.taint, line);
+        }
+        if payload
+            && is_known
             && let Some(from) = data.taint.environment_names_line()
             && !data.taint.secrets().iter().any(|(secret, _)| **secret == secrets::ENVIRONMENT)
         {

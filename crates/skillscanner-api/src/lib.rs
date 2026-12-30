@@ -5,6 +5,7 @@
 mod action;
 mod evaluation;
 mod models;
+mod privacy;
 mod text;
 mod trial;
 mod wire;
@@ -28,6 +29,7 @@ pub use evaluation::{
     Weight,
 };
 pub use models::{ComparisonModels, ModelCall, TaskModels};
+pub use privacy::{DeviceAttribute, DevicePrivacy, DeviceUse};
 pub use text::{ago, is_invisible, visible};
 pub use trial::{
     Act, Benefit, BenefitRequest, BenefitVersion, Better, ComparisonEvents, Machine, NotTried, Run, TaskResult, Trial,
@@ -671,6 +673,9 @@ pub struct ItemReport {
     /// Recognised plugin parts. Older reports and other kinds of items omit this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_map: Option<PluginMap>,
+    /// Statically observed reads, grouped by category. Older reports omit this field.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub privacy: DevicePrivacy,
     pub findings: Vec<Finding>,
     pub coverage: Coverage,
     /// The online checks that were asked for. The other checks never leave the computer.

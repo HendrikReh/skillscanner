@@ -7,7 +7,7 @@ use tree_sitter::Node;
 use super::{
     Language, Place, Recorder, Use,
     env::{Env, Function, MAX_CALLS, MAX_ROUNDS, children, fields},
-    programs::{base64, hex, unescape, variable},
+    programs::{base64, hex, unescape},
     python::{characters, joined_path},
     secrets::{CLIPBOARD, ENVIRONMENT, KEYCHAIN},
     shell,
@@ -481,7 +481,7 @@ impl<'t> Script<'_, '_, 't> {
 
     fn member(&mut self, object: &Value, name: &str, line: u32) -> Value {
         if &*object.symbol == "process.env" {
-            return variable(name, line);
+            return self.rec.variable(name, line);
         }
         if let Some(part) = object.part(name) {
             return part.clone();
@@ -715,7 +715,8 @@ impl<'t> Script<'_, '_, 't> {
             | "Promise.resolve" | "structuredClone" | "Object.freeze" => {
                 return Value { symbol: "".into(), ..first };
             }
-            "os.hostname" => return Value::unknown().tainted(&Taint::hostname(line)),
+            "os.networkInterfaces" => return self.rec.device_attribute(super::privacy::Attribute::Adapter, line),
+            "os.hostname" => return self.rec.device_attribute(super::privacy::Attribute::Hostname, line),
             "os.homedir" => return Value::new("~"),
             "os.tmpdir" => return Value::new("/tmp"),
             "path.join" | "path.resolve" | "path.posix.join" => return joined_path(args),

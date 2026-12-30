@@ -211,6 +211,80 @@ packages. The same packages raised alerts, with 96.3% precision. The scanner sti
 redaction, local listings and routine authentication. Static analysis cannot resolve every
 runtime filter or transformation. All 115 reserved cases remain unscored.
 
+## Device privacy and application integrity
+
+A scan follows values in code without running it. It can show that a request
+uses identifying data. It cannot confirm what a server received.
+
+| Rule | Default | Evidence |
+| --- | --- | --- |
+| `code.reads-device-id` | Info | Reads an identifier such as a machine ID, hardware UUID, serial number or network adapter address |
+| `combined.device-fingerprint` | Review | Reads an identifier and a different attribute in the same file, such as a hostname, display configuration or another kind of identifier |
+| `code.sends-device-id` | Review | Data from an identifier reaches a request to a known external host |
+| `code.sends-hostname` | Review | The computer name reaches a request to a known external host |
+| `code.modifies-installed-app` | Review | Changes an installed app bundle, its code, plugins or signature, or an installed Electron app archive |
+
+### Reading the report
+
+Both clients show **Device privacy** when the scanner identifies a read. Each
+category lists only hosts the scanner could link to data from that category.
+For example, reading a hostname and posting an unrelated status message gives
+the hostname row “No external transfer identified”. If the request contains
+the hostname but its destination depends on runtime input, the row shows a
+possible transfer to an unknown destination. Neither observation confirms
+what happened at runtime.
+
+The optional `items[].privacy` object in [JSON reports](../crates/skillscanner-api/schema/v7.json)
+has one entry per observed category. The keys are `machine_id`, `hardware`,
+`adapter`, `hostname` and `display`. This example shows two reads with different destinations.
+
+```json
+{
+  "machine_id": {
+    "possible_destinations": ["inventory.example"],
+    "unknown_destination": false,
+    "limited": false
+  },
+  "hostname": {
+    "possible_destinations": [],
+    "unknown_destination": true,
+    "limited": false
+  }
+}
+```
+
+Each list holds up to six distinct hosts. `limited` marks additional hosts.
+`unknown_destination` also covers a host withheld because it may contain a
+sensitive identifier. Both flags can occur alongside known hosts. The summary
+omits device values, URL credentials, paths and query strings. The underlying
+findings still show source excerpts, so check them before sharing a report.
+Older reports and items without observed reads omit `privacy`.
+
+### Coverage and limits
+
+Repeated reads of the same kind of identifier count once for fingerprinting.
+A platform or architecture check alone does not qualify. The transfer rules
+follow supported shell commands and Python and JavaScript clients. They skip
+headers, local hosts and file URLs. A transfer finding requires a known
+external host. The summary also records unresolved destinations. A separate network
+call in the file is insufficient. When the read and transfer appear on different
+lines, the report links them. A filter may remove identifying fields from
+command output in ways the scanner cannot follow.
+
+Application checks use the target path. They cover macOS Applications folders
+and selected Electron paths under Linux installation directories and Windows
+Program Files. Reading a bundle, verifying a signature and signing a build
+in a project directory do not trigger this rule. The scanner cannot check
+which programs actually exist on the user's computer or resolve every path
+constructed at runtime.
+
+On the same 438 measured SkillTrustBench cases, release builds before and
+after adding the detection rules produced identical aggregate decision counts and coverage
+gap counts. Both flagged 237 of 306 suspicious or malicious packages and
+sent nine normal packages for review, with zero false blocks. The 115 reserved
+cases stayed unscored. The new detection examples are synthetic regression
+tests in [the engine](../crates/skillscanner-engine/src/analyse/code/tests.rs).
+
 ## Offline malware signatures
 
 We deferred [YARA-X](https://virustotal.github.io/yara-x/docs/intro/getting-started/).

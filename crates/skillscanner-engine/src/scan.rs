@@ -126,6 +126,7 @@ pub(crate) fn report(
         item,
         abilities: analysis.abilities,
         plugin_map: analysis.plugin_map,
+        privacy: analysis.privacy,
         findings: analysis.findings,
         coverage: analysis.coverage,
         lookups: Vec::new(),

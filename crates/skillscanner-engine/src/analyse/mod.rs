@@ -43,6 +43,7 @@ pub(crate) struct Analysis {
     pub coverage: Coverage,
     pub needs: Needs,
     pub plugin_map: Option<PluginMap>,
+    pub privacy: skillscanner_api::DevicePrivacy,
 }
 
 /// `referenced`: the files are scripts that a settings entry calls, not files of the item itself.
@@ -89,6 +90,13 @@ pub(crate) fn analyse(
     }
     findings.extend(grouped(about_files));
     let followed = behaviour::follow(tree, &texts, &components.starts, cancel);
+    let privacy = code::privacy::summary(
+        followed
+            .units
+            .iter()
+            .filter(|unit| !matches!(unit.role, units::Role::About | units::Role::Test))
+            .map(|unit| &unit.out.privacy),
+    );
     let plugin_map = is_plugin.then(|| plugin::build(&components.starts, parts, &followed));
     let mut about_text = Vec::new();
     for (file, text) in &texts {
@@ -133,7 +141,7 @@ pub(crate) fn analyse(
 
     coverage.files = coverage.analysed + coverage.identified + coverage.gaps.iter().map(|gap| gap.files).sum::<usize>();
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.confidence.cmp(&a.confidence)));
-    Analysis { findings, abilities, coverage, needs: supply.needs, plugin_map }
+    Analysis { findings, abilities, coverage, needs: supply.needs, plugin_map, privacy }
 }
 
 /// Checks a text that agents read, but that is in no file, such as the description of a tool.

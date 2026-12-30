@@ -4,6 +4,18 @@
 
 ### Added
 
+- The CLI and desktop app group device details by category under **Device privacy**.
+  Each row shows possible destinations when the code links that detail to a
+  request. JSON reports include the optional `items[].privacy` field.
+
+- Offline scans flag device identifiers and computer names sent to external
+  servers, including through Python and JavaScript HTTP requests. A single
+  local identifier read is informational. Collecting additional identifying
+  details in the same file can prompt a review.
+- Scans ask for review when code changes an installed macOS app, replaces
+  its signature or writes to a recognized Electron application archive.
+  See [device privacy and application integrity](docs/detection.md#device-privacy-and-application-integrity).
+
 - Scan or compare private HTTPS repositories with a saved Git login. Type the
   exact host, including any port, in **Remote** or **Compare → Another address**,
   or pass `--git-auth-host HOST` with the URL. Access stays anonymous by default.

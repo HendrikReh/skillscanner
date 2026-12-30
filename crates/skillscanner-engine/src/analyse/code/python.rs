@@ -8,7 +8,7 @@ use tree_sitter::Node;
 use super::{
     Language, Place, Recorder, Use,
     env::{Env, Function, MAX_CALLS, MAX_ROUNDS, children, fields},
-    programs::{base64, hex, unescape, variable},
+    programs::{base64, hex, unescape},
     secrets::{BROWSER, CLIPBOARD, ENVIRONMENT, KEYCHAIN, SCREEN},
     shell,
     value::{Taint, UNKNOWN, Value},
@@ -565,7 +565,7 @@ impl<'t> Python<'_, '_, 't> {
 
     fn index(&mut self, object: &Value, index: &Value, line: u32) -> Value {
         if &*object.symbol == "os.environ" {
-            return environment_value(object, index, line);
+            return environment_value(self.rec, object, index, line);
         }
         // Each view stores one representative element for every position.
         if is_environment_view(object)
@@ -832,7 +832,7 @@ impl<'t> Python<'_, '_, 't> {
             "os.path.join" => return joined_path(&args.list),
             "os.path.dirname" => return Value::unknown().tainted(&first.taint),
             "os.getenv" | "os.environ.get" | "os.environ.pop" | "os.environ.setdefault" => {
-                let mut out = environment_value(receiver, &first, line);
+                let mut out = environment_value(self.rec, receiver, &first, line);
                 // An absent default is not an empty string. Preserve the placeholder for
                 // private values even when the caller provides a fallback.
                 if !out.is_known()
@@ -1079,7 +1079,10 @@ impl<'t> Python<'_, '_, 't> {
                 self.rec.write(&file, &first, line);
                 return Value::default();
             }
-            "socket.gethostname" | "platform.node" => return Value::unknown().tainted(&Taint::hostname(line)),
+            "uuid.getnode" => return self.rec.device_attribute(super::privacy::Attribute::Adapter, line),
+            "socket.gethostname" | "platform.node" => {
+                return self.rec.device_attribute(super::privacy::Attribute::Hostname, line);
+            }
             "socket.create_connection" | "socket.socket" => {
                 let host = first.parts.first().map(|(_, host)| host.clone()).unwrap_or_default();
                 if symbol.ends_with("connection") {
@@ -1379,13 +1382,13 @@ fn environment_item(source: &Value) -> Value {
     source.part(ENV_KEY).cloned().unwrap_or_else(|| Value::unknown().tainted(&source.taint))
 }
 
-fn environment_value(source: &Value, key: &Value, line: u32) -> Value {
+fn environment_value(rec: &mut Recorder<'_>, source: &Value, key: &Value, line: u32) -> Value {
     if let Some(mapped) = source.part(ENV_KEY) {
         mapped.clone()
     } else if &*key.symbol == ENV_KEY {
         Value::unknown().tainted(&Taint::secret(&ENVIRONMENT, line))
     } else {
-        variable(&key.text, line)
+        rec.variable(&key.text, line)
     }
 }
 

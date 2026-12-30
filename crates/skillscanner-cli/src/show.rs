@@ -219,7 +219,7 @@ pub fn report(style: &Style, report: &Report, details: bool) -> String {
     // Long lists of items without findings are only counted.
     let is_short = items.len() <= 10;
     for item in items {
-        if details || is_short || item.decision >= Decision::Review {
+        if details || is_short || item.decision >= Decision::Review || !item.privacy.is_empty() {
             self::item(style, &mut out, item, details);
         }
     }
@@ -270,6 +270,12 @@ fn item(style: &Style, out: &mut String, report: &ItemReport, details: bool) {
     let hidden = important.count().saturating_sub(shown);
     if hidden > 0 {
         let _ = writeln!(out, "  + {}", count(hidden, "more finding"));
+    }
+    if !report.privacy.is_empty() {
+        let _ = writeln!(out, "  {}", style.bold("Device privacy"));
+        for (attribute, usage) in &report.privacy {
+            let _ = writeln!(out, "    {}  {}", attribute.label(), usage.description());
+        }
     }
     for lookup in &report.lookups {
         let _ =

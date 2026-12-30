@@ -1386,6 +1386,28 @@
             }
           ]
         },
+        "privacy": {
+          "description": "Statically observed reads, grouped by category. Older reports omit this field.",
+          "type": "object",
+          "properties": {
+            "adapter": {
+              "$ref": "#/$defs/DeviceUse"
+            },
+            "display": {
+              "$ref": "#/$defs/DeviceUse"
+            },
+            "hardware": {
+              "$ref": "#/$defs/DeviceUse"
+            },
+            "hostname": {
+              "$ref": "#/$defs/DeviceUse"
+            },
+            "machine_id": {
+              "$ref": "#/$defs/DeviceUse"
+            }
+          },
+          "additionalProperties": false
+        },
         "findings": {
           "type": "array",
           "items": {
@@ -1579,6 +1601,32 @@
         "script",
         "binary",
         "dependency_file"
+      ]
+    },
+    "DeviceUse": {
+      "type": "object",
+      "properties": {
+        "possible_destinations": {
+          "description": "Hostnames only. A request using this category was found in the code.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "unknown_destination": {
+          "description": "An outgoing value was traced, but the host could not be established or safely displayed.",
+          "type": "boolean"
+        },
+        "limited": {
+          "description": "Additional hosts were omitted to keep reports bounded.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "possible_destinations",
+        "unknown_destination",
+        "limited"
       ]
     },
     "Finding": {

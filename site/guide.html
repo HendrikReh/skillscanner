@@ -61,8 +61,9 @@
           <li><a href="#run">Use the app</a></li>
           <li><a href="#installed">Installed items</a></li>
           <li><a href="#report">Read a report</a></li>
+          <li><a href="#device-privacy">Device privacy</a></li>
           <li><a href="#folders">Pick folders</a></li>
-          <li><a href="#privacy">Privacy</a></li>
+          <li><a href="#privacy">Scanner privacy</a></li>
           <li><a href="#limits">Limits</a></li>
         </ol>
       </details>
@@ -381,6 +382,8 @@ accept:
             <tr><td>Starts by itself</td><td>Hooks, servers, background programs, plugin code, commands inside skills, Git hooks and editor tasks. Also packages without a fixed version and downloads that run at once.</td></tr>
             <tr><td>Instructions</td><td>Text that cancels the agent’s rules, hides something from you, asks for keys or passwords, sends your data away, or skips safety prompts.</td></tr>
             <tr><td>Code</td><td>Shell, Python and JavaScript or TypeScript that runs downloads, sends keys away, deletes your files, stays after removal, changes your agents or hides what it does.</td></tr>
+            <tr><td><a href="#device-privacy">Device privacy</a></td><td>Device identifiers, combinations of identifying details and possible transfers to external hosts.</td></tr>
+            <tr><td>Application integrity</td><td>Code that changes an installed app’s executable, plugins, signature or Electron archive.</td></tr>
             <tr><td>Packages</td><td>Names that imitate well-known packages, install scripts, unusual sources and missing versions.</td></tr>
             <tr><td>Combinations</td><td>Things that are normal alone but not together, such as reading a login and contacting an unknown address.</td></tr>
             <tr><td>Hidden text</td><td>Invisible characters, reversed text, lookalike letters, terminal codes, hidden page elements, encoded text and text far off screen.</td></tr>
@@ -458,6 +461,21 @@ skillscanner-app</code></pre>
         <p>At the end, the report says what could not be checked. The button next to <strong>Content</strong> copies the value that <a href="#policy">your own rules</a> need.</p>
       </section>
 
+      <section id="device-privacy">
+        <h2>Device privacy</h2>
+        <p>When a skill or plugin reads device details, the desktop report and the CLI group them by category. The scan reads the item’s code without querying your device for those values.</p>
+        <p>Suppose a plugin reads three details. Its report might show the following.</p>
+        <ul>
+          <li><strong>Machine ID · Possible transfer to <code>inventory.example</code></strong> — The code includes data from the machine ID in a request to that host.</li>
+          <li><strong>Computer name · No external transfer identified</strong> — The scanner found a read. It couldn’t trace the name into an external request.</li>
+          <li><strong>Display configuration · Possible transfer to an unknown destination</strong> — The code uses display details in a request. The scanner couldn’t resolve or safely show the host.</li>
+        </ul>
+        <p>A local read can be useful for diagnostics. A persistent identifier combined with another detail can help recognize the same computer later. Check why the item needs each detail and who would receive it. A scan can’t confirm that a request ran or that a server received it.</p>
+        <p>Run <code>skillscanner scan --offline --details PATH</code> to see the findings. In JSON, the optional <code>items[].privacy</code> summary lists up to six hosts per category and omits the device values. Review the separate source excerpts before sharing a report.</p>
+        <h3>Changes to installed apps</h3>
+        <p>A separate finding flags code that could replace an installed app’s executable, add a plugin, overwrite its Electron archive or change its signature. Check the target path before you install. Reading the app or verifying its signature alone won’t trigger this rule.</p>
+      </section>
+
       <section id="folders">
         <h2>Pick folders</h2>
         <p>Choose <strong>Scan folders…</strong>, or drop folders, Markdown files or zip archives on the window. The dialog first shows which skills and plugins are inside. Then press <strong>Scan</strong>.</p>
@@ -470,7 +488,7 @@ skillscanner-app</code></pre>
       </section>
 
       <section id="privacy">
-        <h2>Privacy</h2>
+        <h2>Scanner privacy</h2>
         <p>The scanner reads your agents’ settings and the items they load. It never runs what it checks, except in a <a href="#try">virtual machine</a> if you ask for it. A scan saves nothing. <code>~/Library/Application Support/Skillscanner</code> holds the record of your changes, items in quarantine, a list of your installed items for the watch, what trials have found, the Linux system for them, and the socket of the service. Only your user can open this folder. <strong>Always include</strong> writes your config file. The scanner does not open files that only hold logins, or past conversations. Its reports hide the passwords and keys it recognises. Reports do contain file paths and commands from your Mac, so look through one before you share it.</p>
         <p>Everything on your Mac is checked without the network. Web addresses and <code>compare</code> contact the git host, which sees the repository you asked for. Only an explicit host in the Git login field or <code>--git-auth-host</code> lets Git ask your configured helper for a saved login. That permission covers the direct request and follow-up actions on the pinned source. It never carries over to marketplace links or automatic comparisons.</p>
         <p>Files leave your Mac only if you ask Claude for a <a href="#online">review</a> or a <a href="#benefit">comparison</a>, and package names only if you look them up. Reports say what was sent. On the command line, <code>--offline</code> refuses every connection. <a href="https://github.com/HendrikReh/skillscanner/blob/master/crates/skillscanner-cli/tests/offline.rs">A test</a> runs every command in a sandbox that ends the program at its first try to use the network.</p>

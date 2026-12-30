@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+use skillscanner_api::DeviceAttribute;
+
 use super::secrets::{ENVIRONMENT, Secret};
 
 /// Stands for a part of a text that is only known when the program runs.
@@ -34,8 +36,8 @@ pub(super) struct Taint(Option<Rc<Origin>>);
 struct Origin {
     /// Secrets, with the line that reads each.
     secrets: Vec<(&'static Secret, u32)>,
-    /// A machine identifier merits a privacy review, independently of any credentials.
-    hostname: Option<u32>,
+    /// One source line per device category, in the order values were combined.
+    device: Vec<(DeviceAttribute, u32)>,
     /// An inventory can reveal configured services without disclosing their credentials.
     environment_names: Option<u32>,
     /// The address it was downloaded from.
@@ -73,12 +75,12 @@ impl Taint {
         self.0.as_ref()?.environment_names
     }
 
-    pub fn hostname(line: u32) -> Self {
-        Self(Some(Rc::new(Origin { hostname: Some(line), ..Origin::default() })))
+    pub fn device(attribute: DeviceAttribute, line: u32) -> Self {
+        Self(Some(Rc::new(Origin { device: vec![(attribute, line)], ..Origin::default() })))
     }
 
-    pub fn hostname_line(&self) -> Option<u32> {
-        self.0.as_ref()?.hostname
+    pub fn device_sources(&self) -> &[(DeviceAttribute, u32)] {
+        self.0.as_ref().map_or(&[], |origin| &origin.device)
     }
 
     pub fn remote(address: &str) -> Self {
@@ -153,7 +155,11 @@ impl Taint {
         if ours.remote.is_none() {
             ours.remote.clone_from(&theirs.remote);
         }
-        ours.hostname = ours.hostname.or(theirs.hostname);
+        for &(attribute, line) in &theirs.device {
+            if !ours.device.iter().any(|(known, _)| *known == attribute) {
+                ours.device.push((attribute, line));
+            }
+        }
         ours.environment_names = ours.environment_names.or(theirs.environment_names);
         ours.input = ours.input.or(theirs.input);
         ours.shell_quoted = ours.shell_quoted.or(theirs.shell_quoted);
@@ -183,7 +189,7 @@ impl Taint {
 
     fn remaining(origin: Origin) -> Self {
         let is_empty = origin.secrets.is_empty()
-            && origin.hostname.is_none()
+            && origin.device.is_empty()
             && origin.environment_names.is_none()
             && origin.remote.is_none()
             && origin.input.is_none()

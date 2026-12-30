@@ -421,13 +421,33 @@ impl Render for ReportPane {
             .children(self.quality(cx))
             .child(ui::panel(cx).child(ui::section("What it can do")).map(|this| {
                 if abilities.is_empty() {
-                    this.child(ui::note("Nothing found that acts outside the conversation.", cx))
+                    let text = if report.privacy.is_empty() {
+                        "Nothing found that acts outside the conversation."
+                    } else {
+                        "Reads device details. See Device privacy below."
+                    };
+                    this.child(ui::note(text, cx))
                 } else {
                     this.child(self.folded("abilities", &abilities, SHORT, cx, |ability, cx| {
                         ui::ability(ability, &self.paths, cx)
                     }))
                 }
             }))
+            .when(!report.privacy.is_empty(), |this| {
+                let rows = report.privacy.iter().map(|(attribute, usage)| {
+                    v_flex()
+                        .min_w_0()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(attribute.label()))
+                        .child(ui::note(usage.description(), cx))
+                });
+                this.child(
+                    ui::panel(cx)
+                        .id("device-privacy")
+                        .child(ui::section("Device privacy"))
+                        .children(rows)
+                        .test_support(),
+                )
+            })
             .when(!serious.is_empty(), |this| {
                 this.child(ui::section("Why it needs attention")).child(self.folded(
                     "findings",

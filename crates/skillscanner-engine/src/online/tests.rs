@@ -174,6 +174,7 @@ fn report(kind: ItemKind) -> ItemReport {
         item,
         decision: Decision::Pass,
         plugin_map: None,
+        privacy: Default::default(),
         abilities: Vec::new(),
         findings: Vec::new(),
         coverage: Coverage::default(),
