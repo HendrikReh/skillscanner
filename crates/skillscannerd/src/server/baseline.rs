@@ -43,16 +43,31 @@ impl<F: FnMut(Request) -> Answer> Replay<F> {
         fixture::check(&all);
         let id = |name| all.items.iter().find(|row| row.item.name == name).unwrap().item.id.clone();
         let absent = "missing".to_owned();
-        // v0.3 silently drops missing selections. E02 must account for both paths explicitly.
-        for ids in [vec![absent.clone()], vec![id("pass"), absent.clone(), id("pass")]] {
+        for ids in [vec![absent.clone()], vec![id("pass"), absent.clone(), id("pass"), absent.clone()]] {
             let selected = self.scan(installed(), ids.clone());
             assert_eq!(selected, self.scan(Source::Items { ids: ids.clone() }, vec![]));
-            assert_eq!(selected.decision(), Decision::Pass);
+            assert_eq!(selected.decision(), Decision::Incomplete);
+            assert_eq!(selected.problems.len(), 1);
+            assert_eq!(selected.problems[0].path, absent);
             assert_eq!(selected.items.len(), usize::from(ids.len() > 1));
             if let Some(only) = selected.items.first() {
                 assert_eq!(only.item.id, id("pass"));
             }
         }
+        for (name, decision) in [("review", Decision::Review), ("block", Decision::Block)] {
+            let selected = self.scan(installed(), vec![absent.clone(), id(name)]);
+            assert_eq!(selected.decision(), decision);
+            assert_eq!(selected.problems[0].path, absent);
+        }
+
+        // A filter narrows the source. It cannot pick up a different installed item.
+        let restricted = Source::Items { ids: vec![id("pass"), id("block")] };
+        let filtered = self.scan(restricted, vec![id("pass"), id("review")]);
+        assert_eq!(filtered.items.len(), 1);
+        assert_eq!(filtered.items[0].item.id, id("pass"));
+        assert_eq!(filtered.problems.len(), 1);
+        assert_eq!(filtered.problems[0].path, id("review"));
+        assert_eq!(filtered.decision(), Decision::Incomplete);
 
         // Accepting the review changes its severity, but cannot clear the independent coverage gap.
         let item = id("both");

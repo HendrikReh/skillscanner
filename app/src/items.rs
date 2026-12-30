@@ -248,11 +248,16 @@ impl ItemList {
     }
 
     /// Some items were checked again, for example online.
-    pub fn update_report(&mut self, new: Report, cx: &mut Context<Self>) {
-        // Another scan may have started since. Then these reports are not about its items.
-        if let Some(old) = &self.report {
-            self.show_report(model::updated(Report::clone(old), new), cx);
+    pub fn update_report(&mut self, base: &Arc<Report>, new: Report, ids: &[String], cx: &mut Context<Self>) {
+        // The same IDs can now refer to different content, including after a complete rescan.
+        if !self.report.as_ref().is_some_and(|current| Arc::ptr_eq(current, base)) {
+            return;
         }
+        let updated = model::updated(base, new, ids);
+        if updated.items.len() != base.items.len() || updated.cancelled || !updated.problems.is_empty() {
+            self.deselect(cx);
+        }
+        self.show_report(updated, cx);
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {

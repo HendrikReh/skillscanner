@@ -1,5 +1,7 @@
 //! The dialog for checks that send something to a server. The user picks each of them, every time.
 
+use std::sync::{Arc, Weak};
+
 use gpui_kit::{
     component::{
         Disableable as _, WindowExt as _,
@@ -32,7 +34,7 @@ pub struct Ask {
 pub struct OnlineDialog {
     engine: Shared,
     paths: Paths,
-    asked: Option<(Ask, Entity<ItemList>)>,
+    asked: Option<(Ask, Entity<ItemList>, Weak<Report>)>,
     picked: Vec<OnlineCheck>,
     running: Option<Running>,
     step: SharedString,
@@ -57,11 +59,12 @@ impl OnlineDialog {
         if window.has_active_dialog(cx) {
             return;
         }
+        let Some(base) = list.read(cx).report() else { return };
         let title = format!("Check {} online", visible(&ask.name));
         this.update(cx, |this, _| {
             // An earlier choice was about something else.
             (this.picked, this.running, this.error) = (Vec::new(), None, None);
-            this.asked = Some((ask, list));
+            this.asked = Some((ask, list, Arc::downgrade(&base)));
         });
         let content = this.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -90,8 +93,14 @@ impl OnlineDialog {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((ask, list)) = self.asked.clone().filter(|_| !self.picked.is_empty()) else { return };
+        let Some((ask, list, snapshot)) = self.asked.clone().filter(|_| !self.picked.is_empty()) else { return };
+        let Some(base) = list.read(cx).report().filter(|r| snapshot.ptr_eq(&Arc::downgrade(r))) else {
+            self.error = Some("The scan changed. Choose the items again.".into());
+            cx.notify();
+            return;
+        };
         let request = ScanRequest { online: self.picked.clone(), ..ask.request };
+        let ids = request.source.requested_ids(&request.items).to_vec();
         let window = window.window_handle();
         self.error = None;
         self.step = "Reading the files…".into();
@@ -112,7 +121,7 @@ impl OnlineDialog {
                 this.running = None;
                 match result {
                     Ok(report) => {
-                        list.update(cx, |list, cx| list.update_report(report, cx));
+                        list.update(cx, |list, cx| list.update_report(&base, report, &ids, cx));
                         // Not now, because closing it comes back to this dialog.
                         cx.defer(move |cx| {
                             let _ = window.update(cx, |_, window, cx| window.close_dialog(cx));
@@ -145,8 +154,11 @@ impl Render for OnlineDialog {
         let choices = OnlineCheck::ALL.map(|check| choice(check, cx));
         let cancel =
             Button::new("close-online").outline().label("Cancel").on_click(cx.listener(|this, _, window, cx| {
-                this.running = None;
-                window.close_dialog(cx);
+                if let Some(running) = &this.running {
+                    running.stop();
+                } else {
+                    window.close_dialog(cx);
+                }
             }));
         let start = Button::new("start-online")
             .primary()

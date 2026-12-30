@@ -64,6 +64,10 @@
 
 ### Fixed
 
+- A scan with unresolved item IDs now reports each missing ID once. The result
+  is incomplete unless Review or Block takes precedence. The desktop removes
+  stale verdicts when a refresh omits a requested item and ignores late replies.
+
 - The CLI now rejects `--service` together with `--offline`, `--config` or
   `--policy` even when the flags appear on opposite sides of a command.
   Previously, the service could use the network despite `--offline`.

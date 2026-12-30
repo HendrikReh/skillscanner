@@ -759,7 +759,7 @@
           ]
         },
         {
-          "description": "Installed items, by their [`Item::id`]. Those that are gone are left out.",
+          "description": "Installed items, by their [`Item::id`]. Scans list unresolved IDs in the report problems.",
           "type": "object",
           "properties": {
             "type": {

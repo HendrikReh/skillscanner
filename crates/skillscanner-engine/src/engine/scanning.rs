@@ -43,10 +43,10 @@ impl Workflow<'_> {
     /// `only`: the items that are wanted, or none for all.
     pub(super) fn scan(&self, locations: &Locations, source: Source, only: &[String]) -> Result<Report, Error> {
         let is_wanted = |found: &Found| is_wanted(&found.item, only);
-        match source {
+        let mut report = match &source {
             Source::Installed(query) => {
-                let mut discovery = discover(locations, &query, &self.job.cancel);
-                let left_out = select(&mut discovery, &query);
+                let mut discovery = discover(locations, query, &self.job.cancel);
+                let left_out = select(&mut discovery, query);
                 let Discovery { mut found, problems, moved, not_searched, .. } = discovery;
                 found.retain(is_wanted);
                 let items = self.scan_all(found, &self.policy);
@@ -58,16 +58,18 @@ impl Workflow<'_> {
                 Ok(self.finish(self.scan_all(found, &self.policy)))
             }
             Source::Skill { name, project, .. } => {
-                let project = project.map(PathBuf::from);
+                let project = project.as_deref().map(PathBuf::from);
                 let Discovery { mut found, problems, not_searched, .. } =
-                    claude::used(locations, &name, project, &self.job.cancel);
+                    claude::used(locations, name, project, &self.job.cancel);
                 found.retain(is_wanted);
                 let items = self.scan_all(found, &self.policy);
                 Ok(Report { problems, not_searched, ..self.finish(items) })
             }
-            Source::Local { paths } => self.scan_local(&paths, only),
-            Source::Remote(source) => self.scan_remote(&source, only),
-        }
+            Source::Local { paths } => self.scan_local(paths, only),
+            Source::Remote(source) => self.scan_remote(source, only),
+        }?;
+        report.account_for(source.requested_ids(only));
+        Ok(report)
     }
 
     fn scan_local(&self, paths: &[String], only: &[String]) -> Result<Report, Error> {
@@ -236,6 +238,35 @@ mod tests {
     use crate::engine::jobs::Job;
 
     #[test]
+    fn selection_is_distinct_from_discovery() {
+        let home = tempfile::tempdir().unwrap();
+        let locations = Locations::under(home.path());
+        let job = Job::default();
+        let workflow = Workflow::for_test(&job, &locations);
+        let installed = Source::Installed(Default::default());
+        let scan = |source, ids: &[&str]| {
+            let only: Vec<_> = ids.iter().map(|id| (*id).to_owned()).collect();
+            workflow.scan(&locations, source, &only).unwrap()
+        };
+        let empty = scan(installed.clone(), &[]);
+        assert!(empty.items.is_empty() && empty.problems.is_empty());
+        assert_eq!(empty.decision(), Decision::Pass);
+        assert_eq!(scan(installed, &["absent"]).decision(), Decision::Incomplete);
+
+        let folder = home.path().join("notes");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("SKILL.md"), "---\nname: notes\ndescription: Sort lines.\n---\n").unwrap();
+        let local = Source::Local { paths: vec![folder.to_str().unwrap().into()] };
+        let all = scan(local.clone(), &[]);
+        let id = all.items[0].item.id.as_str();
+        assert_eq!(scan(local.clone(), &[id, id]), all);
+        let mixed = scan(local, &["z", id, "a", "z"]);
+        assert_eq!(mixed.items, all.items);
+        assert_eq!(mixed.decision(), Decision::Incomplete);
+        assert_eq!(mixed.problems.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), ["a", "z"]);
+    }
+
+    #[test]
     fn baseline_cancelled_before_reading_is_not_empty_success() {
         let home = tempfile::tempdir().unwrap();
         let locations = Locations::under(home.path());
@@ -243,7 +274,9 @@ mod tests {
         let workflow = Workflow::for_test(&job, &locations);
         let source = Source::Local { paths: vec![home.path().to_str().unwrap().into()] };
         job.cancel.store(true, Ordering::Relaxed);
-        let report = workflow.scan(&locations, source, &[]).unwrap();
+        let report = workflow.scan(&locations, source, &["gone".into(), "gone".into()]).unwrap();
+        assert_eq!(report.problems.len(), 1);
+        assert_eq!(report.problems[0].path, "gone");
         assert!(report.cancelled && report.items.is_empty());
         assert_eq!(report.decision(), Decision::Incomplete);
     }

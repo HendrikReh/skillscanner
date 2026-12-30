@@ -109,6 +109,9 @@ fn notifications(paths: &Paths, report: &Report) -> Vec<Value> {
         out
     };
     let mut out = Vec::new();
+    if report.cancelled {
+        out.push(note("cancelled", "The scan was cancelled before it finished.".into(), None));
+    }
     for item in &report.items {
         for gap in &item.coverage.gaps {
             let place = Location { path: gap.path.clone(), line: None };

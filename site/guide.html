@@ -102,6 +102,8 @@ BLOCK  release-notes  plugin
           → Read the script or command first. It runs with your permissions.</code></pre></div>
         <p>This harmless sample has a startup hook and a message in invisible characters. The report writes the message out.</p>
         <p>Add <code>--details</code> to see every finding, ability and unread file. Use <code>--format json</code> in scripts, together with the exit code. <code>--format sarif</code> writes the format that GitHub code scanning and many editors read.</p>
+        <p>Item counts cover only what was checked. If a requested item is missing, look in <code>problems</code> in JSON or the invocation warnings in SARIF. The result is incomplete unless another item needs review or is blocked. An empty search with no specific items requested can still pass.</p>
+        <p>When you check an item again in the app, a missing item loses its previous verdict. Choose <strong>Show</strong> next to the warning to inspect the gaps. A late response cannot overwrite a newer scan.</p>
         <p>Each finding ends with the name of its rule. <code>explain</code> says what it means:</p>
         <div class="terminal"><pre><code>skillscanner explain autorun.hook</code></pre></div>
         <div class="table"><table>

@@ -422,7 +422,8 @@ impl Views {
                 this.try_out(ask, pane.clone(), window, cx);
             }));
             events.push(cx.subscribe(&pane, move |_, _, changed: &report::Changed, cx| {
-                tried.update(cx, |list, cx| list.update_report(changed.0.clone(), cx));
+                let ids: Vec<_> = changed.report.items.iter().map(|row| row.item.id.clone()).collect();
+                tried.update(cx, |list, cx| list.update_report(&changed.base, changed.report.clone(), &ids, cx));
             }));
             events.push(cx.subscribe_in(&list, window, move |this, _, ask: &online::Ask, window, cx| {
                 this.check_online(ask, all.clone(), window, cx);

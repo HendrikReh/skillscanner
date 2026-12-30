@@ -62,7 +62,8 @@ enum Command {
     /// Check installed items, folders and files on this computer, or a git repository
     ///
     /// The exit code is 0 if everything passed, 1 if something needs a review or is blocked,
-    /// 2 if the scan failed, and 3 if nothing was found but parts could not be checked.
+    /// 2 if the scan failed, and 3 if coverage was incomplete without a review or block.
+    /// Check report problems even when review or block takes precedence.
     #[command(group(ArgGroup::new("what").args(["paths", "installed"]).required(true)))]
     Scan {
         /// Folders, .md files, .zip, .skill, .plugin, .mcpb or .dxt archives, or one https:// address
@@ -1032,5 +1033,41 @@ mod install_tests {
         assert!(complete(&lookup));
         lookup.problem = Some("the AI did not read long files".into());
         assert!(!complete(&lookup));
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn missing_selection_is_visible_in_every_report_format() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::new(Locations::under(home.path())).offline();
+        let id = "unresolved\u{202e}id";
+        let request = Source::Items { ids: vec![id.to_owned(); 2] };
+        let job = engine.start_scan(request.into()).unwrap();
+        let mut after = 0;
+        loop {
+            let events = engine.events(job, after, Duration::from_secs(10)).unwrap();
+            let last = events.last().unwrap();
+            if last.kind == EventKind::Finished {
+                break;
+            }
+            after = last.seq;
+        }
+        let report = engine.report(job).unwrap();
+        assert_eq!(report.decision(), Decision::Incomplete);
+        let style = show::Style::new(home.path().to_owned());
+        let text = show::report(&style, &report, false);
+        assert!(text.contains("Overall: incomplete") && text.contains(&visible(id)));
+        let json: serde_json::Value = serde_json::from_str(&show::json(&report).unwrap()).unwrap();
+        assert_eq!(json["problems"][0]["path"], id);
+        assert_eq!(json["items"], serde_json::json!([]));
+        let sarif = sarif::report(&report, &engine.capabilities(), home.path());
+        let notices = sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"].as_array().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["level"], "warning");
+        assert!(notices[0]["message"]["text"].as_str().unwrap().contains(&visible(id)));
     }
 }

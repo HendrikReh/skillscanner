@@ -217,6 +217,23 @@ fn calls(engine: &dyn Engine, world: &World) -> Vec<String> {
         note("events", &finish(engine, job));
         let report = engine.report(job).unwrap();
         assert!(all.items.len() > 1 && report.items == [last.clone()], "{report:?}");
+        // The same scope, with duplicate, mixed and wholly missing selections.
+        for ids in
+            [vec![items[0].clone(); 2], vec!["gone".to_owned()], vec![items[0].clone(), "gone".into(), "gone".into()]]
+        {
+            let request = ScanRequest { source: source.clone(), items: ids.clone(), online: vec![] };
+            let job = engine.start_scan(request).unwrap();
+            finish(engine, job);
+            let targeted = engine.report(job).unwrap();
+            let missing = ids.iter().any(|id| id == "gone");
+            assert_eq!(targeted.problems.len(), usize::from(missing));
+            if missing {
+                assert_eq!(targeted.problems[0].path, "gone");
+                assert!(targeted.decision() >= Decision::Incomplete);
+            }
+            assert_eq!(targeted.items.len(), usize::from(ids.contains(&last.item.id)));
+            note("targeted scan", &targeted);
+        }
         let job = engine.start_evaluation(EvaluationRequest { source, items: items.clone() }).unwrap();
         note("events", &finish(engine, job));
         let evaluation = engine.evaluation(job).unwrap();
@@ -500,8 +517,9 @@ fn baseline_local_and_service_selections() {
         let all = scan(vec![]);
         baseline::check(&all);
         let missing = scan(vec!["absent".into()]);
-        assert!(missing.items.is_empty() && missing.problems.is_empty());
-        assert_eq!(missing.decision(), Decision::Pass);
+        assert!(missing.items.is_empty());
+        assert_eq!(missing.problems[0].path, "absent");
+        assert_eq!(missing.decision(), Decision::Incomplete);
         (all, missing)
     };
     assert_eq!(replay(&engine()), over_socket(engine(), home.path(), |client| replay(client)));

@@ -112,6 +112,10 @@ It never runs what it checks on your Mac, and `scan` changes none of your files.
 `--format json` for scripts, or `--format sarif` for code hosts and editors. The
 [user guide](https://hendrikreh.github.io/skillscanner/guide.html) explains the results and exit codes.
 
+Check report `problems` alongside the item counts. A missing requested ID makes an otherwise passing scan
+incomplete (exit 3). Review and Block still take precedence (exit 1). Empty discovery can pass.
+See the [selection contract](docs/reference/contracts.md) for targeted API calls.
+
 A repository is fetched with your installed `git` into a private temporary folder, never checked out, and deleted
 afterwards. Downloads use isolated Git settings and start anonymously.
 

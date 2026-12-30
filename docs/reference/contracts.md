@@ -1,14 +1,33 @@
 # Decision and compatibility reference
 
-## Current behaviour at fbbde2a
+## Explicit selections in M8-E02 (unreleased)
 
-[Scan](../../crates/skillscanner-cli/src/main.rs) maps `Pass` to exit 0, `Review` or `Block` to 1, failure without a usable report to 2, and `Incomplete` to 3. Other operations have their own exit conventions. A report can contain gaps even when the displayed decision is Review or Block. Check individual findings, coverage, lookup problems, cancellation and report problems. An explicitly requested item can currently be omitted. Verify expected identities as well as the aggregate when consuming a targeted API result.
+A completed scan accounts for each distinct ID in `ScanRequest.items`. An empty filter takes the whole source. For `Source::Items` this means the supplied installed IDs. When both lists are present, the filter defines the requested IDs and the source limits where they may be found. A filter cannot expand the source. Normal discovery with no explicit IDs can return an empty Pass.
+
+| Requested | Reported items | Additional problems | Decision | Scan exit mapping |
+| --- | ---: | ---: | --- | ---: |
+| No explicit IDs, empty discovery | 0 | 0 | Pass | 0 |
+| Same passing ID twice | 1 | 0 | Pass | 0 |
+| Absent ID twice | 0 | 1 | Incomplete | 3 |
+| Passing ID and absent ID | 1 | 1 | Incomplete | 3 |
+| Review or Block and absent ID | 1 | 1 | Review or Block | 1 |
+| Cancelled before reading two distinct IDs | 0 | 2 | Incomplete | 3 |
+
+The v7 keys and types are unchanged. Each unresolved ID is the exact `path` of a report-level `Problem`. Selection problems follow existing problems in ID order. Cancellation also sets `cancelled`. Only checked items contribute to `summary`. Use `Report::decision()` for the overall outcome. A failed operation without a report still returns an error.
+
+Automations that previously treated an empty or partial explicit selection as a successful scan should handle Incomplete. The CLI has no ID filter flag. Its scan mapping above applies to a report with that decision. JSON retains the raw identifier, while text and SARIF warnings escape control characters. Check SARIF invocation notifications as well as findings.
+
+The desktop reconciles a targeted reply against the requested IDs, including replies from older services. It removes unreported targets, updates changed content and preserves unrelated rows. A new complete scan replaces the previous snapshot. A late online reply cannot overwrite a newer snapshot. A failed check without a report leaves the prior scan visible with an error in the dialog.
+
+## Historical behaviour at fbbde2a
+
+[Scan](../../crates/skillscanner-cli/src/main.rs) maps `Pass` to exit 0, `Review` or `Block` to 1, failure without a usable report to 2, and `Incomplete` to 3. Other operations have their own exit conventions. A report can contain gaps even when the displayed decision is Review or Block. Check individual findings, coverage, lookup problems, cancellation and report problems. At this revision an explicitly requested item could be omitted. Verify expected identities as well as the aggregate when consuming a targeted API result.
 
 For `install --ai --yes`, an existing refusal takes priority. An unconfirmed AI review stops installation with exit 3 when no refusal already applies. An older response lacking final model evidence cannot confirm a review to this CLI. A successful install currently means files were installed. See the [review examples](../claude-safeguards.md) and [assessment](../reviews/2026-12-30.md).
 
 ## Replay the M8-E01 baseline
 
-Run these checks from a checkout on a host that permits local Unix socket files. Use the root workspace on macOS or Linux and the desktop workspace on macOS. The tests use disposable homes. They perform no online checks and install only synthetic material there.
+For the original expectations use [the E01 commit](https://github.com/HendrikReh/skillscanner/commit/d023f8b4de411b61db61e4cd5b6c91089a716172). The same replay on E02 checks the new missing-ID outcomes above. Run these checks from a checkout on a host that permits local Unix socket files. Use the root workspace on macOS or Linux and the desktop workspace on macOS. The tests use disposable homes. They perform no online checks and install only synthetic material there.
 
 ```sh
 git rev-parse HEAD
@@ -17,7 +36,7 @@ rustc -V
 cargo -V
 shasum -a 256 experiments/baseline/contract.rs experiments/baseline/older-plan.json
 cargo test --locked --workspace baseline_ --no-fail-fast
-cargo test --locked -p skillscannerd --test contract both_ways_can_wait_and_cancel
+cargo test --locked -p skillscannerd --test contract both_ways
 cargo test --locked --manifest-path app/Cargo.toml baseline_desktop_decisions
 ```
 

@@ -762,3 +762,27 @@ fn baseline_desktop_decisions(cx: &mut TestAppContext) {
     let mut test = Test::with_home(cx, home.path());
     baseline::check(&test.report(View::Installed));
 }
+
+#[gpui_kit::test]
+fn refresh_ignores_late_results_after_content_changed(cx: &mut TestAppContext) {
+    let home = home();
+    let mut test = Test::with_home(cx, home.path());
+    let list = test.read(|views, cx| views.scan(View::Installed, cx).unwrap().read(cx).list().clone());
+    let original = test.report(View::Installed);
+    let ids = [original.items[0].item.id.clone()];
+    let mut changed = Report::clone(&original);
+    changed.items[0].content_hash.push('x');
+    test.act(|_, cx| {
+        list.update(cx, |list, cx| list.update_report(&original, changed.clone(), &ids, cx));
+        list.update(cx, |list, cx| list.update_report(&original, Report::clone(&original), &ids, cx));
+    });
+    let current = test.report(View::Installed);
+    assert_eq!(*current, changed);
+    let mut missing = Report::clone(&current);
+    missing.items.clear();
+    test.act(|_, cx| list.update(cx, |list, cx| list.update_report(&current, missing, &ids, cx)));
+    let last = test.report(View::Installed);
+    assert_eq!(last.items, [original.items[1].clone()]);
+    assert_eq!(last.problems[0].path, ids[0]);
+    assert!(is_there(&mut test, "show-gaps"));
+}

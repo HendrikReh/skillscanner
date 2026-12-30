@@ -11,7 +11,7 @@ mod trial;
 mod wire;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     path::{Path, PathBuf},
     time::Duration,
@@ -421,6 +421,17 @@ pub struct ScanRequest {
     pub online: Vec<OnlineCheck>,
 }
 
+impl Source {
+    /// Explicit scan targets. A nonempty filter narrows the source, never expands it.
+    /// Without a filter, only an installed ID list has explicit targets.
+    pub fn requested_ids<'a>(&'a self, filter: &'a [String]) -> &'a [String] {
+        match self {
+            Self::Items { ids } if filter.is_empty() => ids,
+            _ => filter,
+        }
+    }
+}
+
 impl From<Source> for ScanRequest {
     /// Without online checks.
     fn from(source: Source) -> Self {
@@ -482,7 +493,7 @@ pub struct Lookup {
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Source {
     Installed(InventoryQuery),
-    /// Installed items, by their [`Item::id`]. Those that are gone are left out.
+    /// Installed items, by their [`Item::id`]. Scans list unresolved IDs in the report problems.
     Items {
         ids: Vec<String>,
     },
@@ -655,6 +666,27 @@ pub struct Pointer {
 }
 
 impl Report {
+    /// Record each unreported target once, in ID order, even after cancellation.
+    /// The problem path holds the exact ID. Discovery with no explicit targets is unchanged.
+    pub fn account_for(&mut self, requested: &[String]) {
+        if requested.is_empty() {
+            return;
+        }
+        let mut missing: BTreeSet<_> = requested.iter().collect();
+        for row in &self.items {
+            missing.remove(&row.item.id);
+        }
+        let message = if self.cancelled {
+            "Scan cancelled before this requested item could be reported."
+        } else {
+            "Requested item was not found in the selected source."
+        };
+        for problem in &self.problems {
+            missing.remove(&problem.path);
+        }
+        self.problems.extend(missing.into_iter().map(|id| Problem { path: id.clone(), message: message.into() }));
+    }
+
     /// The most serious decision, taking gaps in the scan itself into account.
     pub fn decision(&self) -> Decision {
         let is_partial = self.cancelled || !self.problems.is_empty() || !self.elsewhere.is_empty();

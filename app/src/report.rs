@@ -73,7 +73,10 @@ enum Quality {
 }
 
 /// These items have changed, because a trial has found something.
-pub struct Changed(pub Report);
+pub struct Changed {
+    pub base: Arc<Report>,
+    pub report: Report,
+}
 
 /// The user wants to compare this item with its repository.
 pub struct Compare(pub Item);
@@ -111,7 +114,6 @@ impl ReportPane {
     /// Shows what came out of a trial, unless the user is looking at something else by now.
     pub fn show_tried(&mut self, ask: &Try, tried: Tried, cx: &mut Context<Self>) {
         let Some(shown) = &self.shown else { return };
-        let is_same = shown.first().item.id == ask.items[0].id;
         match tried {
             Tried::Benefit(benefit) => {
                 if ask.version.matches(shown.first()) && ask.version.matches(&benefit.report) {
@@ -119,10 +121,16 @@ impl ReportPane {
                 }
             }
             Tried::Trial(trial) => {
+                let current = shown.items.iter().map(|&i| &shown.report.items[i].item);
+                if !ask.version.matches(shown.first()) || !ask.version.matches(&trial.report) || !current.eq(&ask.items)
+                {
+                    return;
+                }
                 let new = |item: &Item| ItemReport { item: item.clone(), ..trial.report.clone() };
                 let items = ask.items.iter().map(new).collect();
-                cx.emit(Changed(Report { items, ..Report::clone(&shown.report) }));
-                self.trial = (is_same && shown.first().content_hash == trial.report.content_hash).then_some(trial);
+                let report = Report { items, ..Report::clone(&shown.report) };
+                cx.emit(Changed { base: shown.report.clone(), report });
+                self.trial = Some(trial);
             }
         }
         cx.notify();

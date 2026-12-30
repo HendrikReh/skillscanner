@@ -1,7 +1,7 @@
 //! What the lists show, without any drawing.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -179,11 +179,36 @@ pub fn request_for_all(scanned: &Source, report: &Report) -> ScanRequest {
     .into()
 }
 
-/// Puts newer reports of some items in the place of the old ones.
-pub fn updated(mut report: Report, new: Report) -> Report {
-    for new in new.items {
-        if let Some(old) = report.items.iter_mut().find(|old| old.item.id == new.item.id) {
-            *old = new;
+/// A full refresh replaces the view. A targeted refresh only owns the requested IDs.
+/// Older servers can omit missing IDs, so reconcile the request even on a successful reply.
+pub fn updated(previous: &Report, mut new: Report, requested: &[String]) -> Report {
+    if requested.is_empty() {
+        let ids: Vec<_> = previous.items.iter().map(|row| row.item.id.clone()).collect();
+        new.account_for(&ids);
+        return new;
+    }
+    let mut report = previous.clone();
+    new.account_for(requested);
+    let mut changes: HashMap<_, _> = requested.iter().map(|id| (id, None)).collect();
+    for row in new.items {
+        if let Some(slot) = changes.get_mut(&row.item.id) {
+            *slot = Some(row);
+        }
+    }
+    report.items.retain_mut(|old| match changes.remove(&old.item.id) {
+        None => true,
+        Some(None) => false,
+        Some(Some(row)) => {
+            *old = row;
+            true
+        }
+    });
+    report.cancelled |= new.cancelled;
+    let known: HashSet<_> = previous.problems.iter().map(|p| (&p.path, &p.message)).collect();
+    report.problems.extend(new.problems.into_iter().filter(|p| !known.contains(&(&p.path, &p.message))));
+    for pointer in new.elsewhere {
+        if !report.elsewhere.contains(&pointer) {
+            report.elsewhere.push(pointer);
         }
     }
     report.summary.clear();
@@ -417,10 +442,39 @@ mod tests {
 
         let mut new = report(vec![(b, "x")], None);
         new.items[0].decision = Decision::Block;
-        let whole = updated(whole, new);
+        let whole = updated(&whole, new, &["2".into()]);
         let decisions: Vec<_> = whole.items.iter().map(|item| item.decision).collect();
         assert_eq!(decisions, [Decision::Pass, Decision::Block]);
         assert_eq!(whole.summary, [(Decision::Pass, 1), (Decision::Block, 1)].into());
+    }
+
+    #[test]
+    fn refresh_accounts_for_partial_cancelled_and_older_replies() {
+        let a = item("a", "a", Agent::Claude, "/a", None);
+        let b = item("b", "b", Agent::Claude, "/b", None);
+        let c = item("c", "c", Agent::Claude, "/c", None);
+        let old = report(vec![(a.clone(), "old"), (b, "old"), (c.clone(), "unchanged")], None);
+        let mut partial = report(vec![(a, "new"), (c, "unrequested")], None);
+        partial.items[0].decision = Decision::Review;
+        let ids = ["a".into(), "b".into(), "b".into()];
+        let merged = updated(&old, partial.clone(), &ids);
+        assert_eq!(merged.items, [partial.items[0].clone(), old.items[2].clone()]);
+        assert_eq!(merged.summary, [(Decision::Review, 1), (Decision::Pass, 1)].into());
+        assert_eq!(merged.problems.len(), 1);
+        assert_eq!(merged.problems[0].path, "b");
+        assert_eq!(merged.decision(), Decision::Review);
+
+        let mut cancelled = report(vec![], None);
+        cancelled.cancelled = true;
+        cancelled.account_for(&ids);
+        let merged = updated(&old, cancelled, &ids);
+        assert!(merged.cancelled);
+        assert_eq!(merged.items, [old.items[2].clone()]);
+        assert_eq!(merged.problems.len(), 2);
+        assert_eq!(merged.decision(), Decision::Incomplete);
+        let cleared = updated(&old, report(vec![], None), &[]);
+        assert!(cleared.items.is_empty() && cleared.summary.is_empty());
+        assert_eq!(cleared.problems.len(), 3);
     }
 
     #[test]

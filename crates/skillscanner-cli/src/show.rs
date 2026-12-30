@@ -228,6 +228,9 @@ pub fn report(style: &Style, report: &Report, details: bool) -> String {
         let label = style.paint(decision_color(*decision), &format!("{:<10}", decision.label()));
         let _ = writeln!(out, "  {label}  {number:>5}  {}", decision.meaning());
     }
+    if report.cancelled || !report.problems.is_empty() || !report.elsewhere.is_empty() {
+        let _ = writeln!(out, "Overall: {}", report.decision().label());
+    }
     if report.cancelled {
         let _ = writeln!(out, "The scan was cancelled.");
     }
